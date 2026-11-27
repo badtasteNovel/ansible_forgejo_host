@@ -36,7 +36,7 @@
 # 結果。claimed 標記是等這邊的設定真的成功之後才寫上去的（見
 # custom/scripts/tasks/ansible/wireguard_keys/mark_peer_claimed.yml），不是挑到就
 # 馬上寫——挑跟標記刻意分開兩步，避免中途失敗卻已經把這個 peer 永久標記成用掉了。
-# peer 位置本身是 control-panel/debian.yml 用 peer_slot_count 批次產生的——如果這裡
+# peer 位置本身是 control-panel/debian/debian.yml 用 peer_slot_count 批次產生的——如果這裡
 # 找不到任何還沒被認領的位置，代表要嘛數量用完了、要嘛根本還沒產生過，必須先重新
 # build 一次、多要幾個新的位置（WSL2 + Windows 兩個都要算，記得至少留 2 個名額）。
 #
@@ -44,7 +44,7 @@
 # 不代表它會變成某個 cluster（例如 k3s）裡聽 VM 指揮的 agent 節點——目前這個專案
 # 根本還沒佈署任何 cluster，純粹是 WireGuard 的用詞選擇問題。
 #
-# VM 自己的身分（WireGuard 金鑰、SSH host key）只歸 playbook/control-panel/debian.yml
+# VM 自己的身分（WireGuard 金鑰、SSH host key）只歸 playbook/control-panel/debian/debian.yml
 # 管——那支 playbook 只負責產生原始金鑰材料，存進 custom/generated/keys/，不組任何
 # 「可以直接拿來連線用」的設定檔。SSH/WireGuard client 端的設定才是這支 playbook 的
 # 事。如果 VM 的金鑰還不存在（代表 control-panel 從來沒跑過），這裡會直接報錯，
@@ -64,7 +64,7 @@
     # 沒有 vm_name 的預設值——Taskfile.yaml 的 add-peer task 會掃
     # custom/generated/iso/ 底下已經 build 過的 VM 子資料夾，讓使用者用
     # gum choose 自己選一台，再用 --extra-vars 傳進來，理由跟
-    # playbook/control-panel/debian.yml 開頭的說明一樣：到處各自寫死字串，
+    # playbook/control-panel/debian/debian.yml 開頭的說明一樣：到處各自寫死字串，
     # 以後加第二台 VM 會兜不起來。
     vm_user: charlie
     vm_ssh_port: 52222
@@ -73,7 +73,7 @@
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
     wireguard_cluster_vm_address: "10.105.0.1"
     wireguard_cluster_listen_port: 51820
-    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian.yml 產生的 VM host key，路徑要跟那邊一致
+    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
     known_hosts_path: "{{ keys_dir }}/known-hosts/known_hosts" # 這支 playbook 自己組、自己寫——SSH client 端的設定歸這裡管，不歸 control-panel 管
 
   tasks:
@@ -95,7 +95,7 @@
           - vm_name | length > 0
         fail_msg: "請用 --extra-vars 'vm_endpoint_ip=<VM的IP>' 指定 VM 的真實 IP（VM 要先建好、開機、查到 IP 才填得出來），或直接跑 task add-peer 讓它用 gum input 問你、自動帶 vm_name"
 
-    - name: '確認 VM 自己的 WireGuard 金鑰已經存在（VM 的身分只歸 control-panel/debian.yml 管，這裡不幫忙產生）'
+    - name: '確認 VM 自己的 WireGuard 金鑰已經存在（VM 的身分只歸 control-panel/debian/debian.yml 管，這裡不幫忙產生）'
       ansible.builtin.stat:
         path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub"
       register: wireguard_vm_pubkey_stat
@@ -103,7 +103,7 @@
     - name: '擋下「VM 金鑰還不存在」的情況'
       ansible.builtin.assert:
         that: wireguard_vm_pubkey_stat.stat.exists
-        fail_msg: "找不到 {{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub，請先跑過一次 task build:debian（或 ansible-playbook playbook/control-panel/debian.yml）"
+        fail_msg: "找不到 {{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub，請先跑過一次 task build:debian（或 ansible-playbook playbook/control-panel/debian/debian.yml）"
 
     - name: '讀取 VM 的 WireGuard 公鑰'
       ansible.builtin.slurp:
@@ -197,7 +197,7 @@
       vars:
         peer_to_claim: "{{ wsl_peer_name }}"
 
-    - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
+    - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
       ansible.builtin.stat:
         path: "{{ ssh_host_key_path }}.pub"
       register: vm_ssh_host_pubkey_stat

@@ -51,7 +51,7 @@ harbor_install() {
 
     # --extra-vars 把表單填的 harbor_hostname 傳進去——harbor-install.yml
     # 開頭會用這個值 render harbor.yml/harbor.caddy 這兩個樣板，裝機前已經
-    # 不會再渲染這兩個檔案了（見 control-panel/debian.yml 的說明），這個值
+    # 不會再渲染這兩個檔案了（見 control-panel/debian/debian.yml 的說明），這個值
     # 只能從這裡傳進去，沒有別的管道。
     run_navigator "$HARBOR_PLAYBOOK" --extra-vars "harbor_hostname=$HARBOR_HOSTNAME"
 
@@ -99,8 +99,15 @@ harbor_finalize() {
   fi
 
   echo "==> podman login ${harbor_registry}..."
-  printf '%s' "$harbor_password" | podman login --authfile "$MIRROR_AUTH_FILE" --username "$harbor_username" --password-stdin "$harbor_registry"
-  chmod 644 "$MIRROR_AUTH_FILE"
+  mkdir -p "$(dirname "$HARBOR_MIRROR_CREDENTIAL_PATH")"
+  printf '%s' "$harbor_password" | podman login --authfile "$HARBOR_MIRROR_CREDENTIAL_PATH" --username "$harbor_username" --password-stdin "$harbor_registry"
+  # root-only，不開任何群組——這份函式本身的工作到這裡就結束了，不會自己
+  # 去 pull 任何 image。之後任何服務要用這份憑證拉 image，是透過
+  # config.sh 的 pull_and_save_via_harbor()（systemd-run + LoadCredential=），
+  # 不是直接讀這個檔案，所以不需要、也不該開放給任何使用者的 UID 直接讀，
+  # 見該函式自己的說明。
+  chown root:root "$HARBOR_MIRROR_CREDENTIAL_PATH"
+  chmod 600 "$HARBOR_MIRROR_CREDENTIAL_PATH"
 
   # 把 proxy_map.json 的每一條上游對照，寫成 registries.conf.d 的 mirror 設定
   # ——寫完之後，任何 rootless 使用者 podman pull docker.io/... 之類的指令，
@@ -118,6 +125,14 @@ harbor_finalize() {
         "$registry_host" "$harbor_registry" "$project"
     done
   } >"$MIRROR_CONF_PATH"
+
+  # harbor_finalize() 的工作到這裡就結束——只負責把憑證（上面的 podman
+  # login）跟 registries.conf.d mirror 設定準備好，完全不會自己去 pull
+  # 任何服務的 image。forgejo-install.yml 之後要用的 image，是 forgejo.sh
+  # 自己呼叫 config.sh 的 pull_and_save_via_harbor() 去拉的，跟這支函式
+  # 的執行時間點脫鉤——這個函式執行完之後，任何服務隨時都可以呼叫任意
+  # 多次，不限定要在這次呼叫鏈裡面做完，見 pull_and_save_via_harbor()
+  # 自己的說明。
 
   # 不 echo 任何東西出去——harbor_registry 這個變數就是這個函式要「回傳」的
   # 結果，呼叫端（apply.sh）呼叫完 harbor_finalize 之後，自己的作用域裡就

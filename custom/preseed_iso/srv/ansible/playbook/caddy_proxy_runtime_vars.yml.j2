@@ -5,6 +5,7 @@
 # 東西最後用不用得到要看 bootstrap-services 的決定）。
 caddy_proxy_user: "{{ caddy_proxy_user }}"
 caddy_proxy_home: "{{ caddy_proxy_home }}"
+caddy_proxy_image: "{{ caddy_proxy_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）——原本是直接寫死在 caddy-proxy-install.yml 自己的 vars: 區塊，不是這份檔案渲染的，現在統一改走這條路徑
 wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"
 wireguard_basic_vm_address: "{{ wireguard_basic_vm_address }}" # 只有 is_basic_host 是 true 才會真的被拿來多綁一個 -p，見下面那個欄位
 is_basic_host: {{ is_basic_host | bool | lower }} # caddy-proxy 要不要多綁 wireguard_basic_vm_address 這個位址，看這台 VM 是不是 basic 的 host（見 debian.yml 兩套 WireGuard 身分的說明），不是每台 VM 都無條件綁兩個位址

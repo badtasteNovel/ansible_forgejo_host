@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# 事後讀回存在 VM 上、只活在 podman secret store 裡的密鑰——這些值刻意
+# 不落地成任何明文檔案（見 forgejo-install.yml 裡「密鑰：podman secret，
+# 不落地成任何檔案」那段的完整說明），.env 本身也只有 forgejo_db_password
+# 的「原始輸入值」（人決定的密碼），不是 VM 上真正在用的那份（SECRET_KEY
+# 完全不在 .env 裡，從頭到尾只存在 VM 的 secret store），要驗證/找回這些
+# 值真正落地後的樣子，只能像這樣直接問 podman 本身，不能靠讀某個設定檔。
+#
+# 這支 task 刻意不包 SSH——不是忘了做，是這支本來就假設是在 VM 本機上
+# 執行（使用者自己先用平常的方式登進 VM，再跑這個），不是從控制端
+# 隔空操作 VM。task/gum 這兩個工具本身也是裝在 VM 上系統層級的
+# /usr/local/bin（見 srv/init/software-install.sh），jq 同樣是這個專案
+# 其他在 VM 上跑的腳本（apply.sh 等）本來就依賴的既有工具，所以在 VM 上
+# 跑這支 task 不需要額外裝什麼。
+
+tasks:
+  forgejo:
+    desc: "從 forgejo 這個 rootless 使用者的 podman secret store 讀回 forgejo_secret_key/forgejo_db_password 的真正內容（要在 VM 本機上跑，不是從控制端跑）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+
+        # charlie 的 sudo 是 ALL=(ALL) NOPASSWD:ALL（見 preseed.cfg.j2），
+        # 可以直接 sudo -u forgejo，不需要先 sudo 成 root 再切。
+        # XDG_RUNTIME_DIR 用 $(id -u) 現場查，不用先另外查一次 forgejo
+        # 的 uid 再代入——這段 bash -c 本身已經是以 forgejo 的身份在跑，
+        # id -u 自然就是 forgejo 自己的 uid。
+        #
+        # jq -r '.[0].SecretData' 讀 podman secret inspect --showsecret 的
+        # JSON 輸出——直接讀過 podman 原始碼（pkg/domain/infra/abi/secrets.go、
+        # pkg/domain/entities/types/secrets.go）確認過 SecretData 這個欄位
+        # 是原始字串、不是 base64，jq 讀出來就是真正的值，不需要再解碼一次。
+        # 故意不用 podman secret inspect --format "{{.SecretData}}"——Task
+        # 自己的樣板語法也用 {{ }}，這裡要印的是字面上的 {{.SecretData}}，
+        # 混在同一份 YAML 裡會被 Task 自己先解析掉，改用 jq 完全避開這個
+        # 衝突，不用額外處理轉義。
+        echo "forgejo_secret_key:"
+        sudo -u forgejo bash -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) podman secret inspect --showsecret forgejo_secret_key' | jq -r '.[0].SecretData'
+        echo "forgejo_db_password:"
+        sudo -u forgejo bash -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) podman secret inspect --showsecret forgejo_db_password' | jq -r '.[0].SecretData'

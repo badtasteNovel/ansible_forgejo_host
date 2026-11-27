@@ -199,21 +199,60 @@ ansible-navigator:
       - src: /home/caddy-proxy
         dest: /home/caddy-proxy
         options: rw
+      - src: /home/forgejo
+        dest: /home/forgejo
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
-      # 東西直接放進最終位置了（見 control-panel/debian.yml），harbor-install.yml/
-      # caddy-proxy-install.yml 要讀寫這些檔案。/srv/ansible（這份 playbook
-      # 自己的位置）本來就靠 ansible-navigator 自動掛 playbook 所在目錄才
-      # 摸得到，跟這裡的 volume-mounts 設定無關，但 /srv/harbor、/srv/caddy
-      # 是跟 playbook 不同層的獨立子目錄，不會被那個自動行為一起帶到，必須
-      # 自己明確掛——實機撞過 harbor-install.yml 收緊 harbor.yml 權限那個
+      # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/
+      # caddy-proxy-install.yml 要讀寫這些檔案。
+      #
+      # 這裡的掛載清單之外，還有一層容易被忽略的「隱性」掛載，不是這份
+      # YAML 控制的：直接查過 ansible-runner 的原始碼（config/_base.py 的
+      # wrap_args_for_containerization → _handle_ansible_cmd_options_bind_mounts
+      # → _get_playbook_path/_update_volume_mount_paths）確認過——它會自動
+      # 把「傳給 ansible-playbook 的那個 playbook 檔案自己的 dirname」跟
+      # 「-i 指定的 inventory 檔案自己的 dirname」各自掛進容器，跟呼叫
+      # ansible-navigator 當下的 CWD 完全無關（之前這裡的註解寫「/srv/ansible
+      # 本來就靠自動掛」是不準確的講法，沒有真的查過原始碼，實際機制只精確到
+      # 「那個 playbook 檔案自己的那一層目錄」，不是整個 /srv/ansible）。
+      # harbor-install.yml/caddy-proxy-install.yml 檔案本身就平放在
+      # /srv/ansible/playbook/ 底下，所以這個自動機制剛好順便把同一層的
+      # rootless_podman_user_setup.yml 也帶進去，不需要另外處理。
+      #
+      # forgejo-install.yml 搬進自己的 playbook/forgejo/ 子目錄之後（見該
+      # 檔案自己開頭的說明——為了跟 forgejo_runtime_vars.yml、一份獨立的
+      # var/volumes.yaml 放在一起），這個自動機制現在只精確掛到
+      # /srv/ansible/playbook/forgejo/——forgejo_runtime_vars.yml.j2 跟著
+      # forgejo-install.yml 一起搬進了這個子目錄，所以它們兩個（連同
+      # var/volumes.yaml）都還是會被這個自動機制一起帶到，不需要特別處理。
+      # 唯一還留在上一層、沒有跟著搬的是 rootless_podman_user_setup.yml
+      # （harbor-install.yml/caddy-proxy-install.yml/forgejo-install.yml 三支
+      # 共用的同一份片段，不屬於任何一支，不會為了 forgejo 一支就搬動）——
+      # forgejo-install.yml 用 include_tasks 讀它，但它本身在
+      # /srv/ansible/playbook/ 這一層，不在 /srv/ansible/playbook/forgejo/
+      # 底下，上面那個自動機制看不到它。所以這裡額外明確掛一條
+      # /srv/ansible/playbook 整個目錄（rw——雖然 forgejo-install.yml 現在
+      # 不再需要透過這條寫入任何東西，但 rw 比 ro 更不容易在以後又有新檔案
+      # 搬動時悄悄壞掉，harbor-install.yml/caddy-proxy-install.yml 本身的
+      # 讀寫需求本來就已經靠自動機制覆蓋，這條對它們來說只是多餘但無害的
+      # 重複）。這條跟上面那個「自動」機制掛出來的 /srv/ansible/playbook/
+      # forgejo/ 是巢狀關係，podman 兩層都掛不會衝突，比較具體的那層
+      # （forgejo/）本身的權限不受外層這條影響。
+      - src: /srv/ansible/playbook
+        dest: /srv/ansible/playbook
+        options: rw
+      #
+      # /srv/harbor、/srv/caddy 是跟 playbook 不同層的獨立子目錄，不會被
+      # 上面任何一種「playbook 所在目錄」的自動/半自動機制帶到，必須自己
+      # 明確掛——實機撞過 harbor-install.yml 收緊 harbor.yml 權限那個
       # task 直接噴 "file (/srv/harbor/harbor.yml) is absent, cannot
       # continue"，但同一個檔案在主機本身是存在的，純粹因為容器完全沒掛
       # 這個目錄，根本看不到。harbor_installer_cache（下載/解壓 offline
       # installer tgz 用的快取目錄）也特意選在 /srv 底下（/srv/harbor-
       # installer-cache），所以這裡也明確列一條。
       #
-      # 故意不掛整個 /srv，只掛這三個子目錄——/srv 底下還有
+      # 故意不掛整個 /srv，只掛這四個子目錄——/srv 底下還有
       # /srv/podman/keys/ansible_runner_ed25519（ansible-runner 用來 SSH
       # 回這台 VM 自己的那把私鑰本體，見 preseed.cfg.j2 late_command 的
       # 說明），如果整個 /srv 掛進來，這把私鑰會跟著一起出現在容器裡，
@@ -222,9 +261,17 @@ ansible-navigator:
       # 對 DAC 權限檢查本來就是豁免的，`/srv/podman/keys` 底下那個檔案的
       # 0600 root:root 擋不住容器裡的 root 直接讀，掛載層面本身必須先
       # 不讓這個路徑進容器可見範圍，不能靠檔案權限補救。只明確列
-      # /srv/harbor、/srv/caddy、/srv/harbor-installer-cache 這三條，以後
-      # /srv 底下再多開新的子目錄（像 /srv/network、/srv/init），預設都
-      # 不會自動進到這個容器裡，要用就要自己明確加一條。
+      # /srv/harbor、/srv/caddy、/srv/harbor-installer-cache、/srv/forgejo
+      # 這四條，以後 /srv 底下再多開新的子目錄（像 /srv/network、
+      # /srv/init），預設都不會自動進到這個容器裡，要用就要自己明確加一條。
+      # 沒有 /srv/forgejo-db 這一條——forgejo-db 的 podman-compose up 本身
+      # 整個 delegate_to: ansible_runner_host，不需要容器看到任何路徑；它
+      # 真正的資料（PGDATA）也沒有對應的 host 路徑了，改用 podman named
+      # volume（compose.yml 自己宣告 forgejo_db_data，不透過這個容器掛載
+      # 任何東西就能建出來），見 forgejo-install.yml 開頭的說明。/srv/forgejo
+      # 還是要掛——forgejo-install.yml 裡「寫 compose.yml」那個 task 沒有
+      # delegate_to，是直接在容器裡把 compose.yml 寫進 {{ forgejo_home }}，
+      # 要掛進來才能讓這個寫入真的落在 host 上那個真實路徑。
       - src: /srv/harbor
         dest: /srv/harbor
         options: rw
@@ -233,6 +280,9 @@ ansible-navigator:
         options: rw
       - src: /srv/harbor-installer-cache
         dest: /srv/harbor-installer-cache
+        options: rw
+      - src: /srv/forgejo
+        dest: /srv/forgejo
         options: rw
       # 原本這裡還有 /var/lib/harbor（vm_harbor_mount_path，Harbor 的持久
       # 資料卷，FHS 慣例路徑，不是放在 /srv 底下的東西）——現在整條拿掉了。

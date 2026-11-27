@@ -1,0 +1,61 @@
+---
+# WireGuard 相關常數——跟 debian.yml 自己的 vars_files: 串起來。兩套獨立的
+# WireGuard 身分，不是一套：cluster 是跟 WireGuard 本身同等級的強制功能，
+# 管理面存取（SSH）、以後要接的 k3s cluster 流量都走這條，VM 自己固定是
+# .1——這是這個專案的慣例（每個 cluster 自己的 control-panel 永遠是自己
+# 這個 /24 網段的 .1，不同 cluster 的這個網段互相隔離、不互通，不會衝突，
+# 跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）。basic 是另一套
+# 完全獨立的 WireGuard 網段，給「不屬於任何單一 cluster、但多個 cluster
+# 都要共用」的基礎設施用（目前只有 Harbor——一個 Harbor 要給多個 k3s
+# cluster 當 pull-through cache，如果 Harbor 只能透過 cluster 自己的
+# WireGuard 網段存取，其他 cluster 的節點就連不到，這正是這套獨立網段
+# 存在的理由）。兩套的 peer 認領方式也不一樣：cluster 沿用既有的「build
+# 時預先生成匿名 peer slot，事後用 playbook/wsl/add-peer.yml 認領」機制
+# （管理面存取，數量/身分在 build 時就該決定好）；basic 沒有對應的
+# Ansible 自動化，是用 /srv/network/basic/ 底下的 shell script 在 VM 上
+# 現場產生/加入 peer（見該目錄下腳本自己的說明）——兩套機制並存，彼此
+# 不取代。
+
+wireguard_cluster_vm_address: "10.105.0.1"
+wireguard_cluster_peer_subnet: "10.105.0.0/24" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來
+wireguard_cluster_listen_port: 51820
+wireguard_basic_vm_address: "10.104.0.1"
+wireguard_basic_peer_subnet: "10.104.0.0/24"
+wireguard_basic_listen_port: 51821 # 不能跟 wireguard_cluster_listen_port 共用同一個埠——同一台主機上兩個獨立的 wg interface，各自要有自己的 UDP 監聽埠
+# 這幾個常數（位址/子網/埠）是「basic 這個網段長什麼樣子」的
+# 定義，不是「這台 VM 是不是那個網段的 host」——後者才是真正決定要不要
+# 實際產生 wg-basic 金鑰/conf/systemd unit、caddy-proxy 要不要多綁一個
+# 位址、firewall 要不要多開一組洞的旗標。
+#
+# 這個網段原本全部叫「infrastructure」（變數名稱、目錄、.conf/.key
+# 檔名、systemd unit 全部都是），改名成「basic」是因為實機測試時撞到
+# 一個真正的 bug：wg-quick 建出來的 OS 網路介面名稱直接等於 .conf 的
+# basename，"wg-infrastructure" 有 17 個字元，超過 Linux IFNAMSIZ 限制
+# 介面名稱不能超過 15 個字元的硬限制，實機跑 iptables-restore 直接報錯
+# `interface name 'wg-infrastructure' must be shorter than 16
+# characters`。目錄名稱/變數名稱本身不受這個限制（只有真正會變成 OS
+# 網路介面 basename 的那個名字才需要縮短），一開始只打算讓
+# wg-*.conf/.key/systemd unit 這幾個改短成 wg-basic、其餘維持
+# 「infrastructure」不動，但那樣兩個名字同時代表同一個網段，第一輪
+# 討論後覺得不值得為了省這幾個字就多維護一套對照表，所以直接把整個
+# 識別字全部統一改成 basic，不再有 infrastructure 這個名字殘留。一個
+# 網段只能有一個
+# host（.1），不是每台 control-panel VM 都該無條件產生自己的
+# 10.104.0.1——這是 custom/scripts/vm-form/debian/main.go 現場問出來的
+# 值，透過 --extra-vars 傳進來，這裡給預設值 false 純粹是方便本機直接
+# ansible-playbook 測試（不透過 task build:debian、沒有表單）時不會
+# 噴 undefined 錯誤，真正的值永遠是表單問出來的。
+is_basic_host: false
+# 給本機 Vagrant/Hyper-V 靶場用的旗標，不是給正式 build:debian 用的
+# ——這個網路環境連不到 WireGuard（Windows host 不會額外加入
+# wg-cluster 當 peer，否則就失去「本機快速迴圈」的意義），所以開著
+# 這個旗標時，sshd 的 ListenAddress 鎖定／ssh.service 對
+# wg-cluster.service 的依賴都跳過，authorized_keys 的 from= 限制跟
+# firewall.sh.j2 的 ufw SSH 規則額外放行 lan_subnet（見 preseed.cfg.j2/
+# firewall.sh.j2 各自的 is_dev 分支）。WireGuard 本身仍然無條件裝、
+# 無條件啟用——這個旗標只放寬 SSH 的可達性，不是讓 WireGuard 變成
+# 選用功能（見本檔案開頭「WireGuard 不是選用功能」的說明）。預設
+# false，正式建置完全不受影響。
+is_dev: false
+lan_subnet: "192.168.0.0/24" # 實體 LAN 網段（ESXi host、控制端本機都在這個網段，見 custom/.env.example 的 HYPERVISOR_HOSTNAME=192.168.1.10）——ufw 拿這個限制 WireGuard 監聽埠本身只接受內網來源的 handshake，不開放給整個網際網路
+peer_slot_count: 0 # 要新增幾個匿名的 cluster peer 位置，由 build:debian 的 gum input 透過 --extra-vars 決定——basic 沒有這種 build 時預先生成的機制，見上面的說明

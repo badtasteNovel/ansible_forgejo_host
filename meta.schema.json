@@ -11,7 +11,7 @@
     },
     "registry": {
       "type": "object",
-      "description": "VM 本機要不要裝 Harbor pull-through cache 鏡像站（podman-compose 跑，見 playbook/control-panel/debian.yml 的 install_harbor 分支）。這裡只決定 port/image，不決定對外位址/埠——Harbor 自己完全不對外，TLS 統一由獨立的 nginx 反代（nginx-proxy，每台 VM 都強制會裝）集中終止，client 端實際連線用的是 nginx-proxy 的埠（固定 443）+ Harbor 的 hostname，不是這裡的 port。整個 registry 區塊本身不是『裝不裝』的開關——那個開關是 task build:debian 表單裡的互動問題，這裡只決定裝的話要用什麼設定。",
+      "description": "VM 本機要不要裝 Harbor pull-through cache 鏡像站（podman-compose 跑，見 playbook/control-panel/debian/debian.yml 的 install_harbor 分支）。這裡只決定 port/image，不決定對外位址/埠——Harbor 自己完全不對外，TLS 統一由獨立的 nginx 反代（nginx-proxy，每台 VM 都強制會裝）集中終止，client 端實際連線用的是 nginx-proxy 的埠（固定 443）+ Harbor 的 hostname，不是這裡的 port。整個 registry 區塊本身不是『裝不裝』的開關——那個開關是 task build:debian 表單裡的互動問題，這裡只決定裝的話要用什麼設定。",
       "required": ["port", "image"],
       "additionalProperties": false,
       "properties": {

@@ -70,18 +70,20 @@
     - /srv/ansible/playbook/caddy_proxy_runtime_vars.yml
 
   vars:
-    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian.yml、config.sh、harbor-install.yml 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 caddy_proxy_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行訊息。這是給 client 端看的值，caddy-proxy 容器自己不監聽這個埠
+    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh、harbor-install.yml 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 caddy_proxy_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行訊息。這是給 client 端看的值，caddy-proxy 容器自己不監聽這個埠
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽/發布的埠——見下面「特權埠」那段說明，443→這個值的轉換是 firewall.sh.j2 用 root 身份的 nat REDIRECT 做掉的，跟 caddy_proxy_https_port 一樣是寫死常數，三個地方（debian.yml、這支、firewall.sh.j2）要保持一致，改了要一起改
     caddy_proxy_sites_dir: "{{ caddy_proxy_home }}/sites.d"
     caddy_proxy_data_dir: "{{ caddy_proxy_home }}/data" # Caddy 自己的資料目錄（CA 私鑰、自動簽發的憑證、OCSP staple），見 Caddyfile 的 storage file_system 設定——一定要是持久、容器重啟後還在的路徑，不然每次重啟都會生出一張新的 CA，之前信任過的人全部要重新信任一次
-    caddy_proxy_image: "docker.io/library/caddy:2.9" # 沒有實機跑過，版本號先寫一個目前（撰寫這份檔案時）合理的穩定版，之後有需要再調整
+    # caddy_proxy_image 不在這裡——全專案服務 image 現在統一宣告在
+    # var/images.yaml，經 caddy_proxy_runtime_vars.yml 烘焙進 ISO，這支
+    # playbook 從 vars_files 讀，不再自己寫死
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────
 
     - name: '建立 caddy-proxy 這個 rootless 專屬系統使用者'
       ansible.builtin.include_tasks:
-        file: /srv/ansible/playbook/rootless_podman_user_setup.yml # 原始檔是 custom/preseed_iso/srv/ansible/playbook/rootless_podman_user_setup.yml，跟著整棵 srv/ 樹裝機前由 control-panel/debian.yml 複製進 ISO——這支 playbook 跑在 VM 上，摸不到控制節點的 repo，只能吃注入進來的這份
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml # 原始檔是 custom/preseed_iso/srv/ansible/playbook/rootless_podman_user_setup.yml，跟著整棵 srv/ 樹裝機前由 control-panel/debian/debian.yml 複製進 ISO——這支 playbook 跑在 VM 上，摸不到控制節點的 repo，只能吃注入進來的這份
       vars:
         rootless_user_name: "{{ caddy_proxy_user }}"
         rootless_service_dirs:

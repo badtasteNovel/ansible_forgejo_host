@@ -27,6 +27,38 @@
 # 再 become 到 harbor/caddy-proxy）執行，不是在 EE 容器裡直接執行、靠
 # bind mount 碰 host 狀態。沒有 delegate_to 的 task（linger、chown 服務
 # 目錄這類）維持原樣在容器裡執行，沒有任何變化。
+#
+# **這個 fact 裡以前有一個 REGISTRY_AUTH_FILE 欄位，現在整個拿掉了**——
+# 不是修好了繼續留著，是確定這三個 rootless 使用者（harbor/caddy-proxy/
+# forgejo）根本不該、也不需要直接讀 Harbor 的登入憑證。中間踩過一個
+# 實機等級的真正 bug：這個欄位曾經指向 EE 容器自己的 /tmp，但消費它的
+# task 全部帶 delegate_to: ansible_runner_host（在 host 上真正執行，看
+# 到的 /tmp 跟容器的 /tmp 是兩個不同檔案系統），指到的路徑在 host 上
+# 從來不存在——Harbor 的 proxy project 都是 public: false，匿名連線被拒
+# 之後 podman 的 mirror fallback 會悄悄直接連回原始上游成功拉下來，不會
+# 報錯，也就從來沒有真的經過 Harbor 的 pull-through cache。第一次修正
+# （改成指向 host 上真正的 /etc/containers/mirror-auth.json、world-
+# readable）解決了路徑錯的問題，又帶出另一個問題：這個檔案開放給系統上
+# 任何人讀，範圍太大。第二次修正改成只開給一個新群組（root/charlie/
+# ansible-runner）——範圍確實窄了，但又被指出這個「把 pull image 寫死在
+# harbor_finalize() 裡」的做法本身耦合錯了：以後每多一個服務要拉自己的
+# image，都要回頭改 harbor.sh，而且全部綁死在 harbor_finalize() 那一次
+# 呼叫鏈裡做完，沒有彈性。
+#
+# 最終設計：這三個使用者完全不碰、也不需要碰任何 Harbor 的登入憑證。
+# 憑證本身（/etc/credstore/harbor-mirror-auth.json）是 root-only、0600，
+# 不開任何群組——harbor_finalize() 只負責把它準備好，完全不會自己去
+# pull 任何 image。真正要連 Harbor 拉 image 的服務（現在是 forgejo.sh），
+# 在呼叫自己的 install playbook 之前，先呼叫 config.sh 的
+# pull_and_save_via_harbor()（用 systemd-run 的 LoadCredential= 機制，
+# PID1 自己讀這個 root-only 檔案、複製一份進 transient unit 專屬的
+# $CREDENTIALS_DIRECTORY 才交給 ansible-runner，見該函式自己的完整
+# 說明），拉下來存成 tar 放進 /srv/podman-svc/images/；這三個 rootless
+# 使用者各自只需要 podman load 這份 tar 進自己的 storage（見
+# forgejo-install.yml 的 podman load 那兩個 task），從頭到尾不需要、
+# 也拿不到任何 Harbor 憑證。這個設計跟 harbor_finalize() 的執行時間點
+# 完全脫鉤——以後第三、第四個服務要用 Harbor 拉自己的 image，直接在
+# 自己的 .sh 腳本裡呼叫同一個函式就好，不需要碰 harbor.sh。
 
 - name: "開 linger（{{ rootless_user_name }} 的 systemd user instance 開機自動起，rootless service 要用；podman info/systemctl --user 都要靠 /run/user/<uid> 存在）"
   ansible.builtin.command: loginctl enable-linger {{ rootless_user_name }}
@@ -36,25 +68,6 @@
   ansible.builtin.getent:
     database: passwd
     key: "{{ rootless_user_name }}"
-
-# 這份 registry 登入憑證檔原本是直接掛 /etc/containers 進 EE 容器去讀
-# host 上的 /etc/containers/mirror-auth.json——但這個容器對這個檔案
-# 從頭到尾只有「讀」，從來沒有寫回去過（寫入是 harbor.sh 在 host 上
-# 自己做的，見該腳本 harbor_finalize() 的說明），為了唯讀一個檔案去掛
-# 整個目錄沒有必要。改成由呼叫端（caddy.sh/harbor.sh/update.sh）在
-# host 上讀出這份檔案的內容、base64 編碼後用 --extra-vars 傳進來，這裡
-# 收到之後寫進容器自己的 /tmp（不需要、也不會寫回 host，純粹讀取用）。
-# mirror_auth_content_b64 預設是空字串——第一次執行 bootstrap-services
-# 時，harbor_finalize() 還沒跑過，host 上根本沒有這個檔案，呼叫端傳進來
-# 的就會是空值，這裡不寫檔案，REGISTRY_AUTH_FILE 指到一個不存在的路徑，
-# podman 的行為跟「這個環境變數本來就沒設」一樣（等同匿名 pull）——跟
-# 原本掛載方式在同一個情境下的行為一致，不是新引入的差異。
-- name: "把呼叫端傳進來的 mirror-auth 內容（host 上 /etc/containers/mirror-auth.json 的內容，如果當下已經存在）寫進容器自己的暫存路徑，純讀取用，不需要掛載 /etc/containers"
-  ansible.builtin.copy:
-    content: "{{ mirror_auth_content_b64 | default('') | b64decode }}"
-    dest: /tmp/mirror-auth.json
-    mode: "0644"
-  when: (mirror_auth_content_b64 | default('')) | length > 0
 
 - name: "組 rootless 執行環境變數，後面所有要以 {{ rootless_user_name }} 身份跑的 task 都掛這個"
   ansible.builtin.set_fact:
@@ -74,9 +87,6 @@
       # 改指到 {{ rootless_user_name }} 自己的家目錄（volume-mounts 有明確
       # 掛進來、是貨真價實落在主機磁碟上的路徑）就能繞開這個問題。
       TMPDIR: "/home/{{ rootless_user_name }}/tmp"
-      # 見上面那個 copy task 的說明——這裡指到容器自己的暫存路徑，不是
-      # host 上 /etc/containers/mirror-auth.json 的原始路徑。
-      REGISTRY_AUTH_FILE: /tmp/mirror-auth.json
 
 - name: "建 {{ rootless_user_name }} 自己的 tmp 目錄（給上面的 TMPDIR 用，繞開容器內 /var/tmp 的問題）"
   ansible.builtin.file:

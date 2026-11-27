@@ -42,7 +42,7 @@ variable "switch_name" {
 
 variable "cpus" {
   type    = number
-  default = 2 # 跟 playbook/control-panel/debian.yml 的 vm_cpus 預設值一致，純粹方便對照，沒有強制要求一樣
+  default = 2 # 跟 playbook/control-panel/debian/debian.yml 的 vm_cpus 預設值一致，純粹方便對照，沒有強制要求一樣
 }
 
 variable "memory_mb" {

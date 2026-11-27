@@ -1,0 +1,505 @@
+---
+# Forgejo 安裝 playbook——這支檔案什麼時候真正執行，一樣是等 VM 開機後
+# 使用者自己手動跑 bootstrap-services（見 custom/scripts/bootstrap-services/）
+# 才會發生，不是裝機當下自動的，跟 harbor-install.yml 一樣要等那個手動步驟。
+# 但「要不要裝 Forgejo」本身跟 Harbor 不一樣——Harbor 在那個表單裡有真的
+# 問一題 install_harbor（可以選擇接外部既有的 Harbor，不一定要本機新裝）；
+# Forgejo 沒有這題，無論如何都會裝，表單只問 forgejo_hostname 這一個值
+# （見 apply.sh/main.go 的說明）。裝的順序是
+# harbor → caddy-proxy → forgejo（見 apply.sh 的編排）——這個順序不是隨便
+# 排的，是這支檔案能大幅減少 delegate_to 的理由：Forgejo 安裝的這個時間點，
+# caddy-proxy 早就已經在跑、本地 CA 也早就簽好了，不像 harbor-install.yml
+# 當年還要處理「caddy-proxy 還沒裝，CA/反代都不存在」那種先有雞先有蛋的
+# 問題。所以這支檔案裡任何要「問 Forgejo 現在活著沒」的檢查，可以直接透過
+# caddy-proxy 的反代去問（ansible-builder-network 已經開了一條 ufw 規則連
+# 到 caddy-proxy 實際監聽的 port，見 firewall.sh.j2），不需要 delegate_to
+# 到真正的 host 上才摸得到——只有「真的要操作 podman/systemd 狀態」的
+# task（podman-compose up、systemctl --user、podman exec 建帳號）才需要
+# delegate_to: ansible_runner_host，跟 harbor-install.yml 比起來少了一大截。
+#
+# forgejo-db（PostgreSQL）不是另外開一個獨立的 rootless 使用者，是跟
+# forgejo 本身同一個使用者、同一個 podman-compose 專案裡的 sibling
+# container，用服務名稱（forgejo-db）互連，不用 bridge network 以外的
+# 任何機制。考慮過用 podman pod（兩個 container 共用同一個 network
+# namespace，靠 localhost 互連）取代這個 bridge network 做法，沒有採用：
+# 這個專案到目前為止所有多 container 的服務（Harbor 自己的
+# docker-compose.yml）都是走「各自獨立的 container + podman-compose
+# 自動建的 bridge network + aardvark-dns 服務名稱解析」這條路，不是 pod，
+# 用 pod 會變成這個專案裡第一個、也是唯一一個用這種方式組的服務，多一套
+# 心智模型卻沒有對應的好處——pod 存在的理由是「共用 network namespace、
+# 用 localhost 互連」這種更緊密的耦合，一般的 app+db 配對用 service-name
+# DNS 就完全夠用。資源消耗不同（forgejo 跟 postgres 用的資源量差很多）
+# 不是技術上要不要用 pod 的理由——同一個 pod 裡每個 container 依然可以
+# 各自設 cpu/memory limit，資源記帳本來就是分開的，跟 pod 不 pod 無關。
+#
+# 全程以 forgejo 這個 rootless 專屬系統使用者的身份跑 podman/podman-compose/
+# systemctl --user（容器逃逸拿不到主機 root），rootless 使用者設置那段跟
+# harbor-install.yml/caddy-proxy-install.yml 共用同一份
+# /srv/ansible/playbook/rootless_podman_user_setup.yml。
+#
+# forgejo/forgejo-db 的持久資料（git repo、postgres PGDATA）用 podman
+# named volume（compose.yml 頂層 volumes: 宣告 {{ forgejo_data_volume }}/
+# {{ forgejo_db_data_volume }} 這兩個名字——來自 var/volumes.yaml，見該
+# 檔案自己的說明——不寫任何 host 路徑），不是 bind mount 到 /srv 底下的
+# 某個目錄——第一版
+# 曾經照抄 Harbor 的做法 bind mount 到 {{ forgejo_home }}/{{ forgejo_db_home }}，
+# 被使用者否決了：那個做法在這個專案裡沒有 Harbor 那樣「需要一顆獨立磁碟」
+# 的理由（Harbor 的 bind mount 其實是 goharbor/prepare 這個上游工具自己
+# 寫死的，不是這個專案的選擇；forgejo-install.yml 整份 compose.yml 是
+# 自己手寫的，沒有這個限制），而且使用者本來就盡量避免 bind mount，只有
+# CA 這種明文設定檔才能接受。改用 named volume 之後，volume 實際的資料
+# 目錄是 podman 自己在 forgejo 這個 rootless 使用者的 storage 底下建的
+# （沒有公開的固定路徑），擁有者/權限天生就對上容器內部真正在用的 UID，
+# 不會有 host 端手動建目錄時 UID 對不上的問題——原本為了修這個問題而加的
+# 「補 o+x」那個 task 整個拿掉了，不需要了。代價是備份/檢查資料不能再
+# 直接 tar 一個 host 路徑，要透過 podman volume 相關指令或進容器處理，
+# 這是使用者自己接受的取捨。
+#
+# forgejo_db_home 這個變數（之前是 /srv/forgejo-db 這個 bind mount 來源）
+# 整個拿掉了，不再存在於這個專案的任何地方——named volume 不需要一個
+# host 路徑的變數。postgres 的資料目錄名稱不是寫死在這份檔案裡，是透過
+# var/volumes.yaml 的 vars_files 讀進來的 {{ forgejo_db_data_volume }}
+# （見該檔案開頭的說明：拆成獨立檔案是為了讓以後的 RustFS 相關 playbook
+# 也能讀到同一份名字，不是因為這兩個值本身需要什麼特別處理）。
+# forgejo_home（/srv/forgejo）還留著，因為這個目錄還有別的用途：
+# compose.yml 這個檔案本身、systemd unit 的 WorkingDirectory 都還是放在
+# 這裡，不是只有資料才會用到這個路徑。
+#
+# {{ forgejo_image }}/{{ forgejo_db_image }} 這兩個完整的 image 參照
+# （registry/repo:tag）不是寫死在這支檔案裡，是從 var/images.yaml 集中
+# 宣告、經 forgejo_runtime_vars.yml 烘焙進 ISO 讀進來的——使用者要求全
+# 專案的服務 image 統一在那一份檔案宣告，不要分散在各自的 playbook/var
+# 裡，見該檔案開頭的說明。forgejo 用的是官方 rootless 變體（容器內部
+# 固定用非 root 的 UID 1000 跑），postgres 是官方版本。
+#
+# 這兩個 image 不是在這支檔案裡直接 podman pull/podman-compose pull 的
+# ——forgejo 這個 rootless 使用者從來不會直接連 Harbor，也沒有讀 Harbor
+# 登入憑證的權限（憑證本身是 root-only，見 config.sh 的
+# pull_and_save_via_harbor() 開頭的說明）。真正的 pull 是 forgejo.sh 在
+# 呼叫這支檔案之前，先呼叫那個函式、用 ansible-runner 的身份透過
+# systemd 的 LoadCredential= 機制拉下來，存成 tar 放進
+# /srv/podman-svc/images/——跟 harbor_finalize()（只負責把憑證準備好）
+# 完全脫鉤，不是它做的。這支檔案下面的「podman load」兩個 task 只是把
+# forgejo.sh 已經拉好的 tar 讀進 forgejo 自己的 storage，
+# podman-compose up -d 執行時 image 已經在，不會再嘗試連網路。
+#
+# git-over-SSH（Forgejo 內建的 port 2222）這次刻意不開——跟 HTTP(S) 是
+# 完全分開的對外路徑，Caddy 是 HTTP(S) 反代，沒辦法轉發 SSH 協定，要開的話
+# 得像 caddy-proxy 自己一樣在 wg-cluster 介面上另外發布一個獨立的 port、
+# 再補一條 ufw 規則，所以 compose.yml 裡明確 DISABLE_SSH=true。
+# 之後真的要用 git-over-ssh，是一個很小、獨立的改動，不會動到這裡任何
+# rootless 使用者/podman-compose/Caddy site 的設置。
+
+- name: '在 VM 上把 Forgejo 架起來（podman-compose，rootless，forgejo-db 是同一個 compose 專案裡的 sibling container）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/playbook/forgejo/forgejo_runtime_vars.yml
+    # forgejo_data_volume/forgejo_db_data_volume——這兩個 podman named
+    # volume 的名字，拆成獨立檔案的理由見該檔案自己開頭的說明（跟
+    # forgejo_runtime_vars.yml 不一樣：這個不是機密、不是裝機時才渲染出來
+    # 的，是跟著整棵 srv/ 樹原封不動搬進 ISO 的靜態常數，而且故意不會被
+    # 這支檔案結尾的清理步驟刪掉，留著給以後的 RustFS 相關 playbook 讀）。
+    - var/volumes.yaml
+
+  vars:
+    caddy_proxy_user: caddy-proxy # 寫死常數，跟 harbor-install.yml 裡 caddy_proxy_https_port/caddy_proxy_internal_port 待遇一樣，不需要透過 forgejo_runtime_vars.yml 渲染進來
+    caddy_proxy_internal_port: 8443
+    # 刻意不叫 docker-compose.yml——這個專案從頭到尾沒有用過 docker（連
+    # EE image 都是純 podman build/run），只是 compose 這個格式本身的
+    # 規格書（Compose Specification）自己就叫 compose.yml/compose.yaml，
+    # podman-compose 原生認得這個檔名，不需要靠 docker 這個名字才能用。
+    # Harbor 那邊的 docker-compose.yml 是 goharbor/prepare 這個上游工具
+    # 自己寫死的檔名（第三方產出物，不是這個專案自己取的名字），兩邊
+    # 不是同一回事，不需要為了統一而改 Harbor 那邊。
+    forgejo_compose_path: "{{ forgejo_home }}/compose.yml"
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 forgejo 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ forgejo_user }}"
+        rootless_service_dirs:
+          - "{{ forgejo_home }}" # 放 compose.yml 跟 systemd unit 的 WorkingDirectory；forgejo-db 沒有自己的 host 目錄了（資料改用 named volume，見上面的說明），不需要再建
+
+    # ────────────────────────── Caddy site ──────────────────────────
+    # 跟 harbor-install.yml 渲染 harbor.caddy 同一個道理：forgejo_hostname
+    # 是表單填的值，裝機前渲染不到，.j2 原始樣板留著跟整棵 srv/ 樹搬進 ISO，
+    # 等這裡執行時才真正渲染。跟 harbor-install.yml 不一樣的地方：這裡
+    # caddy-proxy 已經在跑了（裝機順序是 harbor → caddy → forgejo），新寫
+    # 進 sites.d/ 的這個 site 不會自動生效，要手動 reload/restart 一次
+    # caddy-proxy 的 unit 才會透過 Caddyfile 的 import 吃到——這個 restart
+    # 要排在接下來的健康檢查之前，不然健康檢查永遠連不到 Forgejo（這個
+    # 時間點 Forgejo 自己還沒啟動也沒關係，Caddy 的 reverse_proxy 對
+    # 後端還沒起來這件事本身就能處理，不會因為後端暫時連不到就連 Caddy
+    # 自己都啟動失敗）。
+
+    - name: '渲染 forgejo.caddy（caddy-proxy 的 site 設定，要等表單填的 forgejo_hostname）'
+      ansible.builtin.template:
+        src: /srv/caddy/sites.d/forgejo.caddy.j2
+        dest: /srv/caddy/sites.d/forgejo.caddy
+        mode: "0644"
+
+    - name: '刪掉 forgejo.caddy.j2 原始樣板（渲染完就沒用了）'
+      ansible.builtin.file:
+        path: /srv/caddy/sites.d/forgejo.caddy.j2
+        state: absent
+
+    # 要重啟 caddy-proxy 的 systemd --user 服務，讓它重新讀一次 Caddyfile
+    # （裡面有 import sites.d/*.caddy），吃到上一步剛寫進去的 forgejo.caddy
+    # 這個新 site。systemctl --user 需要 XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS
+    # 這兩個環境變數才知道要連去哪個使用者的 systemd --user 實例，兩個都
+    # 需要 caddy-proxy 的 uid 才能組出來（路徑都是 /run/user/<uid>/...）。
+    #
+    # 第一版曾經先用 ansible.builtin.getent 查一次 uid、存成 fact，再用
+    # Ansible 的 environment: dict 組這兩個值——多了一個 task、還要記得
+    # getent_passwd 這個 fact 的資料結構（list，index 1 才是 uid）。改成
+    # 更直接的做法：既然已經 become_user 成 caddy-proxy 了，直接在同一個
+    # shell 裡用 $(id -u) 現場查自己的 uid 就好，不用先跑一次 Ansible
+    # module 再組 environment:——跟 decode.yaml 查 forgejo 的 podman secret
+    # 用的手法一樣（XDG_RUNTIME_DIR=/run/user/$(id -u)），整支 playbook
+    # 風格也統一。
+
+    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的新 site（caddy-proxy 這個時間點早就在跑了，不像 harbor-install.yml 當年那樣可以靠「第一次啟動」順便載入）'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+        systemctl --user restart caddy-proxy.service
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ caddy_proxy_user }}"
+      changed_when: true
+
+    # ────────────────────────── 密鑰：podman secret，不落地成任何檔案 ──────────────────────────
+    # SECRET_KEY（Forgejo 自己拿來簽 cookie/CSRF token 用）跟 forgejo_db_password
+    # 都不要以明文的方式寫進 compose.yml 的 environment: 區塊——那樣
+    # 等於把密碼攤在 `podman inspect`/`podman-compose config` 的輸出、甚至
+    # 容器自己 /proc/<pid>/environ 裡，任何能看到這個容器設定的人都看得到。
+    # 改用 podman 自己的 secret 機制：podman secret create 先把值放進
+    # forgejo 這個 rootless 使用者自己的 secret store（跟 run_navigator()
+    # 裡 ansible_runner_ssh_key 用的是同一套底層機制，但生命週期不一樣——
+    # 那個是「這次 ansible-navigator 呼叫期間才存在，用完就刪」，這裡要的
+    # 是「長期存在，Forgejo/postgres 容器整個生命週期都要用到」，不會在
+    # 這支 playbook 結束時清掉）。compose.yml 只宣告
+    # `secrets: <name>: external: true`——告訴 podman-compose 這個 secret
+    # 已經存在、不用它自己生成，實際翻譯成 `podman run --secret <name>`，
+    # 容器內部看到的是 /run/secrets/<name> 這個檔案，不是環境變數（直接讀過
+    # podman-compose 原始碼 podman_compose.py 的 get_secret_args() 確認過
+    # 這個翻譯行為，不是猜的）。Forgejo/postgres 官方 image 都支援對應的
+    # _FILE 後綴環境變數從檔案讀密碼（postgres 的 POSTGRES_PASSWORD_FILE
+    # 是官方文件載明的功能；Forgejo 的 FORGEJO__<section>__<key>__FILE
+    # 是直接讀 contrib/environment-to-ini/environment-to-ini.go 原始碼
+    # 確認過的通用機制，見下面 admin 帳號那段的說明同一個查證方式），兩邊
+    # 都改用 __FILE 變體指到這個掛載路徑，而不是直接塞值進環境變數。
+    #
+    # 兩個密鑰都不落地成任何檔案——第一版曾經把 SECRET_KEY 先寫進
+    # {{ forgejo_home }}/secrets/secret_key 這個持久檔案，理由是「podman
+    # secret create 的來源本來就需要是檔案或 stdin，而且這個值不該重新
+    # 生成，需要一個穩定的真正的值」。這個理由被使用者推翻了，而且推翻得
+    # 對：密碼不該以任何形式留在伺服器的檔案系統上，只能活在 podman 自己
+    # 的 secret store 裡；而且「這個值不能變，變了就會讓所有 session 失效」
+    # 本身就不該被當成「所以要留一份明文備份」的理由——要輪替就輪替、輪替
+    # 了使用者重新登入就是了，這才是正常的密鑰衛生，不是靠一份永遠不變的
+    # 明文檔案去迴避輪替。實際做法：`lookup('password', '/dev/null', ...)`
+    # 每次執行都會重新生成一個全新的隨機值，但這個值只活在這次 Ansible
+    # 執行的記憶體裡、透過 stdin 直接餵給 podman secret create，從頭到尾
+    # 不寫進任何檔案；而且只有在 forgejo_secret_key 這個 secret 還不存在時
+    # 才會真的呼叫 create（見下面 when 的條件），已經存在的話這次重新生成
+    # 的值根本不會被用到、直接丟棄——既保留了「重跑這支 playbook 不會讓
+    # 既有 session 失效」這個操作上的方便（不是靠留一份檔案做到的，是靠
+    # podman secret 本身的持久性 + 這個 when 條件做到的），也沒有任何明文
+    # 落地。forgejo_db_password 更單純，本來就已經在 forgejo_runtime_vars.yml
+    # （來自 .env）裡，一樣直接用 stdin 餵進去，不落地。要事後讀回這兩個
+    # 值（不是靠記住 .env 裡的密碼，而是真正從 VM 上的 secret store 讀），
+    # 用 task decode:forgejo（custom/scripts/tasks/go-task/decode.yaml）。
+
+    - name: '查 forgejo_secret_key/forgejo_db_password 這兩個 podman secret 是否已經存在（forgejo 自己的 rootless secret store，不是系統層級唯一一份——每個 rootless 使用者各自有自己的）'
+      ansible.builtin.command: podman secret exists {{ item }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      register: forgejo_secret_check
+      failed_when: false
+      changed_when: false
+      loop:
+        - forgejo_secret_key
+        - forgejo_db_password
+
+    - name: '建立 forgejo_secret_key 這個 podman secret（直接用 stdin 餵一個這次現場生成的隨機值，不落地成任何檔案——已經存在就不會跑到這裡，裡面原本的值完全不受影響）'
+      ansible.builtin.command: podman secret create forgejo_secret_key -
+      args:
+        stdin: "{{ lookup('password', '/dev/null length=64 chars=hexdigits') }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      when: (forgejo_secret_check.results | selectattr('item', 'equalto', 'forgejo_secret_key') | first).rc != 0
+      changed_when: true
+      no_log: true
+
+    - name: '建立 forgejo_db_password 這個 podman secret（直接用 stdin 餵值，不落地成檔案——這個值本來就已經在 forgejo_db_password 這個變數裡）'
+      ansible.builtin.command: podman secret create forgejo_db_password -
+      args:
+        stdin: "{{ forgejo_db_password }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      when: (forgejo_secret_check.results | selectattr('item', 'equalto', 'forgejo_db_password') | first).rc != 0
+      changed_when: true
+      no_log: true
+
+    # ────────────────────────── compose.yml ──────────────────────────
+    # 直接用 copy: content 寫整份 compose 檔案的內容，不是另外開一個 .j2
+    # 範本檔案再用 template 渲染——跟 caddy-proxy-install.yml 寫 systemd
+    # unit 內容的做法一樣（內容本身不複雜、不需要被其他地方重複使用，開一個
+    # 獨立檔案純粹多一層間接）。container_name 兩邊都明確寫死，不靠
+    # podman-compose 自己的命名慣例（<project>_<service>_1 這種），後面
+    # podman exec 建 admin 帳號時才能直接用一個確定的名字，不用先查。
+    #
+    # volumes: 頂層宣告的 {{ forgejo_data_volume }}/{{ forgejo_db_data_volume }}
+    # 是 podman named volume，不是 host 路徑（見這支檔案開頭「全程以
+    # forgejo...」那段的完整說明）——第一版這裡寫的是 bind mount
+    # ({{ forgejo_home }}/{{ forgejo_db_home }}:/var/lib/...:z)，被使用者
+    # 否決了，改成現在這樣；名字本身也不是寫死在這裡，是從 var/volumes.yaml
+    # 透過 vars_files 讀進來的（見 vars_files: 那段的說明）。這兩個 volume
+    # 不帶 :z 這個 SELinux relabel 旗標——那個旗標本來就只對 bind mount
+    # 有意義（告訴 SELinux 怎麼標記一個「外部」的 host 路徑），named
+    # volume 整個目錄都是 podman 自己的 storage，不需要也不能加這個旗標。
+    #
+    # 這兩個 volume 沒有另外寫一個 task 去建——不是漏掉，是真的不需要：
+    # 這裡沒有像下面兩個 podman secret 一樣標 external: true，直接查過
+    # podman-compose 1.6.0 的原始碼（podman_compose.py 的 assert_volume()，
+    # 被 get_mount_args() 在組每個 service 的 podman run 參數、也就是
+    # podman-compose up 真正啟動容器之前呼叫）確認過：對每一個
+    # type: volume 的掛載，它會先 podman volume inspect 查這個名字存不存在，
+    # 不存在而且不是 external 的話就直接 podman volume create，是
+    # podman-compose up 自己的行為，不是這支 playbook 要另外補的步驟。
+    # 這跟下面 secret 的狀況不一樣——secret 那邊標了 external: true，
+    # podman-compose 真的只會去讀「已經存在」的 secret，絕對不會自己建
+    # （同樣是查 podman_compose.py 的 get_secret_args() 確認過），所以
+    # secret 才需要自己寫 podman secret exists + podman secret create
+    # 這兩個 task，volume 不需要。
+
+    - name: '寫 compose.yml'
+      ansible.builtin.copy:
+        dest: "{{ forgejo_compose_path }}"
+        owner: "{{ forgejo_user }}"
+        group: "{{ forgejo_user }}"
+        mode: "0640"
+        content: |
+          secrets:
+            forgejo_secret_key:
+              external: true
+            forgejo_db_password:
+              external: true
+
+          volumes:
+            {{ forgejo_data_volume }}: {}
+            {{ forgejo_db_data_volume }}: {}
+
+          services:
+            forgejo-db:
+              image: "{{ forgejo_db_image }}"
+              container_name: forgejo-db
+              restart: unless-stopped
+              environment:
+                POSTGRES_USER: forgejo
+                POSTGRES_PASSWORD_FILE: /run/secrets/forgejo_db_password
+                POSTGRES_DB: forgejo
+              secrets:
+                - forgejo_db_password
+              volumes:
+                - "{{ forgejo_db_data_volume }}:/var/lib/postgresql/data"
+
+            forgejo:
+              image: "{{ forgejo_image }}"
+              container_name: forgejo
+              restart: unless-stopped
+              depends_on:
+                - forgejo-db
+              environment:
+                FORGEJO__database__DB_TYPE: postgres
+                FORGEJO__database__HOST: forgejo-db:5432
+                FORGEJO__database__NAME: forgejo
+                FORGEJO__database__USER: forgejo
+                FORGEJO__database__PASSWD__FILE: /run/secrets/forgejo_db_password
+                FORGEJO__security__SECRET_KEY__FILE: /run/secrets/forgejo_secret_key
+                INSTALL_LOCK: "true"
+                ROOT_URL: "https://{{ forgejo_hostname }}/"
+                DISABLE_SSH: "true"
+              secrets:
+                - forgejo_secret_key
+                - forgejo_db_password
+              volumes:
+                - "{{ forgejo_data_volume }}:/var/lib/gitea"
+              ports:
+                - "127.0.0.1:{{ forgejo_internal_http_port }}:3000"
+
+    - name: "podman load /srv/podman-svc/images/forgejo.tar（forgejo.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這份 tar——這裡只是讀進 forgejo 自己的 storage，forgejo 自己完全不連 Harbor，也沒有讀憑證的權限）"
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/forgejo.tar
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: "podman load /srv/podman-svc/images/forgejo-db.tar（同上，postgres 的那份）"
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/forgejo-db.tar
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: "podman-compose up -d（第一次跑的時候會順便 podman volume create 出 {{ forgejo_data_volume }}/{{ forgejo_db_data_volume }} 這兩個 named volume；image 已經在上面兩個 podman load 進了 forgejo 自己的 storage，不會再嘗試連網路 pull）"
+      ansible.builtin.command: podman-compose -f {{ forgejo_compose_path }} up -d
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: "podman image prune -f（清掉版本升級後 compose.yml 不再指著的舊版 image，避免殘留 blob 累積——跟 pull_and_save_via_harbor() 裡 ansible-runner 自己 podman rmi 同一個理由，見 config.sh 該函式自己的說明）"
+      ansible.builtin.command: podman image prune -f
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    # ────────────────────────── systemd user unit ──────────────────────────
+
+    - name: '查 podman-compose 的絕對路徑（systemd unit 的 ExecStart= 要用絕對路徑；用 which 不用 command -v，見 harbor-install.yml 同一個 task 的說明）'
+      ansible.builtin.command: which podman-compose
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      changed_when: false
+      register: forgejo_podman_compose_path
+
+    - name: '建 ~forgejo/.config/systemd/user/（daemon-reload 前要先有目錄）'
+      ansible.builtin.file:
+        path: "/home/{{ forgejo_user }}/.config/systemd/user"
+        state: directory
+        owner: "{{ forgejo_user }}"
+        group: "{{ forgejo_user }}"
+        mode: "0750"
+
+    - name: '裝 systemd **user** unit（~forgejo/.config/systemd/user，靠 linger 開機自動起）'
+      ansible.builtin.copy:
+        dest: "/home/{{ forgejo_user }}/.config/systemd/user/forgejo.service"
+        owner: "{{ forgejo_user }}"
+        group: "{{ forgejo_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Forgejo + PostgreSQL (rootless podman-compose)
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          WorkingDirectory={{ forgejo_home }}
+          ExecStart={{ forgejo_podman_compose_path.stdout }} -f compose.yml up -d
+          ExecStop={{ forgejo_podman_compose_path.stdout }} -f compose.yml down
+          TimeoutStartSec=600
+          Restart=on-failure
+          RestartSec=15
+
+          [Install]
+          WantedBy=default.target
+
+    - name: 'systemctl --user daemon-reload + enable forgejo.service'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user enable forgejo.service
+
+    # ────────────────────────── 健康檢查（經過 caddy-proxy，不經過 delegate_to） ──────────────────────────
+    # 這是這支檔案跟 harbor-install.yml 最大的差異：caddy-proxy 這個時間點
+    # 已經在跑了，直接用容器自己目前的網路（ansible-builder-network）打
+    # 這個 port 就連得到（firewall.sh.j2 已經開了
+    # ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }}
+    # port {{ caddy_proxy_internal_port }} proto tcp 這條規則），不需要
+    # delegate_to 到真正的 host 上才摸得到。用 IP 直接連、Host header 另外
+    # 指定——跟 client 端真正連線的方式（打 forgejo_hostname 這個網域名稱）
+    # 不一樣，但 Caddy 完全是靠 Host header 決定路由到哪個 site，用 IP+
+    # Host header 達到一樣的效果，不需要這台 VM 自己對 forgejo_hostname
+    # 有任何 DNS/hosts 設定（跟 harbor_finalize 的 podman login 不一樣，
+    # 那個是真的用 hostname 連線，所以才需要 dns-apply.sh 寫 /etc/hosts；
+    # 這裡完全不需要）。validate_certs: false——Caddy 這個 site 用的是
+    # tls internal 自己簽的本地 CA，容器自己（ansible-builder-network 這
+    # 個情境下的 EE 容器）沒有信任這張 CA 的理由，單純健康檢查，不是什麼
+    # 需要驗證身分的操作，跟 harbor.sh 當年抓外部 Harbor CA 時用 curl -k
+    # 同一個道理。
+
+    - name: '等 Forgejo 透過 caddy-proxy 反代健康（直接連 caddy-proxy 的 port，Host header 指到 forgejo_hostname 讓它路由到正確的 site）'
+      ansible.builtin.uri:
+        url: "https://{{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}/"
+        headers:
+          Host: "{{ forgejo_hostname }}"
+        validate_certs: false
+        status_code: 200
+      register: forgejo_health_check
+      until: forgejo_health_check.status == 200
+      retries: 60
+      delay: 5
+
+    # ────────────────────────── 建第一個 admin 帳號 ──────────────────────────
+    # Forgejo/Gitea 沒有「設定檔裡寫一個密碼就自動建好 admin」這種機制
+    # （跟 harbor.yml 裡 harbor_admin_password 不一樣）——admin 帳號要用
+    # 它自己的 CLI（forgejo admin user create）明確建一次，直接查過官方
+    # 原始碼（cmd/admin_user_create.go）確認過旗標名稱跟「已經存在」的
+    # 錯誤字串（models/user/error.go 的 ErrUserAlreadyExist："user already
+    # exists [name: %s]"），不是憑印象猜的。--must-change-password=false
+    # ——預設值是 true，第一次登入會被強制要求改密碼，這裡明確關掉，讓
+    # custom/.env 設的這個密碼直接可用，跟 Harbor 的 admin 密碼待遇一致。
+    # podman exec 直接用 container_name（上面 compose.yml 寫死的
+    # "forgejo"），不用另外查 podman-compose 產生的實際容器名稱。
+
+    - name: '建第一個 admin 帳號（已經存在的話視為成功，不是失敗——這支 playbook 可能被重跑）'
+      ansible.builtin.command: >
+        podman exec forgejo forgejo admin user create
+        --username admin
+        --password {{ forgejo_admin_password }}
+        --email admin@{{ forgejo_hostname }}
+        --admin
+        --must-change-password=false
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
+      register: forgejo_admin_create
+      failed_when: forgejo_admin_create.rc != 0 and 'user already exists' not in forgejo_admin_create.stderr
+      changed_when: forgejo_admin_create.rc == 0
+      no_log: true # 指令列裡有 forgejo_admin_password 明文
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-forgejo 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "Forgejo 已就緒：https://{{ forgejo_hostname }}（透過 caddy-proxy 連）"
+          - "admin 帳號：admin，密碼就是 custom/.env 的 FORGEJO_ADMIN_PASSWORD"
+
+    - name: '清掉這支 playbook 自己用過的一次性檔案（forgejo_runtime_vars.yml 裡有明文密碼，用完就刪；forgejo-install.yml 自己也是一次性的，裝完就沒用了——兩個檔案都在 playbook/forgejo/ 這同一層，共用一個 prefix。var/volumes.yaml 故意不在這個清單裡——那個檔案是刻意留著的，見它自己開頭的說明）'
+      ansible.builtin.file:
+        path: "/srv/ansible/playbook/forgejo/{{ item }}"
+        state: absent
+      loop:
+        - forgejo_runtime_vars.yml
+        - forgejo-install.yml

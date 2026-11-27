@@ -3,17 +3,20 @@ set -euo pipefail
 
 # bootstrap-services（Go 表單）把使用者填的答案用 JSON 丟到這支腳本的 stdin。
 # 這支只負責最上層的流程編排：裝好 ansible-navigator、建
-# EE image、依序處理 harbor.sh（Harbor 的安裝/CA/登入/mirror 設定）跟
-# caddy.sh（裝 caddy-proxy），最後印結果。每個服務自己的細節都拆到各自的
-# .sh，這支不重複寫那些邏輯——好處是以後要新增別的服務，一樣是「寫一支
-# 新的 xxx.sh + 在這裡多呼叫一行」，不用動既有服務的程式碼。
+# EE image、依序處理 harbor.sh（Harbor 的安裝/CA/登入/mirror 設定）、
+# caddy.sh（裝 caddy-proxy）、forgejo.sh（裝 Forgejo），最後印結果。每個
+# 服務自己的細節都拆到各自的 .sh，這支不重複寫那些邏輯——好處是以後要
+# 新增別的服務，一樣是「寫一支新的 xxx.sh + 在這裡多呼叫一行」，不用動
+# 既有服務的程式碼（forgejo.sh 就是照這個模式加的第一個真實案例）。
 #
 # harbor.sh 是用 source 讀進來、再明確呼叫 harbor_install/harbor_finalize
 # 這兩個函式——不是當子行程執行。跟 config.sh 的慣例一致：source 只負責
 # 載入定義，不會有副作用，真正執行要靠呼叫端自己叫函式。這支需要這兩個
 # 函式算出來的 harbor_registry 這個值，用函式讓它直接變成這支腳本自己的
 # 變數，不需要靠 $(...) 接 stdout（那樣 harbor.sh 裡任何一行 echo 忘記送
-# stderr 都會污染這個值）。caddy.sh 不需要回傳任何東西，維持子行程執行就好。
+# stderr 都會污染這個值）。caddy.sh/forgejo.sh 都不需要回傳任何東西，維持
+# 子行程執行就好，不用函式包裝——兩個都是強制功能，沒有條件分支，跟
+# harbor.sh 要看 INSTALL_HARBOR 分支不一樣。
 #
 # harbor_install 跟 harbor_finalize 中間特意插了 caddy.sh——本機裝 Harbor
 # 時，harbor_install 只負責把 Harbor 本身裝起來、渲染 caddy-proxy 要用的
@@ -44,11 +47,15 @@ export HARBOR_HOSTNAME
 export HARBOR_URL
 export HARBOR_USERNAME
 export HARBOR_PASSWORD
+export FORGEJO_HOSTNAME
 INSTALL_HARBOR=$(jq -r '.install_harbor' <<<"$answers")
 HARBOR_HOSTNAME=$(jq -r '.harbor_hostname' <<<"$answers")
 HARBOR_URL=$(jq -r '.harbor_url' <<<"$answers")
 HARBOR_USERNAME=$(jq -r '.harbor_username' <<<"$answers")
 HARBOR_PASSWORD=$(jq -r '.harbor_password' <<<"$answers")
+# 沒有 INSTALL_FORGEJO——跟 caddy-proxy 一樣是強制功能，不是表單問出來的
+# 選項，forgejo_hostname 這題一定會問（見 main.go 的說明）。
+FORGEJO_HOSTNAME=$(jq -r '.forgejo_hostname' <<<"$answers")
 
 # squid.sh 要排在 ensure_ee_image 之前——EE image build 需要先有 squid
 # 正向代理才連得出去（full bump，見該腳本自己的說明）。squid.sh 不需要
@@ -68,10 +75,13 @@ ensure_ee_image
 # 那一個：harbor.sh 原本的 mkdir 包在 INSTALL_HARBOR=true 分支裡，使用者
 # 選接外部既有 Harbor 的話根本不會執行到，等 caddy.sh 呼叫 run_navigator
 # 時一樣會死在 /home/harbor 不存在——這個集中寫法兩種情境都會先建好，不用
-# 看 INSTALL_HARBOR 的值。harbor/caddy-proxy 是 control-panel/debian.yml
+# 看 INSTALL_HARBOR 的值。harbor/caddy-proxy/forgejo 是 control-panel/debian/debian.yml
 # 寫死的 rootless 使用者名稱常數，跟 ansible-navigator.yml 裡的掛載路徑
-# 一致，這裡直接寫字串、不透過樣板傳。
-mkdir -p /home/harbor /home/caddy-proxy
+# 一致，這裡直接寫字串、不透過樣板傳。/home/forgejo 跟 /home/caddy-proxy
+# 同理先在這裡建好——兩個都是強制功能，沒有條件分支會跳過，但集中建好
+# 的理由跟 harbor 一樣：ansible-navigator 驗證的是掛載清單裡*全部*的路徑，
+# 不分散到各自 .sh 自己顧自己的比較不會漏。
+mkdir -p /home/harbor /home/caddy-proxy /home/forgejo
 
 # 先宣告成空字串，純粹是給人看的文件（標示「這支腳本最後會用到這個變數」），
 # 不影響行為——harbor_setup 執行完之後會直接覆寫成真正的值，沒有加這行
@@ -87,6 +97,14 @@ harbor_install
 
 harbor_finalize
 
+# forgejo.sh 排在 harbor_finalize 之後——裝機順序是 harbor → caddy →
+# forgejo（見這支檔案開頭的編排說明），這個時間點 caddy-proxy 已經在跑、
+# registries.conf.d mirror 也已經寫好了，forgejo-install.yml 自己內部
+# 處理「渲染 site → reload caddy-proxy → 健康檢查 → 建 admin 帳號」整條
+# 流程，不需要像 harbor 那樣再拆一個 finalize 階段（見 forgejo.sh 自己
+# 的說明）。強制功能，跟 caddy.sh 一樣直接執行、沒有函式包裝。
+"$SCRIPT_DIR/forgejo.sh"
+
 echo ""
 echo "全部裝完了："
 if [ "$INSTALL_HARBOR" = "true" ]; then
@@ -94,6 +112,7 @@ if [ "$INSTALL_HARBOR" = "true" ]; then
 else
   echo "  已接上外部 Harbor：${harbor_registry}"
 fi
+echo "  Forgejo：https://${FORGEJO_HOSTNAME}"
 # 不問使用者這個位址——直接查 wg-cluster 介面現在真正配到的值，跟
 # dns-apply.sh 查 wg0（現在叫 wg-cluster）位址的做法同一個道理：這個值
 # 永遠有真實來源可查，不需要表單多問一題、也不會有跟真實位址兜不起來的

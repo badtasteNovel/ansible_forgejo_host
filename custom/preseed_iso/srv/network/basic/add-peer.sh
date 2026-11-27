@@ -8,7 +8,7 @@ set -euo pipefail
 # 這是全新寫的機制，沒有實機跑過，用之前自己先核對一次輸出的內容。
 #
 # basic 沒有對應的 build-time Ansible 自動化（跟 cluster 不
-# 一樣，見 playbook/control-panel/debian.yml 裡「兩套獨立的 WireGuard
+# 一樣，見 playbook/control-panel/debian/debian.yml 裡「兩套獨立的 WireGuard
 # 身分」那段說明）——這支是 basic 目前唯一的 peer 認領路徑：
 # 其他 k3s cluster 的節點要共用這台 VM 上的 Harbor，就是透過這支腳本
 # 現場產生一個 peer。

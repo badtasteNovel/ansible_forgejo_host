@@ -12,10 +12,12 @@ import (
 )
 
 // bootstrap-services 只負責一件事：互動問「要不要在本機裝 Harbor（還是接一個
-// 已經存在的外部 Harbor）」，把答案整理成 JSON，丟給同一個資料夾裡
+// 已經存在的外部 Harbor）」、問 Forgejo 要用的 hostname（Forgejo 本身是
+// 強制功能，跟 caddy-proxy 一樣，不是表單問「要不要裝」才決定——只有
+// hostname 這個值需要問），把答案整理成 JSON，丟給同一個資料夾裡
 // services/apply.sh 去做真正的工作（pull image、podman login、寫
 // registries.conf.d、跑 ansible-navigator……——apply.sh 自己又拆成
-// env.sh/harbor.sh/caddy.sh 幾支，見各自開頭的說明）。這些事交給 shell 來做
+// env.sh/harbor.sh/caddy.sh/forgejo.sh 幾支，見各自開頭的說明）。這些事交給 shell 來做
 // 比較自然——curl/jq/podman 這些指令列工具本來就是殼層的拿手戲，不需要在
 // Go 裡面包一層又一層去重做 shell 工具已經做得很好的事。Go 負責的部分只剩
 // 「表單」這個 shell 做不好的事。
@@ -45,12 +47,13 @@ import (
 // 兩件獨立的事）。
 
 type answers struct {
-	InstallHarbor  bool   `json:"install_harbor"`
-	HarborHostname string `json:"harbor_hostname"`
-	HarborURL      string `json:"harbor_url"`
-	HarborIp       string `json:"harbor_ip"`
-	HarborUsername string `json:"harbor_username"`
-	HarborPassword string `json:"harbor_password"`
+	InstallHarbor   bool   `json:"install_harbor"`
+	HarborHostname  string `json:"harbor_hostname"`
+	HarborURL       string `json:"harbor_url"`
+	HarborIp        string `json:"harbor_ip"`
+	HarborUsername  string `json:"harbor_username"`
+	HarborPassword  string `json:"harbor_password"`
+	ForgejoHostname string `json:"forgejo_hostname"`
 }
 
 func main() {
@@ -170,6 +173,37 @@ func main() {
 			fmt.Fprintln(os.Stderr, "錯誤：外部 Harbor 的登入帳密沒填完整，不會做任何變更")
 			os.Exit(1)
 		}
+	}
+
+	// Forgejo 是強制功能，跟 caddy-proxy 一樣——不像 Harbor 那題要先問
+	// 「要不要裝」，這裡沒有 confirm、沒有「接外部既有的」這個分支，無條件
+	// 問 hostname 就好。裝的順序永遠排在 Harbor 後面（見 apply.sh 的編排
+	// 說明），問完之後一樣只是整理進同一份 JSON，不會另外呼叫
+	// dns-apply.sh——forgejo-install.yml 的健康檢查是直接連 caddy-proxy
+	// 的 IP、用 Host header 指定要連的 site，不是像 harbor_finalize 的
+	// podman login 那樣真的要用 hostname 連線，不需要這台 VM 自己對
+	// forgejo_hostname 有任何 /etc/hosts 設定。
+	//
+	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname 同一個
+	// 道理：forgejo.caddy 這個樣板是 forgejo-install.yml 在 VM 上才
+	// 渲染的，問的當下樣板根本還不存在，沒有「真實值」可以讀。
+	ans.ForgejoHostname = "forgejo.internal"
+
+	forgejoHostnameForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("本機 Forgejo 要用的 hostname（caddy-proxy 後面的 vhost 名稱）").
+				Description("已經帶入預設值，直接 Enter 接受就好，或自己改。").
+				Value(&ans.ForgejoHostname),
+		),
+	)
+	if err := forgejoHostnameForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(ans.ForgejoHostname) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 Forgejo 的 hostname，不會做任何變更")
+		os.Exit(1)
 	}
 
 	payload, err := json.Marshal(ans)

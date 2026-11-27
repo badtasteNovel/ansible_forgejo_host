@@ -1,0 +1,42 @@
+---
+# Harbor 相關常數——跟 debian.yml 自己的 vars_files: 串起來。Harbor 是不是
+# 要裝、裝本機的還是接外部既有的，不是控制節點 build 時的決定——build:debian
+# 表單不問這題了，改成 VM 開機後使用者自己手動跑 bootstrap-services（見
+# custom/scripts/bootstrap-services/）互動決定。這裡因此不再有 install_harbor
+# 這個變數：CA/leaf 憑證/harbor.yml/harbor-install.yml 這些 build 時就能確定
+# 的東西全部無條件烘焙進 ISO，裝不裝、用哪個 Harbor 是開機後才知道的事，
+# 不能也不需要在這裡擋。第三顆磁碟（vm_disk_harbor_gb）同理也無條件建立——
+# thin provisioning 幾乎不佔實際空間，不需要為了「可能用不到」去跟開機後才
+# 知道的決定搶時機做條件判斷。
+
+vm_disk_harbor_gb: 150 # 第三顆碟，無條件建立：8 個 proxy project × 15GiB quota + postgres/redis/trivy + 邊際
+vm_harbor_mount_path: "/var/lib/harbor" # Harbor 全部持久狀態（registry blob 快取本體/postgres/redis/trivy），FHS 慣例路徑，不用官方預設的 /data（那個名字跟這個專案自己的 vm_data_mount_path 太像，容易搞混）
+harbor_user: harbor # rootless 專屬系統使用者，容器逃逸拿不到主機 root
+harbor_home: /srv/harbor # bundle 目錄（docker-compose.yml、harbor.yml、certs/、common/）
+# harbor_version 不在這裡——使用者要求全專案的服務 image/版本號集中宣告
+# 在一個地方，搬到 var/images.yaml 去了，見該檔案開頭的說明。
+harbor_cfg_version: "2.15.0"
+# 跟 hypervisor_password 同一個做法：直接 lookup('env', ...) 讀，不透過
+# --extra-vars 傳——那樣密碼會整個攤在指令列上，ps aux/讀 /proc/<pid>/cmdline
+# 就看得到，這台機器上任何人都讀得到；build-vm.yaml 跑 ansible-playbook 之前
+# 已經 source custom/.env 把整份 .env 匯出成真正的環境變數了，這裡才讀得到。
+harbor_admin_password: "{{ lookup('env', 'HARBOR_ADMIN_PASSWORD') }}" # 只有 bootstrap-services 開機後選了要在本機裝 Harbor 才會真的用到，但 harbor.yml 無條件渲染，所以這兩個密碼現在是每次 build 都要填好的必要值
+harbor_db_password: "{{ lookup('env', 'HARBOR_DB_PASSWORD') }}"
+# meta.json 是這個 repo 的部署設定（見 meta.schema.json），跟 custom/.env 不一樣
+# ——.env 放的是「人決定、不想進版控」的密碼；meta.json 放的是「可以跟著 repo
+# 一起 commit」的設定值（port、image 這種非機密的部署參數）。playbook_dir
+# 這個魔法變數指的永遠是「正在跑的那個主 playbook」所在目錄（debian.yml，
+# 不是這份被 vars_files 讀進來的檔案自己的位置），所以路徑層數要跟
+# debian.yml 自己那幾個 playbook_dir 一致，不是跟這份檔案在 var/ 底下的
+# 深度一致。
+harbor_meta: "{{ lookup('file', playbook_dir + '/../../../meta.json') | from_json }}"
+# 這個 port 現在是 Harbor 自己在 127.0.0.1 上講明文 HTTP 的內部埠，不是對外埠
+# ——TLS 統一由 caddy-proxy 集中終止，client 端實際連線用的是 caddy_proxy_https_port
+# + harbor_hostname，不是這個值。欄位名稱沿用 meta.json 的 registry.port，
+# 沒有另外改 schema，只是意義從「Harbor 對外埠」變成「Harbor 內部埠」。
+harbor_internal_http_port: "{{ harbor_meta.registry.port }}"
+# 沒有 harbor_hostname 這個變數——這個值現在是開機後 bootstrap-services
+# 表單問出來的（預設值一個合理建議，使用者可以直接改掉），裝機前不知道、
+# 也不需要知道：harbor.yml/harbor.caddy 這兩個樣板現在都是 runtime 才
+# 渲染（見 harbor-install.yml），TLS 憑證也是 Caddy 自己用 tls internal
+# 現場簽發，不需要在 build 時就先決定好這個值。

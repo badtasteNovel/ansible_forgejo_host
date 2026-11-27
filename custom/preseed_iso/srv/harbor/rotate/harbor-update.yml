@@ -50,23 +50,16 @@
         database: passwd
         key: "{{ harbor_user }}"
 
-    # 跟 rootless_podman_user_setup.yml 同一個理由（見該檔案的說明）——
-    # 不掛整個 /etc/containers 進 EE 容器只為了讀一個檔案，改由 update.sh
-    # 在 host 上讀出內容、base64 編碼後用 --extra-vars 傳進來。
-    - name: "把呼叫端傳進來的 mirror-auth 內容寫進容器自己的暫存路徑，純讀取用，不需要掛載 /etc/containers"
-      ansible.builtin.copy:
-        content: "{{ mirror_auth_content_b64 | default('') | b64decode }}"
-        dest: /tmp/mirror-auth.json
-        mode: "0644"
-      when: (mirror_auth_content_b64 | default('')) | length > 0
-
+    # 沒有 REGISTRY_AUTH_FILE——harbor 這個使用者從來不需要讀 Harbor 的
+    # 登入憑證，它自己的 image 是從官方 offline installer tgz podman load
+    # 進去的，從來不走 registry pull，見 rootless_podman_user_setup.yml
+    # 開頭關於 mirror-auth.json 最終設計的說明。
     - name: '組 rootless 執行環境變數'
       ansible.builtin.set_fact:
         rootless_podman_env:
           XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[harbor_user][1] }}"
           DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ansible_facts.getent_passwd[harbor_user][1] }}/bus"
           HOME: "/home/{{ harbor_user }}"
-          REGISTRY_AUTH_FILE: /tmp/mirror-auth.json
 
     # ────────────────────────── 下載／校驗新版 offline installer ──────────────────────────
 

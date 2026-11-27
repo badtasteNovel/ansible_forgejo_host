@@ -17,7 +17,7 @@ harbor_admin_password: "{{ harbor_admin_password }}"
 harbor_db_password: "{{ harbor_db_password }}" # harbor.yml.j2 的 database.password；跟 harbor_admin_password 同一批，從 custom/.env 的 HARBOR_DB_PASSWORD 來，build time 就知道
 harbor_internal_http_port: {{ harbor_internal_http_port }} # Harbor 自己只在 127.0.0.1 上講明文 HTTP 的那個埠，不是對外埠
 harbor_version: "{{ harbor_version }}"
-harbor_cfg_version: "{{ harbor_cfg_version }}" # harbor.yml.j2 自己的 _version 欄位用的 x.y.0 格式，跟 harbor_version（實際要裝的 release tag）是兩個獨立但有對應關係的值，build time 寫死在 control-panel/debian.yml，不是表單問的
+harbor_cfg_version: "{{ harbor_cfg_version }}" # harbor.yml.j2 自己的 _version 欄位用的 x.y.0 格式，跟 harbor_version（實際要裝的 release tag）是兩個獨立但有對應關係的值，build time 寫死在 control-panel/debian/debian.yml，不是表單問的
 harbor_user: "{{ harbor_user }}"
 harbor_home: "{{ harbor_home }}"
 vm_harbor_mount_path: "{{ vm_harbor_mount_path }}"

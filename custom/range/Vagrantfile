@@ -18,7 +18,7 @@
 # 選擇：Vagrant 內建的 Hyper-V provider 在找不到明確設定時，第一次
 # `vagrant up` 通常會互動詢問要接哪個 switch——建議選一個 External（橋接
 # 實體網卡）的，這樣 VM 才會拿到跟 lan_subnet（192.168.0.0/24，見
-# playbook/control-panel/debian.yml）同網段的 DHCP IP，才吃得到
+# playbook/control-panel/debian/debian.yml）同網段的 DHCP IP，才吃得到
 # firewall.sh.j2 is_dev 分支額外放行的那條 ufw 規則；接 NAT 性質的
 # Default Switch 也能開機，但 Vagrant 要怎麼連進去（要另外處理
 # port forwarding）不在這份範本的範圍內。

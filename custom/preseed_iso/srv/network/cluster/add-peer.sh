@@ -8,7 +8,7 @@ set -euo pipefail
 # 這是全新寫的機制，沒有實機跑過，用之前自己先核對一次輸出的內容。
 #
 # 跟 playbook/wsl/add-peer.yml 那套既有的 Ansible 自動化是兩條完全獨立、
-# 互不取代的路徑（見 playbook/control-panel/debian.yml 裡「兩套獨立的
+# 互不取代的路徑（見 playbook/control-panel/debian/debian.yml 裡「兩套獨立的
 # WireGuard 身分」那段說明）：那套是「build 時先批次生成一批匿名 peer
 # slot，事後認領」，設計給管理面存取用，數量/身分在 build 時就該決定好；
 # 這支是「現場產生、現場印出來」，原本只有 basic 需要（沒有

@@ -100,7 +100,7 @@ task build
 ```text
 選項:vm 要成為basic 網段的 host 嗎(取決於這台是否要是 harbor 伺服器，如果你已有harbor 伺服器則請選擇否)
 ```
-跑完會根據 ``playbook/control-panel/debian.yml`` 檔案建立一份用於建立control-panel的 golden image , golden image 檔案的配置將於 custom/preseed_iso/template/preseed.cfg.j2 進行
+跑完會根據 ``playbook/control-panel/debian/debian.yml`` 檔案建立一份用於建立control-panel的 golden image , golden image 檔案的配置將於 custom/preseed_iso/template/preseed.cfg.j2 進行
 
 ```text
 1. 登入該主機，瀏覽到該 .vmx，Register VM
@@ -134,7 +134,7 @@ windows 加入ssh 方法如下
 
 ```text
 ├── playbook/
-│   ├── control-panel/debian.yml   # 主要進入點：產生金鑰/preseed/ISO/.vmx，上傳到 datastore
+│   ├── control-panel/debian/debian.yml   # 主要進入點：產生金鑰/preseed/ISO/.vmx，上傳到 datastore
 │   └── wsl/
 │       ├── add-peer.yml           # 把控制端（WSL2 + 原生 Windows）接進 VM 的 WireGuard 隧道
 │       └── windows-ping.yml       # 測試 WinRM 能不能連上本機 Windows（見 inventory/windows.ini）

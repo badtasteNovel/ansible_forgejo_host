@@ -1,0 +1,24 @@
+---
+# forgejo/forgejo-db 持久資料用的 podman named volume 名稱——拆成獨立檔案、
+# 用 vars_files 載入，不是因為這兩個值本身複雜（就只是兩個字串），是為了
+# 讓以後要串 RustFS bucket 宣告的 playbook 可以直接 vars_files 讀同一份
+# 常數，不用在兩個地方各自硬寫一次同一個字串。
+#
+# 技術上 bucket 不需要跟 named volume 同名——物件儲存的 bucket（RustFS
+# 這種 S3 相容的服務，靠網路 API 存取）跟容器用的本機 named volume（podman
+# 自己在 host 上管理的一塊儲存，mount 進容器檔案系統）是完全獨立的兩種
+# 儲存機制，彼此沒有誰依賴誰的技術限制，volume 不存在 bucket 照樣能建。
+# 這裡只是單純的 DRY 考量：如果以後真的決定讓某個 bucket 的名字對應某個
+# volume（例如拿來備份 forgejo_data 這個 volume 的內容），至少名字只要
+# 在這裡改一次，兩邊 playbook 都會跟著變，不會各自硬寫一份、改了一邊忘了
+# 另一邊。
+#
+# 這份檔案不在 forgejo-install.yml 結尾的「清掉一次性檔案」清單裡——故意
+# 留著不刪，因為它存在的意義就是給「這支之外」的東西讀（現在只有
+# forgejo-install.yml 自己在讀，但 RustFS 相關的 playbook 以後也要能讀
+# 到同一份）。forgejo_runtime_vars.yml 跟 forgejo-install.yml 本身則相反，
+# 一個是用完即刪的明文密碼、一個是一次性裝機 playbook，兩者都會被刪掉，
+# 跟這份檔案的生命週期不一樣。
+
+forgejo_data_volume: forgejo_data
+forgejo_db_data_volume: forgejo_db_data

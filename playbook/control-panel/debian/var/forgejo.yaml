@@ -1,0 +1,25 @@
+---
+# Forgejo 相關常數——跟 debian.yml 自己的 vars_files: 串起來。跟
+# caddy-proxy/WireGuard 同一級，無論如何都會裝，不是 bootstrap-services
+# 表單問出來的選擇（表單只問 forgejo_hostname），走 wg-cluster（每個
+# cluster 自己一份，不是跟 Harbor 一樣給多個 cluster 共用的 wg-basic
+# 基礎設施）。跟 Harbor 不一樣的地方：forgejo-db（PostgreSQL）不是
+# 另外開一個獨立的 rootless 使用者，是跟 forgejo 本身同一個使用者、
+# 同一個 podman-compose 專案裡的 sibling container——兩者資源消耗差
+# 很多，但那是個別 container 自己用 cpu/memory limit 處理的事，不是靠
+# 切成兩個 rootless 帳號解決；用 podman pod（共用 network namespace）
+# 也考慮過、沒採用，見 forgejo-install.yml 自己的說明。沒有獨立的
+# harbor_installer_cache 等價物——Forgejo 的 image 直接從 codeberg.org
+# 的 registry pull（已經在 proxy_map.json 的 forgejo-proxy/codeberg-proxy
+# 兩個項目裡，透過 Harbor 的 pull-through cache 經過，不需要像 Harbor
+# 自己那樣另外下載/校驗一份 offline installer tgz）。
+
+forgejo_user: forgejo
+forgejo_home: /srv/forgejo # 放 compose.yml 跟 systemd unit 的 WorkingDirectory；forgejo/forgejo-db 兩個容器真正的持久資料（git repo、postgres PGDATA）都改用 podman named volume，不落在這個路徑下（也沒有對應的 forgejo_db_home 這個變數了，named volume 不需要 host 路徑，見 forgejo-install.yml 開頭的說明）
+# forgejo_image/forgejo_db_image（codeberg.org/forgejo/forgejo 跟
+# docker.io/library/postgres 兩個 image 的完整 registry/repo:tag 字串）
+# 不在這份檔案裡——使用者要求把全專案所有服務的 image 集中宣告在一個
+# 地方，搬到 var/images.yaml 去了，見該檔案開頭的說明。
+forgejo_internal_http_port: 3100 # Forgejo 自己只在 127.0.0.1 上講明文 HTTP 的內部埠（容器內部固定監聽 3000，這是對外發布到 host loopback 的埠），跟 harbor_internal_http_port 同一個道理，不是對外埠；特意跟 harbor_internal_http_port（meta.json 裡設的值）錯開，避免兩個服務同時安裝時撞埠
+forgejo_admin_password: "{{ lookup('env', 'FORGEJO_ADMIN_PASSWORD') }}" # Forgejo 無論如何都會裝，跟 harbor_admin_password 同一個理由，每次 build 都要填好
+forgejo_db_password: "{{ lookup('env', 'FORGEJO_DB_PASSWORD') }}"

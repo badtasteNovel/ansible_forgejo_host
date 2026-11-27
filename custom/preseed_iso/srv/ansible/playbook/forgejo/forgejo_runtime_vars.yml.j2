@@ -1,0 +1,16 @@
+# forgejo-install.yml 要用的值——裝機前在控制節點就全部知道，這裡整份渲染好
+# 注入 ISO，forgejo-install.yml 用 vars_files 讀這個檔案，不用自己猜/寫死。
+# 跟 harbor_runtime_vars.yml 同一個道理（見該檔案自己的說明）。
+#
+# 故意沒有 forgejo_hostname：這個值是開機後 bootstrap-services 表單才問
+# 出來的，build time（渲染這份檔案的當下）根本不存在這個變數可以讀——真正
+# 的值是 apply.sh/forgejo.sh 用 --extra-vars 帶 forgejo_hostname 這個 key
+# 直接傳給 forgejo-install.yml，不經過這份 vars_files 檔案。
+forgejo_admin_password: "{{ forgejo_admin_password }}" # 從 custom/.env 的 FORGEJO_ADMIN_PASSWORD 來，build time 就知道——跟 harbor_admin_password 同一批
+forgejo_db_password: "{{ forgejo_db_password }}" # 從 custom/.env 的 FORGEJO_DB_PASSWORD 來
+forgejo_image: "{{ forgejo_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
+forgejo_db_image: "{{ forgejo_db_image }}" # 同上，docker.io/library/postgres
+forgejo_internal_http_port: {{ forgejo_internal_http_port }} # Forgejo 自己只在 127.0.0.1 上講明文 HTTP 的那個埠，不是對外埠
+forgejo_user: "{{ forgejo_user }}"
+forgejo_home: "{{ forgejo_home }}" # 沒有對應的 forgejo_db_home——forgejo/forgejo-db 的持久資料都改用 podman named volume，不需要 host 路徑，見 forgejo-install.yml 開頭的說明
+wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"

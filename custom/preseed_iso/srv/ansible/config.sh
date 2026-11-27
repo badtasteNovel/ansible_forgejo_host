@@ -181,15 +181,73 @@ run_navigator() {
 
 PROXY_MAP_PATH=/srv/harbor/proxy_map.json
 # 整台 VM 唯一對外開放的埠（單一埠 + hostname 分流，不是一個服務一個埠）
-# ——寫死常數，不是裝機前渲染進來的值：control-panel/debian.yml 自己也是
+# ——寫死常數，不是裝機前渲染進來的值：control-panel/debian/debian.yml 自己也是
 # 寫死 443，從來不是每台 VM 不一樣的東西，跟下面這些路徑常數待遇一樣，
 # 不需要另外搞一份注入檔案來傳這一個數字。
 CADDY_PROXY_HTTPS_PORT=443
 HARBOR_PLAYBOOK=/srv/ansible/playbook/harbor-install.yml
 CADDY_PROXY_PLAYBOOK=/srv/ansible/playbook/caddy-proxy-install.yml
+FORGEJO_PLAYBOOK=/srv/ansible/playbook/forgejo/forgejo-install.yml # 這支 playbook 連同它自己的 var/volumes.yaml（named volume 名稱常數，見那份檔案自己的說明）放在獨立的 forgejo/ 子目錄底下，不是像 harbor-install.yml/caddy-proxy-install.yml 一樣直接跟其他檔案平放在 playbook/ 底下
 HARBOR_SECRETS_DIR=/srv/harbor/secrets
 LOCAL_HARBOR_CA_PATH=/srv/caddy/data/pki/authorities/local/root.crt # 本機裝 Harbor 時，caddy-proxy 的 CA——這不是裝機前簽好注入的東西，是 Caddy 自己用 tls internal 第一次處理 site 時才現場生成、寫進掛進去的 /data（見 caddy-proxy-install.yml），harbor.sh 要在 caddy-proxy-install.yml 跑完之後才會讀到這個檔案。路徑底下沒有多一層 caddy/——Caddyfile 的 `storage file_system /data` 就是直接指定 /data 本身當 storage 根目錄，不會再多一層；/data/caddy/ 這個目錄確實存在，但裡面只有 instance.uuid，跟這張 CA 無關，不要被名字騙了（caddy-proxy-install.yml 原本也多寫了這層，兩邊是同一個錯，一起修）
 LOCAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-local-harbor-ca.crt
 EXTERNAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-external-harbor-ca.crt
-MIRROR_AUTH_FILE=/etc/containers/mirror-auth.json # 所有 rootless 使用者共用這一份登入憑證檔，見 custom/preseed_iso/srv/ansible/playbook/rootless_podman_user_setup.yml
+# harbor_finalize() 寫的 Harbor 登入憑證——root:root、0600，不開任何
+# 群組權限。放在 /etc/credstore/（systemd 自己的慣例目錄，專門給
+# LoadCredential= 當來源用，不是這個專案自創的路徑）。沒有任何使用者
+# （包括 ansible-runner 自己）直接讀這個檔案——下面 pull_and_save_via_harbor()
+# 用 systemd-run 的 LoadCredential= 機制取用，PID1（root）自己讀這個
+# root-only 檔案，複製一份進 transient unit 專屬的 $CREDENTIALS_DIRECTORY
+# 才交給 --uid= 指定的那個身份，見該函式自己的說明。
+HARBOR_MIRROR_CREDENTIAL_PATH=/etc/credstore/harbor-mirror-auth.json
 MIRROR_CONF_PATH=/etc/containers/registries.conf.d/harbor-mirror.conf
+
+# 讓任何服務的 .sh 腳本（現在是 forgejo.sh，以後新服務一樣直接呼叫，
+# 不需要碰 harbor.sh/harbor_finalize()）用 ansible-runner 的身份、透過
+# Harbor 的 pull-through cache 拉一個 image、存成 tar 放進
+# /srv/podman-svc/images/ 底下某個路徑。harbor_finalize() 只負責把
+# $HARBOR_MIRROR_CREDENTIAL_PATH 這份憑證寫好——完全不知道、也不負責
+# 任何服務要拉哪個 image；呼叫這個函式的時間點跟次數都是呼叫端自己決定，
+# harbor_finalize() 執行完之後，隨時可以呼叫任意多次，不限定只能在
+# harbor_finalize() 那次呼叫鏈裡面做，這樣以後第三、第四個服務要用
+# Harbor 拉自己的 image，直接呼叫這個函式就好，不用回頭改 harbor.sh。
+#
+# 用 systemd-run（不是 sudo -u ansible-runner），是因為
+# $HARBOR_MIRROR_CREDENTIAL_PATH 這個來源檔案故意是 root-only、0600，
+# 不開任何群組權限——sudo -u ansible-runner 切換身份之後，ansible-runner
+# 自己的 UID 完全讀不到這個檔案，這條路走不通。systemd-run 不一樣：
+# 呼叫這個函式的行程本身已經是 root（apply.sh 整條呼叫鏈一開始就檢查
+# id -u == 0），systemd-run 建立的 transient unit 交給 PID1（也是 root）
+# 處理，LoadCredential= 這個機制是 PID1 自己先讀這個 root-only 檔案，
+# 再把內容複製一份進這個 unit 專屬的 $CREDENTIALS_DIRECTORY（systemd
+# 自動建、權限對應 --uid= 指定的那個使用者），ansible-runner 自己的
+# 行程從頭到尾都沒有直接碰過原始的 root-only 檔案，只看得到這份已經
+# 授權過的私有複本——跟 software-install.service 那幾行 `+`-prefixed
+# ExecStart（同一個服務大部分以非特權身份跑、少數一兩步需要特權）是
+# 同一種「特權讀取、交棒給非特權行程」的模式，只是 systemd 原生支援的
+# 是「讀憑證」這個更窄的情境，不是整行指令。
+#
+# --wait --pipe：讓這個 transient unit 的行為跟一般同步執行的指令一樣
+# ——呼叫端等它執行完、拿到真正的 exit code、stdout/stderr 直接接回來，
+# 不是丟到背景跑完就不管。
+#
+# 還沒有在實機驗證過——如果 ansible-runner 這個身份的 rootless podman
+# 第一次被呼叫時，也撞到跟 harbor/caddy-proxy/forgejo 當年類似的問題
+# （cgroup/mount namespace），可能需要額外處理，但那幾個修法分別是為了
+# 「EE 容器自己的 mount namespace 時機」跟「巢狀容器要碰 cgroup
+# delegation」兩個根因——這裡是 systemd 直接在 host 上開一個全新的
+# transient unit，不經過任何 EE 容器、也不會跑任何巢狀容器，理論上不該
+# 撞到同一組問題，先用最簡單的寫法。
+pull_and_save_via_harbor() {
+  local image="$1"
+  local dest_tar="$2"
+  systemd-run --uid=ansible-runner --wait --pipe \
+    --property="LoadCredential=harbor-auth:${HARBOR_MIRROR_CREDENTIAL_PATH}" \
+    /bin/bash -c '
+      set -euo pipefail
+      export REGISTRY_AUTH_FILE="$CREDENTIALS_DIRECTORY/harbor-auth"
+      podman pull "$1"
+      podman save -o "$2" "$1"
+      podman rmi "$1"
+    ' _ "$image" "$dest_tar"
+}

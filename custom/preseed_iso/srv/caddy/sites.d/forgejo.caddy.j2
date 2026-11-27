@@ -1,0 +1,22 @@
+# Forgejo 在獨立反代（caddy-proxy）後面的 site 設定——TLS 在這裡（caddy-proxy
+# 容器內）終止，Forgejo 自己完全不碰 TLS，只在 loopback 上講明文 HTTP（見
+# forgejo-install.yml 寫的 podman-compose.yml，-p 127.0.0.1:{{ forgejo_internal_http_port }}:3000）。
+# 跟 harbor.caddy.j2 一樣，這份檔案本身是裝機前就跟著 ISO 注入的（.j2 原始
+# 樣板，不是渲染好的版本），真正渲染成這個同名、無 .j2 的檔案是在 VM 開機
+# 後、forgejo-install.yml 執行時才做的——forgejo_hostname 是表單填的值，
+# 裝機當下還不知道，等不到 build 時渲染。
+#
+# tls internal：跟 harbor.caddy 共用同一張 Caddy 自己內建的本地 CA（見
+# Caddyfile 的 storage file_system 設定）——不是每個 site 各自生一張，是
+# 同一個 caddy-proxy 容器、同一個 /data，第一次處理任何一個 site 時就會
+# 生出這張 CA，之後每個新加的 site 直接沿用。
+#
+# reverse_proxy 目標是 10.0.2.2，不是 127.0.0.1——跟 harbor.caddy 同一個
+# 理由（見該檔案自己的完整說明）：caddy-proxy 容器用 slirp4netns 自己
+# 獨立的 network namespace，10.0.2.2 是 allow_host_loopback=true 開出來的
+# 固定 gateway 位址，讓 caddy-proxy 容器連得到主機的 127.0.0.1——Forgejo
+# 自己完全不對外，只在主機的 127.0.0.1 上講明文 HTTP。
+{{ forgejo_hostname }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	reverse_proxy 10.0.2.2:{{ forgejo_internal_http_port }}
+}

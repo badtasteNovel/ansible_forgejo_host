@@ -14,7 +14,7 @@ set -euo pipefail
 # 時機根本還沒到。這支腳本就是那個「事後才補上去」的動作，跟
 # playbook/wsl/add-peer.yml 幫 WSL2 控制端加入 wg-cluster 是同一個道理，
 # 只是 basic 這邊從頭到尾都沒有對應的 Ansible 自動化（見
-# playbook/control-panel/debian.yml 裡「兩套獨立的 WireGuard 身分」那段
+# playbook/control-panel/debian/debian.yml 裡「兩套獨立的 WireGuard 身分」那段
 # 說明），整條路徑刻意維持純 shell script。
 #
 # 這是全新寫的機制，沒有實機跑過，用之前自己先確認一次 wg-basic.conf

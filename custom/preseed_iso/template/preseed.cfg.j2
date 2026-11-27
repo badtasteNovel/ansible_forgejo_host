@@ -1,4 +1,4 @@
-### 此任務由 control-panel/debian.yml 進行 透過重新打包 iso 的任務，將 iso 檔案從 working directory複製到 iso 中。
+### 此任務由 control-panel/debian/debian.yml 進行 透過重新打包 iso 的任務，將 iso 檔案從 working directory複製到 iso 中。
 
 
 ### Localization
@@ -285,13 +285,30 @@ d-i preseed/late_command string \
   echo '#!/bin/bash' > /target/root/setup-rootless-users.sh; \
   echo 'set -euo pipefail' >> /target/root/setup-rootless-users.sh; \
   echo 'groupadd podman-svc' >> /target/root/setup-rootless-users.sh; \
-  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }}; do' >> /target/root/setup-rootless-users.sh; \
+  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }}; do' >> /target/root/setup-rootless-users.sh; \
   echo '  useradd --system --shell /usr/sbin/nologin --create-home --password "*" "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  usermod -aG podman-svc "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  NEXT=$(awk -F: "BEGIN{m=100000}{e=\$2+\$3; if(e>m)m=e}END{print m}" /etc/subuid)' >> /target/root/setup-rootless-users.sh; \
   echo '  usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" "$u"' >> /target/root/setup-rootless-users.sh; \
   echo 'done' >> /target/root/setup-rootless-users.sh; \
   echo 'useradd --system --shell /bin/bash --create-home --password "*" ansible-runner' >> /target/root/setup-rootless-users.sh; \
+### ansible-runner 加進 podman-svc——用途：forgejo.sh（以後新服務的 .sh
+### 一樣直接呼叫，不需要碰 harbor.sh）呼叫 config.sh 的
+### pull_and_save_via_harbor() 時，會把 image 存成 tar 放進
+### /srv/podman-svc/images/（forgejo 自己再用 podman load 讀進去，見
+### forgejo-install.yml/config.sh 自己的說明），這個路徑在 /srv 底下，
+### 而 /srv 本身的 group 也設成 podman-svc（見下面 /srv 權限那段）——
+### ansible-runner 要能寫進 /srv/podman-svc/images，自己也得是 podman-svc
+### 的成員才能先經過 /srv 這一層。
+###
+### 沒有另開一個群組給 Harbor 登入憑證——那份憑證（/etc/credstore/
+### harbor-mirror-auth.json）是 root-only、0600，連 ansible-runner 自己
+### 都不直接讀：pull_and_save_via_harbor() 用 systemd-run 的
+### LoadCredential= 機制，PID1（root）自己讀這個檔案、複製一份進
+### transient unit 專屬的 $CREDENTIALS_DIRECTORY 才交給 ansible-runner，
+### 不需要任何使用者的 UID 對這個檔案本身有讀取權限，見 config.sh 該
+### 函式開頭的完整說明。
+  echo 'usermod -aG podman-svc ansible-runner' >> /target/root/setup-rootless-users.sh; \
   in-target bash /root/setup-rootless-users.sh; \
   rm -f /target/root/setup-rootless-users.sh; \
   echo 'ansible-runner ALL=(%podman-svc) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
@@ -329,10 +346,26 @@ d-i preseed/late_command string \
   in-target systemctl enable chrony; \
   cp -r /cdrom/srv/. /target/srv/; \
   mkdir -p /target/srv/harbor-installer-cache; \
+  mkdir -p /target/srv/forgejo; \
+  mkdir -p /target/srv/podman-svc/images; \
   chmod -R 700 /target/srv; \
   in-target chown {{ vm_user }}:{{ vm_user }} /srv/init/software-install.sh; \
   in-target chgrp {{ vm_user }} /srv/init; \
   in-target chmod 710 /srv/init; \
+### /srv 本身跟 /srv/podman-svc 這兩層，各自補一次「只開 x、不開 r」的
+### 群組 traverse 權限（跟 /srv/init 的 o+x 同一個道理，見那行自己的
+### 說明：每一層目錄都要有 x 權限才能繼續往下走，少任何一層都不行）——
+### 這兩層本來都被上面那行 chmod -R 700 掃成 root-only，podman-svc 群組
+### 成員（harbor/caddy-proxy/forgejo/ansible-runner）原本連 /srv 這一層
+### 都進不去。/srv/podman-svc/images 這個實際放 tar 檔的目錄本身用 750
+### （ansible-runner 自己是 owner 可以寫，podman-svc 群組 r-x 可以讀/列，
+### 不開 w——只有 ansible-runner 能放新的 tar，forgejo 之類的消費者只能讀）。
+  in-target chgrp podman-svc /srv; \
+  in-target chmod 710 /srv; \
+  in-target chgrp podman-svc /srv/podman-svc; \
+  in-target chmod 710 /srv/podman-svc; \
+  in-target chown ansible-runner:podman-svc /srv/podman-svc/images; \
+  in-target chmod 750 /srv/podman-svc/images; \
   ln -s /etc/wireguard/cluster/wg-cluster.conf /target/srv/network/cluster/wg-cluster.conf; \
 {% if is_basic_host %}
   ln -s /etc/wireguard/basic/wg-basic.conf /target/srv/network/basic/wg-basic.conf; \

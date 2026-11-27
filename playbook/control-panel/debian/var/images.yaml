@@ -1,0 +1,35 @@
+---
+# 全專案要用到的服務 image，集中宣告在這一份檔案——跟 harbor.yaml/
+# forgejo.yaml 這種「每個服務自己其他常數」分開放，是使用者明確要求的：
+# 以後任何服務要用什麼 image，都在這裡新增一行，不要分散寫在各自的
+# var/*.yaml 裡，一個地方就能看到整台 VM 會跑哪些 image。
+#
+# 不是「這個專案用到的所有 container image」都收在這裡——只收「這個
+# 專案自己能夠選擇版本/來源」的服務 image 跟版本號。只有一個東西刻意
+# 排除在外：EE 容器自己的 base image（debian:13-slim，寫在 Containerfile
+# 的 FROM 行、config.sh 的 ensure_ee_image() 各自重複一次）——這是裝機前
+# 跑 ansible-navigator 用的基礎設施，順序上一定比 Harbor 存在更早（Harbor
+# 根本還沒裝，連 pull-through cache 都不存在，這個 image 的拉取本來就不
+# 可能經過它），而且 Containerfile/config.sh 是純文字檔，裝機時整批 cp
+# 進 ISO，從來沒經過 Jinja/Ansible 渲染——要讓這裡的值真的影響到那兩個
+# 檔案，得先把它們改成 .j2 模板讓 debian.yml 渲染，這是會動到 build
+# pipeline 結構的改動，使用者確認過不需要做到這個程度，兩處維持現狀的
+# 硬寫重複（CLAUDE.md 裡已經記錄這是刻意接受的重複，不是遺漏）。
+#
+# harbor_version 原本留在 var/harbor.yaml，理由是「它選的是 installer
+# 版本，不是單一 image」（goharbor/prepare 展開出來的 core/portal/
+# jobservice/registry/trivy/redis/postgresql 等等都是這個 installer tgz
+# 自己綁死的，這個專案從來沒有、也不能單獨指定其中某一個子 image）——
+# 使用者後來決定不要這個區分，版本號集中管理比嚴格區分「image」跟
+# 「installer」更重要，所以還是搬過來了。
+#
+# 命名規則：每個服務一個 `<service>_image`（或像 harbor_version 這種單純
+# 版本號），image 的值是完整的 `registry/repo:tag` 字串——不是只存 tag、
+# 再去別的地方拼 registry/repo，這樣這裡才真正是「這個服務在用哪個
+# image」的唯一、完整答案，讀這一份檔案就夠，不用跨檔案拼湊。以後新增
+# 服務，照這個格式加一行就好。
+
+forgejo_image: "codeberg.org/forgejo/forgejo:17.0.2-rootless" # 官方 rootless 變體，容器內部固定用非 root 的 UID 1000 跑；-rootless 這個 tag 字面上存在，直接查 codeberg.org 的 package 頁面確認過
+forgejo_db_image: "docker.io/library/postgres:18.6" # 使用者指定要這個版本，直接查 Docker Hub API 現場確認過存在
+caddy_proxy_image: "docker.io/library/caddy:2.9" # 沒有實機跑過，版本號先寫一個目前（撰寫這份檔案時）合理的穩定版，之後有需要再調整——原本直接寫死在 caddy-proxy-install.yml 自己的 vars: 區塊裡，沒有走任何 var/*.yaml，搬過來這裡統一管理
+harbor_version: v2.15.4 # 下次要裝成什麼版本；跟 harbor_cfg_version 的 x.y.0 對應關係見 harbor.yml.j2 自己的註解——原本留在 var/harbor.yaml，後來決定版本號一律集中管理，搬過來這裡
