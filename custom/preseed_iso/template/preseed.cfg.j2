@@ -114,7 +114,7 @@ tasksel tasksel/first multiselect standard
 ### ANSIBLE_ALLOW_WORLD_READABLE_TMPFILES=true，但那會讓 harbor 的暫存
 ### 檔案對 caddy-proxy（以及任何其他本機帳號）可讀，違背這兩個 rootless
 ### 使用者刻意互相隔離的設計。
-d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl
+d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl{{ ' hyperv-daemons' if is_dev else '' }}
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
@@ -441,11 +441,12 @@ d-i preseed/late_command string \
   in-target systemctl enable finalizer.service; \
 {% if is_dev %}
   echo '[Unit]' > /target/etc/systemd/system/dev-range-poweroff.service; \
-  echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box' >> /target/etc/systemd/system/dev-range-poweroff.service; \
+  echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box。開機先把自己 disable 掉再 poweroff（兩個 ExecStart=，不是塞一行 systemctl disable ...; poweroff——ExecStart 直接 exec 不經過 shell，分號不會被當兩個指令），不然 finalizer.service 的 ConditionPathExists 在 /srv/init 被刪掉後永遠判定失敗、被跳過但仍算成功，Requires=finalizer.service 照樣滿足，這個 unit 會在 box 的每一次 vagrant up clone 開機都再跑一次、立刻把機器關掉，實機測試撞到 Vagrant::Errors::VMBootBadState 才抓出來' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'After=finalizer.service' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'Requires=finalizer.service' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo '[Service]' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/dev-range-poweroff.service; \
+  echo 'ExecStart=/usr/bin/systemctl disable dev-range-poweroff.service' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'ExecStart=/sbin/poweroff' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo '[Install]' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/dev-range-poweroff.service; \
