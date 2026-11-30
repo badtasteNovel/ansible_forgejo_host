@@ -51,13 +51,17 @@ tasks:
         # Harbor 的 admin/db 密碼是使用者自己在 .env 裡決定的值（不是自動產生的
         # 隨機字串）——跟 HYPERVISOR_PASSWORD/WINDOWS_PASSWORD 一樣的慣例，這個
         # 專案裡 .env 管的是「人自己決定、人自己記得」的密碼，不是程式產生的。
-        # 這裡無條件檢查，不像以前只有表單選了要裝 Harbor 才檢查——build:debian
-        # 表單已經不問「要不要裝 Harbor」這題了（這個決定延後到 VM 開機後
-        # bootstrap-services 才問，見 playbook/control-panel/debian/debian.yml 開頭的
-        # 說明），但 harbor.yml 這些檔案不管最後用不用得到都會無條件渲染進 ISO，
-        # 所以這兩個密碼現在是每次 build 都要填好的必要值，不是選用的。
+        # 這裡無條件檢查，不管 vm_form_result 的 is_basic_host（「這台 VM 要當
+        # Harbor 伺服器嗎？」，見 custom/scripts/vm-form/debian/main.go 開頭的
+        # 說明）這題答案是 true 還是 false——harbor.yml.j2/harbor.caddy.j2 這兩個
+        # 樣板本身不管最後用不用得到都會無條件烘焙進 ISO（hostname 要等 VM
+        # 開機後表單才知道，裝機前渲染不到，見 control-panel/debian/debian.yml
+        # 開頭的說明），所以這兩個密碼現在是每次 build 都要填好的必要值，不是
+        # 選用的。is_basic_host 答案真正影響的是要不要去下載 Harbor 的 offline
+        # installer（見 control-panel/debian/debian.yml「Harbor offline
+        # installer」那一段），跟這兩個密碼要不要填是兩件獨立的事。
         if [ -z "${HARBOR_ADMIN_PASSWORD:-}" ] || [ -z "${HARBOR_DB_PASSWORD:-}" ]; then
-          echo "錯誤：custom/.env 要先填好 HARBOR_ADMIN_PASSWORD / HARBOR_DB_PASSWORD（見 custom/.env.example）——VM 開機後 bootstrap-services 選了要在本機裝 Harbor 才會真的用到，但這兩個值現在無條件渲染進 ISO，每次 build 都要先填好" >&2
+          echo "錯誤：custom/.env 要先填好 HARBOR_ADMIN_PASSWORD / HARBOR_DB_PASSWORD（見 custom/.env.example）——VM 開機後 bootstrap-services 偵測到要在本機裝 Harbor 才會真的用到，但這兩個值現在無條件渲染進 ISO，每次 build 都要先填好" >&2
           exit 1
         fi
 
@@ -66,6 +70,15 @@ tasks:
         # Forgejo 才檢查。
         if [ -z "${FORGEJO_ADMIN_PASSWORD:-}" ] || [ -z "${FORGEJO_DB_PASSWORD:-}" ]; then
           echo "錯誤：custom/.env 要先填好 FORGEJO_ADMIN_PASSWORD / FORGEJO_DB_PASSWORD（見 custom/.env.example）——VM 開機後 bootstrap-services 選了要裝 Forgejo 才會真的用到，但這兩個值現在無條件渲染進 ISO，每次 build 都要先填好" >&2
+          exit 1
+        fi
+
+        # 跟上面兩組同一個理由——docker-hub 這個 proxy registry endpoint 是
+        # harbor-install.yml 無條件建立的 8 個 proxy project 之一，不是表單
+        # 選了才建。沒填的話 Harbor 只能用匿名身份拉 Docker Hub，很快就會
+        # 撞到 rate limit（實機撞過）。
+        if [ -z "${DOCKER_ACCOUNT:-}" ] || [ -z "${DOCKER_PAT:-}" ]; then
+          echo "錯誤：custom/.env 要先填好 DOCKER_ACCOUNT / DOCKER_PAT（見 custom/.env.example）——docker-hub 這個 proxy registry endpoint 無條件建立，每次 build 都要先填好，不然 Harbor 只能匿名拉 Docker Hub" >&2
           exit 1
         fi
 
@@ -126,5 +139,5 @@ tasks:
           --extra-vars "is_basic_host=${is_basic_host}"
 
         echo "" >&2
-        echo "VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——互動決定要不要在本機裝 Harbor（還是接一個已經存在的外部 Harbor），裝好/接上之後才會接著裝 nginx-proxy。" >&2
+        echo "VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要不要在本機裝 Harbor（還是接一個已經存在的外部 Harbor）已經由剛剛那題「要不要當 Harbor 伺服器」決定了，這支程式只會自動偵測，不會再問一次；裝好/接上之後才會接著裝 nginx-proxy。" >&2
         echo "要把這台機器加進 WireGuard、成為 peer，VM 開機、查到 IP 之後，請跑：task add-peer" >&2

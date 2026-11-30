@@ -1,13 +1,17 @@
 ---
-# Harbor 相關常數——跟 debian.yml 自己的 vars_files: 串起來。Harbor 是不是
-# 要裝、裝本機的還是接外部既有的，不是控制節點 build 時的決定——build:debian
-# 表單不問這題了，改成 VM 開機後使用者自己手動跑 bootstrap-services（見
-# custom/scripts/bootstrap-services/）互動決定。這裡因此不再有 install_harbor
-# 這個變數：CA/leaf 憑證/harbor.yml/harbor-install.yml 這些 build 時就能確定
-# 的東西全部無條件烘焙進 ISO，裝不裝、用哪個 Harbor 是開機後才知道的事，
-# 不能也不需要在這裡擋。第三顆磁碟（vm_disk_harbor_gb）同理也無條件建立——
-# thin provisioning 幾乎不佔實際空間，不需要為了「可能用不到」去跟開機後才
-# 知道的決定搶時機做條件判斷。
+# Harbor 相關常數——跟 debian.yml 自己的 vars_files: 串起來。這裡仍然沒有
+# install_harbor 這個變數：裝本機的還是接外部既有的，最終決定權還是在 VM
+# 開機後 bootstrap-services（見 custom/scripts/bootstrap-services/）——但
+# 「要不要當 Harbor 伺服器」這題，現在在 task build:debian 的表單
+# （custom/scripts/vm-form/debian/main.go，輸出變數名是 is_basic_host，見
+# 該檔案開頭的說明）就先問過一次了：答案決定 debian.yml 要不要去下載 Harbor
+# 的 offline installer、烘焙進 ISO；bootstrap-services 單純檢查這個資料夾
+# 存不存在就知道答案，不會再互動問一次。harbor.yml/harbor-install.yml 這些
+# 檔案本身（跟 CA/leaf 憑證無關——Harbor 完全不碰 TLS，見 harbor-install.yml
+# 開頭的說明）依然無條件烘焙進 ISO，不受 is_basic_host 影響：hostname 要等
+# 開機後表單才知道，裝機前反正渲染不到。第三顆磁碟（vm_disk_harbor_gb）
+# 同理也無條件建立——thin provisioning 幾乎不佔實際空間，不需要為了「可能
+# 用不到」去跟 is_basic_host 的答案搶時機做條件判斷。
 
 vm_disk_harbor_gb: 150 # 第三顆碟，無條件建立：8 個 proxy project × 15GiB quota + postgres/redis/trivy + 邊際
 vm_harbor_mount_path: "/var/lib/harbor" # Harbor 全部持久狀態（registry blob 快取本體/postgres/redis/trivy），FHS 慣例路徑，不用官方預設的 /data（那個名字跟這個專案自己的 vm_data_mount_path 太像，容易搞混）

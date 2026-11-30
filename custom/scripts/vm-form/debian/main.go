@@ -12,10 +12,22 @@ import (
 // huh.NewInput()、在下面的 answers 多塞一個 key，一眼就看得到全部欄位，
 // 不用額外去開一個 JSON 檔案對照。
 //
-// 這裡沒有「要不要裝 Harbor」這一題——Harbor 是不是要裝、裝本機的還是接一個
-// 已經存在的外部 Harbor，現在是 VM 開機後使用者自己手動跑 bootstrap-services
-// 互動決定的事（見 custom/scripts/bootstrap-services/main.go 開頭的說明），
-// 不再是 build 這個當下的決定，所以這支表單不再問、也不再輸出 install_harbor。
+// 這裡問的不是「要不要裝 Harbor」這種獨立的一題——是不是要把這台 VM
+// 設成 basic 網段（10.104.0.0/24）的 host（10.104.0.1/32），跟「要不要
+// 當 Harbor 伺服器」是同一件事，這個專案目前唯一會用到 basic 網段的
+// 服務就是 Harbor，所以直接合併成一題用 Harbor 的角度問，不另外問
+// is_basic_host（之前兩題分開問過，問完才發現永遠是同一個答案，純粹
+// 多問一次）。答案是 true：control-panel/debian/debian.yml 接下來就會
+// 去下載 Harbor 的 offline installer、連同 custom/preseed_iso/srv/harbor/offline-installer/
+// 整個目錄一起烘焙進 ISO（見該檔案的說明）；VM 開機後 bootstrap-services
+// 單純檢查這個目錄存不存在就知道要不要在本機裝 Harbor，不會再互動問
+// 一次（見 custom/scripts/bootstrap-services/main.go 開頭的說明）。答案是
+// false：這個目錄完全不會出現在 ISO 裡，bootstrap-services 會走「接外部
+// 既有 Harbor」那個分支。這裡輸出的 key 仍然叫 is_basic_host，不是
+// is_harbor_server——下游（control-panel/debian/debian.yml、wireguard_keys/vm_key.yml、
+// firewall.sh.j2、dns-apply.sh、/srv/network/basic/join.sh……）一路都是用
+// 這個名字接的，改名字是牽動一大圈的事，這裡只改使用者看到的問題文字，
+// 不改變數本身的名字。
 func main() {
 	var vmName string
 	var isBasicHost bool
@@ -30,8 +42,8 @@ func main() {
 			// 前面加一個固定的 "> " 文字游標，不管顏色顯不顯示都看得到，
 			// 同一個問題用 Select 不會發生。
 			huh.NewSelect[bool]().
-				Title("這台 VM 要成為 basic 網段（10.104.0.0/24）的 host 嗎？").
-				Description("是否要把這台 VM 設成 10.104.0.1/32 的 WireGuard 位址").
+				Title("這台 VM 要當 Harbor 伺服器嗎？").
+				Description("選 Yes：這裡會先在本機下載好 Harbor 的 offline installer 再烘焙進 ISO，這台 VM 也會因此成為 basic 網段（10.104.0.0/24）的 host，固定位址 10.104.0.1/32。選 No：不下載、不烘焙，VM 開機後走接外部既有 Harbor 的流程。").
 				Options(
 					huh.NewOption("Yes", true),
 					huh.NewOption("No", false),

@@ -11,16 +11,28 @@ import (
 	"github.com/charmbracelet/huh"
 )
 
-// bootstrap-services 只負責一件事：互動問「要不要在本機裝 Harbor（還是接一個
-// 已經存在的外部 Harbor）」、問 Forgejo 要用的 hostname（Forgejo 本身是
-// 強制功能，跟 caddy-proxy 一樣，不是表單問「要不要裝」才決定——只有
-// hostname 這個值需要問），把答案整理成 JSON，丟給同一個資料夾裡
+// bootstrap-services 只負責一件事：偵測要不要在本機裝 Harbor（還是接一個
+// 已經存在的外部 Harbor）、問 hostname（本機裝 Harbor 的情境）或外部 Harbor
+// 的網址/帳密（接外部既有 Harbor 的情境）、問 Forgejo 要用的 hostname
+// （Forgejo 本身是強制功能，跟 caddy-proxy 一樣，不是表單問「要不要裝」才
+// 決定——只有 hostname 這個值需要問），把答案整理成 JSON，丟給同一個資料夾裡
 // services/apply.sh 去做真正的工作（pull image、podman login、寫
 // registries.conf.d、跑 ansible-navigator……——apply.sh 自己又拆成
 // env.sh/harbor.sh/caddy.sh/forgejo.sh 幾支，見各自開頭的說明）。這些事交給 shell 來做
 // 比較自然——curl/jq/podman 這些指令列工具本來就是殼層的拿手戲，不需要在
 // Go 裡面包一層又一層去重做 shell 工具已經做得很好的事。Go 負責的部分只剩
 // 「表單」這個 shell 做不好的事。
+//
+// 「要不要在本機裝 Harbor」這題不再是表單問出來的——答案在 task build:debian
+// 一開始的表單（custom/scripts/vm-form/debian/main.go 問的「這台 VM 要當
+// Harbor 伺服器嗎？」）就已經決定了：答案是 true，control-panel/debian/debian.yml
+// 會把 Harbor 的 offline installer 下載好、連同 custom/preseed_iso/srv/harbor/offline-installer/
+// 整個目錄一起烘焙進 ISO；答案是 false，這個目錄完全不會出現在 ISO 裡
+// （見該 playbook 的說明——這個目錄故意跟整棵 srv/ 樹分開同步，不是無條件
+// 跟著其他 srv/ 檔案一起進去）。VM 開機之後這個決定早就是既定事實，沒有
+// 「現在才要不要裝」這個選項可以反悔——要反悔的話，重新用 build:debian
+// 的表單選別的答案，重建一台新 VM。這裡因此只需要在開頭檢查
+// /srv/harbor/offline-installer/ 存不存在，不用再問一次。
 //
 // services/ 整個資料夾都是一次性的：apply.sh 成功跑完，這支程式會把整個
 // services/ 資料夾跟自己一起刪掉（道理跟 bootstrap-sudo 一樣，見那支程式
@@ -31,12 +43,13 @@ import (
 // 一樣，自我刪除本身就是「已經跑過」的紀錄：成功之後 bootstrap-services 跟
 // services/ 都不在了，想重跑也找不到東西可以跑，不需要額外的標記檔案來擋。
 //
-// 選 y（本機裝 Harbor）：Enter 送出表單後直接開始裝，不用再填別的。
-// 選 n（接外部既有的 Harbor）：Enter 之後追問外部 Harbor 的網址 + 登入用的
-// 帳密（robot 或一般帳號都可以），任何一個欄位空白都視為沒填好、整支程式
-// exit 1，不會呼叫 apply.sh。
+// /srv/harbor/offline-installer/ 存在（本機裝 Harbor）：直接問 hostname，
+// 不用再問一次「要不要裝」。
+// /srv/harbor/offline-installer/ 不存在（接外部既有的 Harbor）：追問外部
+// Harbor 的網址 + 登入用的帳密（robot 或一般帳號都可以），任何一個欄位
+// 空白都視為沒填好、整支程式 exit 1，不會呼叫 apply.sh。
 //
-// 選 y（本機裝 Harbor）那個分支問完 hostname 之後，還會呼叫
+// 本機裝 Harbor 那個分支問完 hostname 之後，還會呼叫
 // dns-apply.sh（跟 services/ 平級，不是 apply.sh 那條鏈的一環，見該腳本
 // 開頭的完整說明）把這個 hostname 對應進 /etc/hosts——這一步同樣不適合
 // 寫進 apply.sh/harbor.sh 那條鏈：這個值只有表單問完這一刻才知道，寫
@@ -84,15 +97,17 @@ func main() {
 
 	ans := answers{}
 
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title("要在本機安裝 Harbor 嗎？").
-				Value(&ans.InstallHarbor),
-		),
-	)
-	if err := form.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+	// 不再用表單問「要在本機裝 Harbor 嗎」——答案在 build:debian 當下就
+	// 已經決定了（見上面的說明），這裡只檢查這個目錄存不存在。err 是
+	// os.ErrPermission 之類非「不存在」的錯誤時直接中止，不要悶著頭把
+	// 「查不出來」當成「false」處理。
+	const harborOfflineInstallerDir = "/srv/harbor/offline-installer"
+	if _, err := os.Stat(harborOfflineInstallerDir); err == nil {
+		ans.InstallHarbor = true
+	} else if os.IsNotExist(err) {
+		ans.InstallHarbor = false
+	} else {
+		fmt.Fprintf(os.Stderr, "錯誤：檢查 %s 是否存在時發生錯誤：%v\n", harborOfflineInstallerDir, err)
 		os.Exit(1)
 	}
 
@@ -175,10 +190,10 @@ func main() {
 		}
 	}
 
-	// Forgejo 是強制功能，跟 caddy-proxy 一樣——不像 Harbor 那題要先問
-	// 「要不要裝」，這裡沒有 confirm、沒有「接外部既有的」這個分支，無條件
-	// 問 hostname 就好。裝的順序永遠排在 Harbor 後面（見 apply.sh 的編排
-	// 說明）。
+	// Forgejo 是強制功能，跟 caddy-proxy 一樣——不像 Harbor 要先判斷
+	// /srv/harbor/offline-installer/ 存不存在，這裡沒有判斷、沒有「接外部
+	// 既有的」這個分支，無條件問 hostname 就好。裝的順序永遠排在 Harbor
+	// 後面（見 apply.sh 的編排說明）。
 	//
 	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname 同一個
 	// 道理：forgejo.caddy 這個樣板是 forgejo-install.yml 在 VM 上才

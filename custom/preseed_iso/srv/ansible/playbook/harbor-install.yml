@@ -43,9 +43,13 @@
   vars:
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 harbor_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行 URL。這是給 client 端看的值
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 harbor.caddy 的 site 設定要用這個值，不是 caddy_proxy_https_port——見 caddy-proxy-install.yml/firewall.sh.j2 自己的說明，443→8443 的轉換是 root 身份的 nat REDIRECT 做掉的
+    # harbor_installer_cache 現在只給 rotate/harbor-update.yml 的下載流程用
+    # （這支 install playbook 本身已經不會再下載任何東西了，見下面「offline
+    # installer」那段的說明）——這裡仍然先把目錄建好、擁有者設對（見下面
+    # rootless_service_dirs），這樣第一次跑 rotate 時這個目錄已經是現成可寫
+    # 的狀態，不用在那支檔案裡重新處理一次擁有者。
     harbor_installer_cache: /srv/harbor-installer-cache # 原本放 /var/cache/harbor-installer——改放 /srv 底下純粹是為了讓 ansible-navigator.yml 不用整個掛 /var/cache 進 EE 容器（這個快取目錄本身的下載/解壓/chown 都還是直接在容器裡做，沒有 delegate_to，容器仍然要看得到這個路徑；/srv 本來就整個掛進來，不需要為了這一個目錄再多開一條掛載）
-    harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz"
-    harbor_tgz_cached_path: "{{ harbor_installer_cache }}/{{ harbor_tgz_name }}"
+    harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz" # 跟 playbook/control-panel/debian/debian.yml 算同一個檔名的公式，裝機前已經用這個名字把檔案放進 /srv/harbor/offline-installer/ 了，這裡只是讀，不是算下載網址
     # proxy project <-> 上游對照：project 名稱、Harbor registry endpoint 名稱、
     # endpoint 類型、上游 URL、（給 bootstrap-services 寫 registries.conf.d mirror
     # 用的）上游 registry hostname。原始內容是 custom/preseed_iso/srv/harbor/proxy_map.json
@@ -125,38 +129,19 @@
     # （裡面有 harbor_admin_password/database.password 明文密碼，所以權限
     # 從一開始就收緊、不是渲染完再補一個 task 調整），這裡不用再處理一次。
 
-    # ────────────────────────── 下載／校驗 offline installer ──────────────────────────
+    # ────────────────────────── offline installer ──────────────────────────
+    # 不會再在這裡下載／查 GitHub API 校驗 checksum——這個版本的 Harbor
+    # offline installer 現在是 task build:debian 表單選了要當 Harbor 伺服器
+    # 之後，在控制端（playbook/control-panel/debian/debian.yml）就先下載、
+    # 校驗好，連同整個 custom/preseed_iso/srv/harbor/offline-installer/
+    # 目錄一起烘焙進 ISO（見該檔案「Harbor offline installer」那一段的
+    # 說明）。這支 playbook 之所以會被執行，前提就是 bootstrap-services
+    # 已經先確認過 /srv/harbor/offline-installer/ 真的存在（見它開頭的
+    # 說明），這裡直接假設這個檔案已經在，不用再防呆。
 
-    - name: '查詢 GitHub release 上這個版本 installer 的官方 sha256（digest 欄位）'
-      ansible.builtin.uri:
-        url: "https://api.github.com/repos/goharbor/harbor/releases/tags/{{ harbor_version }}"
-        return_content: true
-      register: harbor_release_info
-
-    - name: '算出 installer tgz 的官方 digest'
-      ansible.builtin.set_fact:
-        harbor_tgz_digest: "{{ harbor_release_info.json.assets | selectattr('name', 'equalto', harbor_tgz_name) | map(attribute='digest') | first }}"
-
-    - name: '擋下「GitHub API 查不到這個版本/這個檔名」的情況（digest 查不到，後面下載也沒有東西可以校驗，不該悶著頭繼續）'
-      ansible.builtin.assert:
-        that:
-          - harbor_tgz_digest is defined
-          - harbor_tgz_digest | length > 0
-        fail_msg: "GitHub release {{ harbor_version }} 裡找不到 {{ harbor_tgz_name }} 的官方 sha256，中止安裝（可能是版本號打錯，或 GitHub API 被限流）"
-
-    - name: '下載 Harbor offline installer（已快取就跳過；get_url 本身會校驗 checksum，對不上直接失敗，不會留下半調子的檔案）'
-      ansible.builtin.get_url:
-        url: "https://github.com/goharbor/harbor/releases/download/{{ harbor_version }}/{{ harbor_tgz_name }}"
-        dest: "{{ harbor_tgz_cached_path }}"
-        checksum: "{{ harbor_tgz_digest }}"
-        owner: "{{ harbor_user }}"
-        group: "{{ harbor_user }}"
-        mode: "0644"
-        timeout: 300
-
-    - name: "解壓 bundle 到 {{ harbor_home }}（對應 tar --strip-components=1，installer tgz 裡面多包了一層目錄）"
+    - name: "解壓 bundle 到 {{ harbor_home }}（對應 tar --strip-components=1，installer tgz 裡面多包了一層目錄；來源是裝機時隨 ISO 烘焙進來的現成檔案，不是這支 playbook 自己下載的）"
       ansible.builtin.unarchive:
-        src: "{{ harbor_tgz_cached_path }}"
+        src: "/srv/harbor/offline-installer/{{ harbor_tgz_name }}"
         dest: "{{ harbor_home }}"
         remote_src: true
         owner: "{{ harbor_user }}"

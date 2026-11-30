@@ -1,0 +1,9 @@
+# 這個資料夾本身要跟著 repo 進版控（.gitkeep），但 Harbor offline installer
+# 的 tgz 本體是 task build:debian 表單選了要當 Harbor 伺服器之後、在本機
+# 現場下載下來的 build 產物——下載來源/checksum 由
+# playbook/control-panel/debian/debian.yml 向 GitHub release API 現場查驗，
+# 不是這裡存一份固定版本就了事，所以不進版控，跟 custom/iso/、
+# custom/generated/ 底下其他 .gitignore 的慣例一致。
+*
+!.gitignore
+!.gitkeep

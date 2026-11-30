@@ -91,6 +91,28 @@
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
     remaster_iso_script: "{{ playbook_dir }}/../../../custom/scripts/remaster-iso/debian.sh" # 獨立宣告成變數，以後要換成別的腳本/工具比較方便改
 
+    # Harbor offline installer——是不是要把這個資料夾下載好、烘焙進 ISO，
+    # 現在取決於 is_basic_host（custom/scripts/vm-form/debian/main.go 問的
+    # 「這台 VM 要當 Harbor 伺服器嗎？」，見該檔案開頭的說明：這題跟
+    # is_basic_host 合併成一題問了）。這個資料夾故意不放在
+    # preseed_output_dir（每次 build 都會被清掉重建的暫存目錄）底下，是直接
+    # 下載到 custom/preseed_iso/srv/harbor/offline-installer/——跟整棵
+    # custom/preseed_iso/srv/ 樹本身一樣，是「長期存在、下次 build 可以直接
+    # 重複用」的工作目錄，不是一次性產物；真正的內容本體被
+    # custom/preseed_iso/srv/harbor/offline-installer/.gitignore 擋掉，不會
+    # 進版控，跟 custom/iso/、custom/generated/ 的既有慣例一致。
+    harbor_offline_installer_src_dir: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/harbor/offline-installer"
+    # 跟 srv/ansible/playbook/harbor-install.yml 自己算 harbor_tgz_name 的
+    # 公式必須一致——那支檔案現在不會再下載這個檔案了（只會讀現成的，見
+    # 它自己開頭的說明），但檔名公式是兩邊各自獨立宣告的常數，不是共用變數
+    # （build-time 的 debian.yml 跟 runtime 的 harbor-install.yml 本來就是
+    # 兩次完全分開的 ansible-playbook 執行，沒有變數可以共用），改版號要兩邊
+    # 一起改，忘了改的話下面「下載」那個 task 會抓到跟 harbor-install.yml
+    # 預期不一樣的檔名，直接在 harbor-install.yml 的 unarchive 那步找不到
+    # 檔案失敗，不會悄悄用錯版本。
+    harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz"
+    harbor_offline_installer_tgz_path: "{{ harbor_offline_installer_src_dir }}/{{ harbor_tgz_name }}"
+
     datastore_vm_dir: "/vmfs/volumes/{{ hypervisor_datastore }}/{{ vm_name }}"
     datastore_iso_path: "{{ datastore_vm_dir }}/{{ vm_name }}-preseed.iso"
     datastore_vmx_path: "{{ datastore_vm_dir }}/{{ vm_name }}.vmx"
@@ -308,11 +330,62 @@
         GOARCH: amd64
       changed_when: true
 
-    - name: '把 custom/preseed_iso/srv/ 整個資料夾放進 ISO 注入資料夾——工作目錄結構直接對齊最終 /srv 的結構，一次性全部搬過去，不用每個檔案各寫一個 task（包含 rootless_podman_user_setup.yml——這是 caddy-proxy-install.yml/harbor-install.yml 在 VM 上都要 include 的共用 task fragment，原始檔跟著這整棵 srv/ 樹放在 custom/preseed_iso/srv/ansible/playbook/ 底下，不是放在 custom/scripts/ 裡：custom/scripts/ 只放工作目錄（控制節點）自己會用到的東西，任何裝機過程會被複製進 VM 的檔案都該放進 custom/preseed_iso/）。裡面幾個 .j2 樣板檔案也會原封不動一起被搬過去，大部分對應的渲染 task 會在同一個目錄下產生渲染好的同名（無 .j2）檔案，渲染完會有一個專門的清理 task 把這些用不到的 .j2 原始樣板刪掉（見下面「清掉 srv/ 底下還留著 .j2 副檔名的原始樣板」）——但 harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2 這兩個故意不在這裡渲染，留著 .j2 原封不動搬進 ISO，等 VM 開機後 harbor-install.yml 執行時才用表單填的 harbor_hostname 現場渲染（見該檔案開頭的說明）。caddy-proxy 本身也不再需要預先建一個 certs/ 目錄——它用 Caddy 的 tls internal，CA/憑證是 runtime 第一次處理 site 時才自己生成，寫進另外掛進去的 /data（見 caddy-proxy-install.yml），不是 build 時就要存在的東西'
+    # ────────────────────────── Harbor offline installer（條件式，見 is_basic_host 的說明） ──────────────────────────
+    # 這一段只在 is_basic_host 為 true 時執行——下載下來的檔案會長期留在
+    # custom/preseed_iso/srv/harbor/offline-installer/（不是當次 build 用完
+    # 就丟的暫存檔，下次 build 同一個版本可以直接重複用，get_url 本身的
+    # checksum 比對會讓已經下載好、checksum 對得上的檔案直接跳過不重下）。
+    # 這段邏輯本來活在 srv/ansible/playbook/harbor-install.yml 裡、VM 開機
+    # 後才現場下載——現在搬到這裡（build 時、控制端），VM 上那支檔案只剩
+    # podman load 現成的檔案，不會再自己下載、也不會再查一次 GitHub API
+    # （見該檔案開頭的說明）。
+
+    - name: '查詢 GitHub release 上這個版本 installer 的官方 sha256（digest 欄位）'
+      ansible.builtin.uri:
+        url: "https://api.github.com/repos/goharbor/harbor/releases/tags/{{ harbor_version }}"
+        return_content: true
+      register: harbor_release_info
+      when: is_basic_host | bool
+
+    - name: '算出 installer tgz 的官方 digest'
+      ansible.builtin.set_fact:
+        harbor_tgz_digest: "{{ harbor_release_info.json.assets | selectattr('name', 'equalto', harbor_tgz_name) | map(attribute='digest') | first }}"
+      when: is_basic_host | bool
+
+    - name: '擋下「GitHub API 查不到這個版本/這個檔名」的情況（digest 查不到，後面下載也沒有東西可以校驗，不該悶著頭繼續）'
+      ansible.builtin.assert:
+        that:
+          - harbor_tgz_digest is defined
+          - harbor_tgz_digest | length > 0
+        fail_msg: "GitHub release {{ harbor_version }} 裡找不到 {{ harbor_tgz_name }} 的官方 sha256，中止安裝（可能是版本號打錯，或 GitHub API 被限流）"
+      when: is_basic_host | bool
+
+    - name: '下載 Harbor offline installer（已快取、checksum 對得上就跳過；get_url 本身會校驗 checksum，對不上直接失敗，不會留下半調子的檔案）'
+      ansible.builtin.get_url:
+        url: "https://github.com/goharbor/harbor/releases/download/{{ harbor_version }}/{{ harbor_tgz_name }}"
+        dest: "{{ harbor_offline_installer_tgz_path }}"
+        checksum: "{{ harbor_tgz_digest }}"
+        mode: "0644"
+        timeout: 300
+      when: is_basic_host | bool
+
+    - name: '把 custom/preseed_iso/srv/ 整個資料夾放進 ISO 注入資料夾——工作目錄結構直接對齊最終 /srv 的結構，一次性全部搬過去，不用每個檔案各寫一個 task（包含 rootless_podman_user_setup.yml——這是 caddy-proxy-install.yml/harbor-install.yml 在 VM 上都要 include 的共用 task fragment，原始檔跟著這整棵 srv/ 樹放在 custom/preseed_iso/srv/ansible/playbook/ 底下，不是放在 custom/scripts/ 裡：custom/scripts/ 只放工作目錄（控制節點）自己會用到的東西，任何裝機過程會被複製進 VM 的檔案都該放進 custom/preseed_iso/）。裡面幾個 .j2 樣板檔案也會原封不動一起被搬過去，大部分對應的渲染 task 會在同一個目錄下產生渲染好的同名（無 .j2）檔案，渲染完會有一個專門的清理 task 把這些用不到的 .j2 原始樣板刪掉（見下面「清掉 srv/ 底下還留著 .j2 副檔名的原始樣板」）——但 harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2 這兩個故意不在這裡渲染，留著 .j2 原封不動搬進 ISO，等 VM 開機後 harbor-install.yml 執行時才用表單填的 harbor_hostname 現場渲染（見該檔案開頭的說明）。caddy-proxy 本身也不再需要預先建一個 certs/ 目錄——它用 Caddy 的 tls internal，CA/憑證是 runtime 第一次處理 site 時才自己生成，寫進另外掛進去的 /data（見 caddy-proxy-install.yml），不是 build 時就要存在的東西。harbor/offline-installer/ 這個子目錄雖然也會被這個 task 原封不動搬過去，但緊接著下面兩個 task 會先無條件刪掉它、再視 is_basic_host 決定要不要放回來——這個子目錄是不是要出現在 ISO 裡，取決於這次 build 的答案，不是「跟著 srv/ 其他檔案一起無條件進去」，刻意分開同步（見 harbor_offline_installer_src_dir 的說明；VM 開機後 bootstrap-services 直接檢查這個目錄存不存在，見該程式開頭的說明）'
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/"
         dest: "{{ preseed_srv_output_dir }}/"
         mode: "0600"
+
+    - name: '無條件先刪掉剛剛整包搬過去的 harbor/offline-installer/（上面那個 task 連 .gitkeep、或者上一次 is_basic_host=true 的 build 留在 custom/preseed_iso/srv/harbor/offline-installer/ 裡的舊 tgz，都會一起原封不動搬過來——這次 build 如果是 is_basic_host=false，不能讓這些殘留內容悄悄混進 ISO，所以先整個刪乾淨，下一個 task 再視情況決定要不要放回來）'
+      ansible.builtin.file:
+        path: "{{ preseed_srv_output_dir }}/harbor/offline-installer"
+        state: absent
+
+    - name: '只有 is_basic_host 為 true，才把下載好的 Harbor offline installer 放回 ISO 注入資料夾（來源是 harbor_offline_installer_src_dir，裡面這次確實下載好的 tgz——跟上面那個 task 合起來，效果等於「這個子目錄整個獨立於 srv/ 其他檔案之外同步」）'
+      ansible.builtin.copy:
+        src: "{{ harbor_offline_installer_src_dir }}/"
+        dest: "{{ preseed_srv_output_dir }}/harbor/offline-installer/"
+        mode: "0600"
+      when: is_basic_host | bool
 
     - name: '渲染 srv/init/firewall.sh（late_command 在 d-i chroot 裡套用 ufw 規則不可靠，實測會悄悄 fail-open，見該樣板開頭說明；這支腳本靠 preseed.cfg.j2 寫的 firewall.service 在 VM 真正開機後自動跑一次，才是能安全呼叫 ufw enable 的地方）——上面那個 copy task 已經把原始 .j2 樣板搬過去了，這裡用同一個來源樣板渲染出同名、無 .j2 的正式檔案蓋掉它；跟 podman-network.sh/finalizer.sh 不一樣，這支需要 lan_subnet/wireguard_cluster_listen_port 這些值，不是純文字，所以單獨多一個 template task，不能只靠上面的整包 copy'
       ansible.builtin.template:
@@ -491,5 +564,5 @@
     - name: '印出 bootstrap-services 的後續資訊'
       ansible.builtin.debug:
         msg:
-          - "6. VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——互動問要不要在本機裝 Harbor（還是接一個已經存在的外部 Harbor），裝好/接上之後才會接著裝 caddy-proxy（caddy-proxy 本身是強制功能，但要等這支程式把 Harbor 這塊決定完才會真的執行安裝，這樣 caddy-proxy 自己要拉的 image 才吃得到 Harbor 的 pull-through cache）。"
-          - "   選了在本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，只能從 WireGuard 隧道連，admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD）——這個值現在是開機後才決定，裝機前不知道，peer 端自己的 hosts 檔案要先加一行指到 {{ wireguard_cluster_vm_address }}，名字填表單當時選的那個。"
+          - "6. VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要在本機裝 Harbor 還是接一個已經存在的外部 Harbor，這支程式會自己檢查 /srv/harbor/offline-installer/ 存不存在來決定，不會再互動問一次（答案就是你剛剛在這次 build 的表單裡選的「要不要當 Harbor 伺服器」）；裝好/接上之後才會接著裝 caddy-proxy（caddy-proxy 本身是強制功能，但要等這支程式把 Harbor 這塊決定完才會真的執行安裝，這樣 caddy-proxy 自己要拉的 image 才吃得到 Harbor 的 pull-through cache）。"
+          - "   本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，只能從 WireGuard 隧道連，admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD）——這個值現在是開機後才決定，裝機前不知道，peer 端自己的 hosts 檔案要先加一行指到 {{ wireguard_cluster_vm_address }}，名字填表單當時選的那個。"
