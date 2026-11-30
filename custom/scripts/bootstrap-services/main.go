@@ -178,11 +178,7 @@ func main() {
 	// Forgejo 是強制功能，跟 caddy-proxy 一樣——不像 Harbor 那題要先問
 	// 「要不要裝」，這裡沒有 confirm、沒有「接外部既有的」這個分支，無條件
 	// 問 hostname 就好。裝的順序永遠排在 Harbor 後面（見 apply.sh 的編排
-	// 說明），問完之後一樣只是整理進同一份 JSON，不會另外呼叫
-	// dns-apply.sh——forgejo-install.yml 的健康檢查是直接連 caddy-proxy
-	// 的 IP、用 Host header 指定要連的 site，不是像 harbor_finalize 的
-	// podman login 那樣真的要用 hostname 連線，不需要這台 VM 自己對
-	// forgejo_hostname 有任何 /etc/hosts 設定。
+	// 說明）。
 	//
 	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname 同一個
 	// 道理：forgejo.caddy 這個樣板是 forgejo-install.yml 在 VM 上才
@@ -203,6 +199,21 @@ func main() {
 	}
 	if strings.TrimSpace(ans.ForgejoHostname) == "" {
 		fmt.Fprintln(os.Stderr, "錯誤：沒有填 Forgejo 的 hostname，不會做任何變更")
+		os.Exit(1)
+	}
+
+	// 跟 harbor_hostname 同一個理由、同一支腳本——這個名字不是真的 DNS
+	// record，VM 自己也要能解析它才能用，不只是 forgejo-install.yml 自己
+	// 內部健康檢查那個只活在單次 EE 容器裡的暫時 /etc/hosts 項目（見該
+	// 檔案健康檢查 task 自己的說明）。原本這裡沒呼叫，以為 forgejo_hostname
+	// 只會在容器內部被用到——實機撞過：使用者自己在 VM 上 curl
+	// forgejo_hostname 直接噴 "Could not resolve host"，這台 VM 本機
+	// 從頭到尾沒有任何地方真正幫這個名字寫過 /etc/hosts。
+	forgejoDnsApplyCmd := exec.Command(dnsApplyScript, ans.ForgejoHostname)
+	forgejoDnsApplyCmd.Stdout = os.Stderr
+	forgejoDnsApplyCmd.Stderr = os.Stderr
+	if err := forgejoDnsApplyCmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
 		os.Exit(1)
 	}
 

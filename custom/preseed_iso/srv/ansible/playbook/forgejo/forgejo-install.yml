@@ -510,13 +510,20 @@
     # custom/.env 設的這個密碼直接可用，跟 Harbor 的 admin 密碼待遇一致。
     # podman exec 直接用 container_name（上面 compose.yml 寫死的
     # "forgejo"），不用另外查 podman-compose 產生的實際容器名稱。
+    #
+    # 使用者名稱故意不是 "admin"——實機撞過
+    # "CreateUser: name is reserved [name: admin]"：查過原始碼
+    # （models/user/user.go 的 reservedUsernames），"admin" 跟
+    # "api"/"login"/"explore" 等一樣是永久保留字（站台本身的 /admin 路徑
+    # 就是這個名字），不是暫時性、可以重跑繞過的問題，這個名稱在 Forgejo
+    # 裡永遠建不起來，只能換一個不在保留清單裡的名字。
 
     - name: '建第一個 admin 帳號（已經存在的話視為成功，不是失敗——這支 playbook 可能被重跑）'
       ansible.builtin.command: >
         podman exec forgejo forgejo admin user create
-        --username admin
+        --username administrator
         --password {{ forgejo_admin_password }}
-        --email admin@{{ forgejo_hostname }}
+        --email administrator@{{ forgejo_hostname }}
         --admin
         --must-change-password=false
       delegate_to: ansible_runner_host
@@ -534,7 +541,7 @@
       ansible.builtin.debug:
         msg:
           - "Forgejo 已就緒：https://{{ forgejo_hostname }}（透過 caddy-proxy 連）"
-          - "admin 帳號：admin，密碼就是 custom/.env 的 FORGEJO_ADMIN_PASSWORD"
+          - "admin 帳號：administrator，密碼就是 custom/.env 的 FORGEJO_ADMIN_PASSWORD"
 
     - name: '清掉這支 playbook 自己用過的一次性檔案（forgejo_runtime_vars.yml 裡有明文密碼，用完就刪；forgejo-install.yml 自己也是一次性的，裝完就沒用了——兩個檔案都在 playbook/forgejo/ 這同一層，共用一個 prefix。var/volumes.yaml 故意不在這個清單裡——那個檔案是刻意留著的，見它自己開頭的說明）'
       ansible.builtin.file:

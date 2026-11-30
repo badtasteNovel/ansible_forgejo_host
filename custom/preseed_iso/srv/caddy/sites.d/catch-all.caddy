@@ -1,0 +1,28 @@
+# 接住所有沒有吻合任何其他 site hostname 的連線（裸 IP、打錯字的
+# hostname……）。跟 Caddyfile 一樣是純靜態、沒有任何變數，不用 .j2
+# 樣板——這個檔案裝機前就跟著 ISO 整份複製進去，不需要等任何表單值。
+#
+# 這不是這個專案第一次決定「不要」：之前 tls internal 沒有預設/
+# catch-all 憑證這件事，被當成已知、可接受的行為（caddy.sh 的
+# caddy_healthcheck() 就是靠這個現象，把 curl exit 35 當成「活著」的
+# 訊號之一）。後來發現這個行為對真人使用者太不友善：實機撞過使用者直接
+# curl https://<位址>:443，只拿到一個完全不解釋原因的 TLS handshake
+# 失敗（視情況是連線被斷開，或是一個不解釋原因的 TLS alert），看起來
+#像是「caddy-proxy 根本沒在跑」，但其實只是 SNI 沒有吻合任何已知 site
+# ——VM 本身是健康的。
+#
+# 用 Caddy 的萬用位址（只寫 port，不寫 hostname）接住這些連線：tls
+# internal 對任何 SNI（包括完全沒有 SNI 的裸連線）都會現場發一張憑證，
+# 不像走真正的 ACME CA 那樣需要 on-demand TLS 的 ask 授權機制擋濫用
+# ——所以這裡不需要額外設定什麼白名單就能安全地對任何名字發憑證。TLS
+# 層完成之後，固定回一個 400，內容只提示「用錯了」，不透露任何服務
+# 細節（不像走到某個真正 site 才會看到的內容）。
+#
+# port 直接寫死 8443（= config.sh 的 CADDY_PROXY_INTERNAL_PORT 常數），
+# 跟 harbor.caddy.j2/forgejo.caddy.j2 監聽的是同一個埠——這個專案目前
+# 只有這一個埠會被 caddy-proxy 用到，沒有打算之後變成可變值才特別留
+# 模板位。
+:8443 {
+	tls internal
+	respond "沒有吻合任何已知的服務。請確認連線用的 hostname（HTTP Host header／TLS SNI）是這台伺服器上某個服務真正的 server name，不要用裸 IP 連線。" 400
+}

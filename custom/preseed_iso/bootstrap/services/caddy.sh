@@ -41,20 +41,19 @@ run_navigator "$CADDY_PROXY_PLAYBOOK"
 #
 # **這裡原本假設「只要 TLS handshake 完成、拿到任何 HTTP 回應（即使是
 # 400/421），就代表 caddy-proxy 真的在監聽」——這個假設錯了，實機撞過：**
-# curl 裸連 https://<位址>:<port>/（沒有 --resolve 任何 hostname、沒有
-# SNI 吻合任何既有 site）直接拿到 curl exit 35（SSL connect error），不是
-# 任何 HTTP 回應。原因是 Caddy 的 tls internal 沒有預設/catch-all 憑證，
-# 連線的 SNI 沒有吻合 sites.d 底下任何一個 site 時，Caddy 在 ClientHello
-# 階段就直接把連線關掉，TLS handshake 根本沒完成——caddy-proxy 剛裝好、
-# 甚至可能一個 site 都還沒設定（接外部既有 Harbor 的情境下 sites.d 可能
-# 整個是空的，見 harbor.sh 的說明：harbor.caddy 只有本機裝 Harbor 才會
-# 渲染），這個檢查不能依賴任何特定 hostname 存在。
+# 當時 curl 裸連 https://<位址>:<port>/（沒有 --resolve 任何 hostname、
+# 沒有 SNI 吻合任何既有 site）直接拿到 curl exit 35（SSL connect
+# error），不是任何 HTTP 回應。原因是當時 Caddy 的 tls internal 沒有
+# 預設/catch-all 憑證，連線的 SNI 沒有吻合 sites.d 底下任何一個 site
+# 時，Caddy 在 ClientHello 階段就直接把連線關掉或回一個 TLS alert，
+# handshake 根本沒有正常完成。
 #
-# 真正可靠的分辨方式，實機兩種情況都測過、確認 curl 回的 exit code 真的
-# 不一樣：port 真的沒人聽（connection refused）是 exit 7；port 有人聽、
-# 只是 TLS 層因為 SNI 不吻合被拒絕，是 exit 35——後者只有「caddy-proxy
-# 這個行程真的在監聽、真的在處理 TLS」才會發生，拿來當「活著」的訊號跟
-# 「exit 0（剛好連到吻合的 site）」一樣可靠，不需要知道任何實際 hostname。
+# 後來 sites.d 加了 catch-all.caddy（見該檔案自己的說明——同一個現象
+# 對真人使用者太不友善，不是只影響這支 healthcheck），裸連現在已經會
+# 正常完成 handshake、拿到 400 回應，exit 0 變成常態。exit 35 這條分支
+# 留著當防禦性後備（例如這個檢查被挪去用在還沒裝 catch-all.caddy 的
+# 情境），不是現在唯一會發生的情況——實機確認過 port 真的沒人聽
+# （connection refused）是 exit 7，跟這兩種「活著」的訊號都不一樣。
 # 這支機器上這個版本的 curl 沒有 --connect-only（純 TCP、不做 TLS 的選項，
 # 查過 curl --help all 確認這個選項根本不存在，不是漏打參數），不然會是
 # 更乾淨的做法。
