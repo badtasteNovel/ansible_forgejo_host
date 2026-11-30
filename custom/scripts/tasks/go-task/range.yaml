@@ -123,3 +123,12 @@ tasks:
           exit 1
         fi
         ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini
+
+  clean:
+    desc: "刪除靶場專用的金鑰（custom/range/generated/keys/），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這個目錄，見該 task 的說明；ISO/preseed 產物不在這裡管，那些跟正式環境共用 custom/generated/iso|preseed/，已經被根目錄 task clean 蓋到"
+    silent: true
+    cmds:
+      - |
+        if gum confirm --default=false "確定刪除靶場專用的所有 keys（custom/range/generated/keys，跟正式環境的 custom/generated/keys 是分開的兩份）"; then
+          git clean -fdX custom/range/generated/keys
+        fi

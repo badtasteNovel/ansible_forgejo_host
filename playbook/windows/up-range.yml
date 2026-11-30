@@ -1,6 +1,6 @@
 ---
-# 把 task range:pack 封裝好的 Vagrant box（C:\vagrant-range\range\packer\
-# output\debian-range.box）加進 Vagrant、跑 vagrant up——這一步之後就是
+# 把 task range:pack 封裝好的 Vagrant box（C:\vagrant-range\range\output\
+# debian-range.box）加進 Vagrant、跑 vagrant up——這一步之後就是
 # 本機靶場日常反覆測試會用到的指令（之後要重來就是 vagrant destroy +
 # vagrant up，幾秒鐘的事，不用再跑 task range:build/range:pack 整套
 # 45 分鐘的裝機流程）。
@@ -54,7 +54,7 @@
   vars:
     range_windows_root: 'C:\vagrant-range' # 跟 pack-range.yml 的 C:\vagrant-range\range\packer 共用同一個根目錄
     range_windows_vagrant_dir: '{{ range_windows_root }}\range'
-    range_windows_box_path: '{{ range_windows_root }}\range\packer\output\debian-range.box'
+    range_windows_box_path: '{{ range_windows_root }}\range\output\debian-range.box' # debian.pkr.hcl 的 post-processor output 是 "../output/${var.vm_name}.box"，相對 pack-range.yml 執行 packer build 的 cwd（C:\vagrant-range\range\packer）往上跳一層，所以落腳點是 range\output\，不是 range\packer\output\（之前寫錯過，實機測試 task range:up 撞到「找不到 box」才發現）
     range_windows_key_path: '{{ range_windows_root }}\generated\keys\ssh\charlie_ed25519'
 
   tasks:
@@ -73,9 +73,14 @@
         src: "{{ playbook_dir }}/../../custom/range/Vagrantfile"
         dest: "{{ range_windows_vagrant_dir }}\\Vagrantfile"
 
-    - name: '複製 charlie 的 SSH 私鑰過去（Vagrantfile 自己用相對路徑 ../generated/keys/ssh/charlie_ed25519 指到這裡，見這支檔案開頭的說明）'
+    - name: "建 {{ range_windows_root }}\\generated\\keys\\ssh（win_copy 不會自動建父目錄，這條路徑 task range:pack 那邊沒建過，實機測試撞過「Destination directory does not exist」）"
+      ansible.windows.win_file:
+        path: "{{ range_windows_root }}\\generated\\keys\\ssh"
+        state: directory
+
+    - name: '複製 charlie 的 SSH 私鑰過去（Vagrantfile 自己用相對路徑 ../generated/keys/ssh/charlie_ed25519 指到這裡，見這支檔案開頭的說明；從 custom/range/generated/keys/ 讀，不是 custom/generated/keys/——靶場跟正式 build:debian 的金鑰目錄已經分開，見 debian.yml 的 keys_dir）'
       ansible.windows.win_copy:
-        src: "{{ playbook_dir }}/../../custom/generated/keys/ssh/charlie_ed25519"
+        src: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
         dest: "{{ range_windows_root }}\\generated\\keys\\ssh\\charlie_ed25519"
 
     - name: 'vagrant box add（--force，覆蓋同名舊 box）'
@@ -85,8 +90,8 @@
       register: box_add
       changed_when: true
 
-    - name: 'vagrant up'
-      ansible.windows.win_shell: vagrant up
+    - name: 'vagrant up（--debug：這一步常常跑很久，加上 Vagrant 自己的 debug log，之後看 vagrant_up.stdout_lines 才知道時間花在哪一步）'
+      ansible.windows.win_shell: vagrant up --debug
       args:
         chdir: "{{ range_windows_vagrant_dir }}"
       register: vagrant_up

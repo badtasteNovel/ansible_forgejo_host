@@ -65,7 +65,7 @@
     vm_data_mount_path: "/data"
     vm_ssh_port: 52222 # 不用預設 22，躲開公開掃描，也避開跟其他服務（例如之後可能裝的 Kubernetes/Cilium）的 port 衝突
 
-    keys_dir: "{{ playbook_dir }}/../../../custom/generated/keys"
+    keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys" # is_dev（本機 Vagrant/Hyper-V 靶場）跟正式 build:debian 分開放金鑰目錄——拋棄式測試環境跟正式環境本來就不該共用同一把 charlie/host/ansible-runner 私鑰，之前兩邊都落在 custom/generated/keys/ 底下（因為這裡只用 vm_user 這個固定常數當檔名，不是用 vm_name），是真的共用了同一把私鑰，才拆開；is_dev 本身一定有值（var/wireguard.yaml 預設 false），這裡才能安心引用
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys" # custom/generated/keys/ 底下按用途分的子資料夾之一
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers" # 每個 peer 一個子目錄，見 custom/scripts/tasks/ansible/wireguard_keys/generate_one_peer_slot.yml、claim_peer.yml
     ssh_key_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519" # VM 上 charlie 登入用的 client 金鑰

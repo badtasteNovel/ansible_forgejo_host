@@ -1,16 +1,19 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: '3'
 
-# 把手動 SSH 進 debian-vm 的那一長串 flag 包成一個 task——host/port/identity/
-# known_hosts 四個值全部是這個專案自己的固定常數（wireguard_cluster_vm_address
-# = 10.105.0.1、vm_ssh_port = 52222，見 playbook/control-panel/debian/var/
-# wireguard.yaml 跟 debian.yml 自己的 vars），不是這支 task 猜出來的——跟
-# playbook/wsl/add-peer.yml 寫進 known_hosts 那一行、custom/generated/keys/
-# ssh/charlie_ed25519 這把金鑰，本來就是同一組。
+# 把手動 SSH 進 VM 的那一長串 flag 包成 task，依連線對象分成兩個子
+# task——default 連正式的 debian-vm、range 連本機 Vagrant/Hyper-V 靶場
+# （見 custom/range/ 自己的說明）。兩者刻意分開，不是同一個 task 加參數
+# 判斷：連線位址、金鑰目錄、known_hosts 的處理方式三個都不一樣——正式
+# 環境走 WireGuard、位址固定、金鑰長期有效，靶場是 LAN DHCP IP、每次
+# vagrant destroy + up 都可能換掉，而且用的是完全獨立一份的金鑰（見
+# playbook/control-panel/debian/debian.yml 的 keys_dir：is_dev 分支落在
+# custom/range/generated/keys/，不是 custom/generated/keys/，拋棄式測試
+# 環境不跟正式環境共用私鑰）。
 
 tasks:
   default:
-    desc: "SSH 進 debian-vm（走 WireGuard，10.105.0.1:52222，charlie 身分）"
+    desc: "SSH 進正式的 debian-vm（走 WireGuard，10.105.0.1:52222，charlie 身分）"
     silent: true
     cmds:
       - |
@@ -27,3 +30,33 @@ tasks:
           -p 52222 \
           -i "$identity" \
           charlie@10.105.0.1
+
+  range:
+    desc: "SSH 進本機 Vagrant/Hyper-V 靶場（LAN DHCP IP，現場輸入；charlie 身分，用靶場自己獨立那把金鑰）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        identity="custom/range/generated/keys/ssh/charlie_ed25519"
+        if [ ! -f "$identity" ]; then
+          echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
+          exit 1
+        fi
+        # 跟 task add-peer 問 vm_ip 同一個理由：這是 Hyper-V External
+        # Switch 配出來的 LAN DHCP IP，不是像 WireGuard 那樣寫死的固定
+        # 位址，沒辦法在這裡猜，現場問。
+        vm_ip=$(gum input --header '請輸入靶場 VM 的 IP')
+        if [ -z "$vm_ip" ]; then
+          echo "錯誤：VM 的 IP 不能是空的" >&2
+          exit 1
+        fi
+        # 不留 known_hosts：這是拋棄式測試環境，vagrant destroy + up 一輪
+        # 就會換一把全新的 host key，同一個 IP 之後也可能被完全不同的一次
+        # build 重複用到——每次都現場 accept-new、不持久化任何一行進檔案，
+        # 比維護一份馬上就會失真的 known_hosts 簡單。
+        exec ssh \
+          -o UserKnownHostsFile=/dev/null \
+          -o StrictHostKeyChecking=accept-new \
+          -p 52222 \
+          -i "$identity" \
+          charlie@"$vm_ip"

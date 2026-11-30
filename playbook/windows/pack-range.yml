@@ -101,9 +101,9 @@
       register: iso_sha256
       changed_when: false
 
-    - name: '複製 charlie 的 SSH 私鑰過去（packer build 用 ssh_private_key_file 指到這裡，見這支檔案開頭的說明）'
+    - name: '複製 charlie 的 SSH 私鑰過去（packer build 用 ssh_private_key_file 指到這裡，見這支檔案開頭的說明；從 custom/range/generated/keys/ 讀，不是 custom/generated/keys/——靶場跟正式 build:debian 的金鑰目錄已經分開，見 debian.yml 的 keys_dir）'
       ansible.windows.win_copy:
-        src: "{{ playbook_dir }}/../../custom/generated/keys/ssh/charlie_ed25519"
+        src: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
         dest: "{{ range_windows_dir }}\\charlie_ed25519"
 
     - name: 'packer init（第一次跑一定要先抓 hyperv/vagrant plugin，拆成獨立 task，失敗訊息比較好分辨是哪一步）'

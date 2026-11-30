@@ -41,12 +41,11 @@ tasks:
         fi
         echo "$iso_path"
   clean:
-    desc: '刪除build 產物,強制刪除被gitignore的東西'
+    desc: '刪除build 產物,強制刪除被gitignore的東西（刻意不管 custom/range/generated/——靶場專用的金鑰是另一份，獨立用 task range:clean 清）'
     silent: true
     cmds:
       - git clean -fdX custom/generated/iso
       - git clean -fdX custom/generated/preseed
-      - git clean -fdX custom/preseed_iso/srv/nginx/certs
       - |
         if gum confirm --default=false "確定刪除所有keys"; then
           git clean -fdX custom/generated/keys
