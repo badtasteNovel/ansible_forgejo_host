@@ -91,6 +91,21 @@
         path: "{{ range_windows_dir }}"
         state: directory
 
+    - name: "清掉卡住同名的舊 Hyper-V VM（{{ range_hyperv_vm_name }}）——實機測試踩到的真實錯誤：Packer 建置時用的臨時 VM 跟 Vagrantfile 的 h.vmname 是同一個名字（見上面 range_hyperv_vm_name 的說明），如果上一輪 vagrant up 建立過這台 VM、沒有先 vagrant destroy，Hyper-V 不准兩台同名 VM 共存，packer build 會直接撞名失敗（A virtual machine with the name ... is already defined）。這裡先確認清掉，不管是 Vagrant 建的還是上一輪 Packer build 失敗留下的殘留，反正這個名字底下本來就只該存在這一次要建的那一台——跟這個靶場『拋棄式、重建就好』的設計一致，不特別留著給誰重用。必須排在複製 ISO 之前：實機測試踩到的另一個真實錯誤，殘留的舊 VM 如果還掛著這個 ISO 當虛擬光碟，Windows 會鎖住這個檔案，win_copy 覆蓋時直接報『being used by another process』，清掉 VM 等於一併釋放這個鎖"
+      ansible.windows.win_shell: |
+        $vm = Get-VM -Name '{{ range_hyperv_vm_name }}' -ErrorAction SilentlyContinue
+        if ($vm) {
+          if ($vm.State -ne 'Off') {
+            Stop-VM -Name '{{ range_hyperv_vm_name }}' -TurnOff -Force
+          }
+          Remove-VM -Name '{{ range_hyperv_vm_name }}' -Force
+          Write-Output "removed"
+        } else {
+          Write-Output "not-found"
+        }
+      register: remove_stale_vm
+      changed_when: "'removed' in remove_stale_vm.stdout"
+
     - name: '複製 debian.pkr.hcl 範本過去'
       ansible.windows.win_copy:
         src: "{{ playbook_dir }}/../../custom/range/packer/debian.pkr.hcl"
@@ -110,21 +125,6 @@
       ansible.windows.win_copy:
         src: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
         dest: "{{ range_windows_dir }}\\charlie_ed25519"
-
-    - name: "清掉卡住同名的舊 Hyper-V VM（{{ range_hyperv_vm_name }}）——實機測試踩到的真實錯誤：Packer 建置時用的臨時 VM 跟 Vagrantfile 的 h.vmname 是同一個名字（見上面 range_hyperv_vm_name 的說明），如果上一輪 vagrant up 建立過這台 VM、沒有先 vagrant destroy，Hyper-V 不准兩台同名 VM 共存，packer build 會直接撞名失敗（A virtual machine with the name ... is already defined）。這裡先確認清掉，不管是 Vagrant 建的還是上一輪 Packer build 失敗留下的殘留，反正這個名字底下本來就只該存在這一次要建的那一台——跟這個靶場『拋棄式、重建就好』的設計一致，不特別留著給誰重用"
-      ansible.windows.win_shell: |
-        $vm = Get-VM -Name '{{ range_hyperv_vm_name }}' -ErrorAction SilentlyContinue
-        if ($vm) {
-          if ($vm.State -ne 'Off') {
-            Stop-VM -Name '{{ range_hyperv_vm_name }}' -TurnOff -Force
-          }
-          Remove-VM -Name '{{ range_hyperv_vm_name }}' -Force
-          Write-Output "removed"
-        } else {
-          Write-Output "not-found"
-        }
-      register: remove_stale_vm
-      changed_when: "'removed' in remove_stale_vm.stdout"
 
     - name: 'packer init（第一次跑一定要先抓 hyperv/vagrant plugin，拆成獨立 task，失敗訊息比較好分辨是哪一步）'
       ansible.windows.win_shell: packer init debian.pkr.hcl
@@ -148,5 +148,5 @@
         msg:
           - "範本/ISO/金鑰都已經複製好、checksum 也算好了，接下來請在 Windows 開一個「系統管理員」身分的 PowerShell 視窗，執行："
           - "  cd {{ range_windows_dir }}"
-          - "  packer build -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" debian.pkr.hcl"
-          - "（完整 preseed 無人值守安裝，通常十幾分鐘到半小時；跑完會在 {{ range_windows_dir }}\\output\\debian-range.box 產出 Vagrant box，之後跑 task range:up）"
+          - "  packer build -force -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" debian.pkr.hcl"
+          - "（完整 preseed 無人值守安裝，通常十幾分鐘到半小時；-force 是因為上一輪沒清乾淨就重跑會撞到 'Output directory exists: output-debian_range'，加這個旗標讓 Packer 自己覆蓋舊的輸出目錄；跑完會在 {{ range_windows_dir }}\\output\\debian-range.box 產出 Vagrant box，之後跑 task range:up）"
