@@ -124,6 +124,27 @@ tasks:
         fi
         ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini
 
+  sync:
+    desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新封裝 box、不用重開機），快速測試 late_command 以外、裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        identity="custom/range/generated/keys/ssh/charlie_ed25519"
+        if [ ! -f "$identity" ]; then
+          echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
+          exit 1
+        fi
+        # 跟 task ssh:range 同一個理由：LAN DHCP IP，現場問。
+        vm_ip=$(gum input --header '請輸入靶場 VM 的 IP')
+        if [ -z "$vm_ip" ]; then
+          echo "錯誤：VM 的 IP 不能是空的" >&2
+          exit 1
+        fi
+
+        ansible-playbook playbook/wsl/sync-range.yml \
+          --extra-vars "vm_ip=${vm_ip}"
+
   clean:
     desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
     silent: true

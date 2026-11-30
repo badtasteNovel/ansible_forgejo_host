@@ -1,0 +1,78 @@
+---
+# 把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步
+# 到已經開著的本機 Vagrant/Hyper-V 靶場 VM，不用重新封裝 box、不用重開機
+# ——快速測試 late_command 以外、裝機後才會被人或腳本呼叫執行的東西
+# （bootstrap/services/*.sh、srv/ansible/playbook/*.yml、
+# srv/caddy|harbor/*……）。
+#
+# 原本是直接寫在 task range:sync 裡的 bash + tar + ssh pipe，改寫成這支
+# playbook：這個專案所有其他「SSH 進某台機器做事」的邏輯全部都是走
+# Ansible playbook（control-panel/debian/debian.yml、add-peer.yml、
+# playbook/windows/pack-range.yml/up-range.yml……），Taskfile 本身的角色
+# 一貫是「互動問答 + 呼叫 ansible-playbook」，不該自己內嵌一段獨立的 SSH
+# 邏輯，維持這個分工一致。
+#
+# 放進 playbook/wsl/，跟 add-peer.yml 同一邊——都是「從 WSL2 這個控制端
+# 現場執行」的操作，不是 playbook/windows/ 那種要先 WinRM 連 Windows host
+# 才能做的事：這支 playbook 直接從 WSL2 用 SSH 連靶場 VM 本身，中間完全
+# 不經過 Windows。
+#
+# 用 ansible.builtin.copy（不是 ansible.posix.synchronize，那是包一層
+# rsync，VM 上目前沒裝 rsync，pkgsel/include 沒這個套件，用了就要再多一次
+# 完整 build/pack 才能讓這支 playbook本身能用）遞迴複製整個目錄——跟
+# debian.yml 把 bootstrap/srv 內容複製進 preseed staging 目錄用的是同一個
+# 模組、同一個邏輯，只靠 Ansible 本身內建的 SFTP 傳輸機制，不需要遠端裝
+# 任何額外工具；VM 上已經有 pkgsel/include 裝好的 ansible 套件（連帶裝好
+# python3），模組本身跑得起來。
+#
+# VM 的 IP 是 Hyper-V External Switch 配出來的 LAN DHCP IP，每次可能不
+# 一樣，沒有固定 inventory 可以寫——用 ansible.builtin.add_host 在第一個
+# play 裡動態登記成一個臨時 host，跟 inventory/windows.ini 那種固定主機
+# 不同，這裡的連線目標本來就是每次都要現場決定的。
+#
+# 呼叫端要帶一個 extra-var：vm_ip——task range:sync 現場問出來的那個值。
+
+- name: '動態註冊靶場 VM 的連線資訊'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: '確認帶了 vm_ip（task range:sync 會用 --extra-vars 傳，這裡沒有就直接中止）'
+      ansible.builtin.assert:
+        that:
+          - vm_ip is defined
+          - vm_ip | length > 0
+        fail_msg: "沒有帶 vm_ip，中止——這支 playbook 不應該被直接呼叫，見 task range:sync 的說明"
+
+    - name: '動態加入 range_vm 這個暫時性的 host'
+      ansible.builtin.add_host:
+        name: range_vm
+        groups: range_vm_group
+        ansible_host: "{{ vm_ip }}"
+        ansible_user: charlie # 跟 debian.yml 的 vm_user 固定值一致
+        ansible_port: 52222 # 跟 debian.yml 的 vm_ssh_port 固定值一致
+        ansible_ssh_private_key_file: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
+        # 不持久化 known_hosts：拋棄式測試環境，vagrant destroy + up 一輪
+        # 就會換一把新的 host key，同一個 IP 也可能被不同次 build 的 VM
+        # 重複用到——跟 task ssh:range 同一個理由。
+        ansible_ssh_common_args: '-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new'
+
+- name: '把 bootstrap/、srv/ 的最新內容同步過去'
+  hosts: range_vm_group
+  gather_facts: false
+  tasks:
+    - name: '確保 ~/bootstrap 存在（可能已經被 bootstrap-services 自我刪除過）'
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/bootstrap"
+        state: directory
+
+    - name: '同步 custom/preseed_iso/bootstrap/ → ~/bootstrap/'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../custom/preseed_iso/bootstrap/"
+        dest: "/home/{{ ansible_user }}/bootstrap/"
+
+    - name: '同步 custom/preseed_iso/srv/ → /srv/（需要 root：charlie 寫不進大部分 /srv 底下的東西，借助它本來就有的 NOPASSWD sudo）'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../custom/preseed_iso/srv/"
+        dest: "/srv/"
+      become: true

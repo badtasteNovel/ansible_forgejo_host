@@ -319,7 +319,18 @@
               secrets:
                 - forgejo_db_password
               volumes:
-                - "{{ forgejo_db_data_volume }}:/var/lib/postgresql/data"
+                # 不是 /var/lib/postgresql/data——postgres 18 開始，官方
+                # image 的 entrypoint 改成要求把 volume 掛在
+                # /var/lib/postgresql 本身（自己在裡面管理 pg_ctlcluster
+                # 慣例的版本化子目錄），不是舊版（17 以前）那種直接掛
+                # .../data 當 PGDATA 的方式。實機撞過：掛在 .../data 會被
+                # entrypoint 判定成「舊慣例遺留、未使用的掛載點」，直接
+                # 拒絕啟動並退出（錯誤訊息明確指向
+                # docker-library/postgres#1259），forgejo-db 因此
+                # restart: unless-stopped 無限重啟、每次重啟換一個新 IP，
+                # forgejo 本體連 DB 永遠連不上，10 次重試用完也跟著崩潰——
+                # 整條連鎖都是這一行路徑錯了。
+                - "{{ forgejo_db_data_volume }}:/var/lib/postgresql"
 
             forgejo:
               image: "{{ forgejo_image }}"
@@ -436,23 +447,35 @@
     # 這個 port 就連得到（firewall.sh.j2 已經開了
     # ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }}
     # port {{ caddy_proxy_internal_port }} proto tcp 這條規則），不需要
-    # delegate_to 到真正的 host 上才摸得到。用 IP 直接連、Host header 另外
-    # 指定——跟 client 端真正連線的方式（打 forgejo_hostname 這個網域名稱）
-    # 不一樣，但 Caddy 完全是靠 Host header 決定路由到哪個 site，用 IP+
-    # Host header 達到一樣的效果，不需要這台 VM 自己對 forgejo_hostname
-    # 有任何 DNS/hosts 設定（跟 harbor_finalize 的 podman login 不一樣，
-    # 那個是真的用 hostname 連線，所以才需要 dns-apply.sh 寫 /etc/hosts；
-    # 這裡完全不需要）。validate_certs: false——Caddy 這個 site 用的是
-    # tls internal 自己簽的本地 CA，容器自己（ansible-builder-network 這
-    # 個情境下的 EE 容器）沒有信任這張 CA 的理由，單純健康檢查，不是什麼
-    # 需要驗證身分的操作，跟 harbor.sh 當年抓外部 Harbor CA 時用 curl -k
-    # 同一個道理。
+    # delegate_to 到真正的 host 上才摸得到。
+    #
+    # **原本用 IP 直接連、靠 headers.Host 指定要連哪個 site——這個做法是
+    # 錯的，實機撞過：** Ansible 的 uri 模組（跟 curl 一樣）的 TLS SNI 是
+    # 照 url 裡的主機名稱/位址決定的，跟 headers.Host 完全無關；headers.Host
+    # 只影響 TLS handshake 完成之後的 HTTP 層。url 填裸 IP 時，SNI 要嘛是
+    # 空的要嘛是這個 IP 字面值，對不上 sites.d 底下任何一個 site 的
+    # hostname，Caddy 的 tls internal 沒有 catch-all 憑證可用，直接在
+    # ClientHello 階段斷線——連 HTTP 層都進不去，headers.Host 設什麼都沒用。
+    # 用 curl 重現過一模一樣的現象：裸 IP + -H "Host: ..." 連線得到的是
+    # curl exit 35（SSL connect error），不是任何 HTTP 回應；改用
+    # --resolve <hostname>:<port>:<ip> 讓 SNI 真的對上 hostname，才拿到
+    # 正常的 HTTP 回應。
+    #
+    # 修法：url 直接用 {{ forgejo_hostname }}（讓 uri 模組自己決定的 SNI
+    # 天生就對），搭配下面這個暫時的 /etc/hosts 項目讓這台 VM 不需要真正
+    # 的 DNS 也能把這個 hostname 解析到 caddy-proxy 的位址——只寫進這次
+    # EE 容器自己的 /etc/hosts，容器是 --rm 的，不用清掉，跟 harbor_finalize
+    # 的 podman login 那種需要「真的」DNS/hosts 設定（dns-apply.sh 寫進
+    # host 自己的 /etc/hosts）是兩回事，這裡只是單純讓這一次連線的 SNI/
+    # Host 正確，不需要讓這個名字在主機上永久可解析。
+    - name: '暫時讓這次 EE 容器知道 forgejo_hostname 要連去哪（只影響這個容器自己的 /etc/hosts，純粹讓下面健康檢查連線時的 TLS SNI 跟 HTTP Host 都正確指到 forgejo_hostname）'
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "{{ wireguard_cluster_vm_address }} {{ forgejo_hostname }}"
 
-    - name: '等 Forgejo 透過 caddy-proxy 反代健康（直接連 caddy-proxy 的 port，Host header 指到 forgejo_hostname 讓它路由到正確的 site）'
+    - name: '等 Forgejo 透過 caddy-proxy 反代健康（url 直接用 forgejo_hostname，靠上面那個 /etc/hosts 解析，SNI 天生就對）'
       ansible.builtin.uri:
-        url: "https://{{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}/"
-        headers:
-          Host: "{{ forgejo_hostname }}"
+        url: "https://{{ forgejo_hostname }}:{{ caddy_proxy_internal_port }}/"
         validate_certs: false
         status_code: 200
       register: forgejo_health_check
