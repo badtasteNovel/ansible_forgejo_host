@@ -199,3 +199,13 @@ powershell 查詢
 ```powershell
 Get-VM debian-range | Get-VMNetworkAdapter
 ```
+### 靶場重置
+```powershell
+cd C:\vagrant-range\range
+vagrant destroy -f
+vagrant up
+```
+### 靶場重開機
+```
+vagrant reload
+```
