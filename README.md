@@ -194,7 +194,7 @@ task range:build
 task range:pack
 task range:up
 ```
-## 靶場開始
+## ``vagrant up``
 互動詢問部分 選擇 switch attach to Hypver-v instance 選擇``External Switch``
 
 ### 靶場ip 查詢
