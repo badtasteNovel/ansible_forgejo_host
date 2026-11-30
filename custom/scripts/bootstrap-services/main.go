@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/huh"
 )
@@ -69,11 +70,65 @@ type answers struct {
 	ForgejoHostname string `json:"forgejo_hostname"`
 }
 
+// /srv/init/software-install.sh（透過自己的 systemd unit）在背景把
+// task/gum/yq/ansible-navigator 裝進 /usr/local/bin，是裝機後跟這支程式
+// 完全不同步、各自獨立觸發的兩條路——使用者開機後一登入就手動跑這支程式，
+// 沒有任何東西擋他比背景安裝更早跑到 apply.sh 的 ensure_navigator_tools。
+// 實機撞過：這支程式問完表單、跑到 apply.sh 的 squid.sh 那步印出
+// 「squid 已就緒」，下一步 ensure_navigator_tools 直接噴「找不到
+// ansible-navigator」。
+//
+// 直接查 software-install.service 這個 unit 自己的狀態（systemctl
+// is-active），不是用 /srv/init 存不存在這種間接代理——原本用那個檔案
+// 當依據，重點放在「現在在 file info 上看起來還沒跑完」，但真正要知道的
+// 是「對應的這個 systemd unit 到底有沒有真的執行成功」，這是兩回事：
+// 這支程式本身就是用 sudo/root 權限執行的，查 systemctl 本來就做得到，
+// 沒有理由繞去查一個只是間接反映結果的檔案。實機就撞過兩者分歧的真實
+// 案例：這台靶場 VM 記憶體只有 452Mi，/run 這個 tmpfs 因此只分到 90M，
+// software-install.sh 裝 task/gum 時解壓完沒清掉中間檔案，三個工具的
+// 壓縮檔/執行檔同時堆在這個很小的 tmpfs 裡，裝到 yq 時空間被吃滿，
+// curl 寫入失敗（ENOSPC），software-install.service 直接進入 failed
+// 狀態——這種情況用 /srv/init 存不存在去等，只會死等到 5 分鐘逾時才
+// 間接發現有問題；查 systemctl is-active 可以立刻分辨「還在跑」跟
+// 「已經失敗了」，不用等滿逾時。中間檔案沒清掉這個根因已經在
+// software-install.sh 自己修掉了，這裡仍然把判斷方式換成直接查 unit
+// 狀態，因為這才是真正該問的問題，不是去猜一個間接訊號。
+func waitForFirstBootProvisioning() {
+	const unit = "software-install.service"
+	deadline := time.Now().Add(5 * time.Minute)
+	printedWaiting := false
+	for {
+		out, _ := exec.Command("systemctl", "is-active", unit).Output()
+		state := strings.TrimSpace(string(out))
+		switch state {
+		case "active":
+			if printedWaiting {
+				fmt.Fprintln(os.Stderr, "software-install.service 已經跑完，繼續。")
+			}
+			return
+		case "failed":
+			fmt.Fprintf(os.Stderr, "錯誤：software-install.service 執行失敗了（不是還在跑）——先用「systemctl status software-install.service」「journalctl -u software-install.service」查原因、修好，讓它成功跑完一次（systemctl restart software-install.service 或重開機讓它重跑），再回來跑這支程式\n")
+			os.Exit(1)
+		}
+		if !printedWaiting {
+			fmt.Fprintf(os.Stderr, "VM 開機後的軟體安裝（task/gum/yq/ansible-navigator，見 software-install.service，目前狀態：%s）還在背景跑，等它跑完再繼續……\n", state)
+			printedWaiting = true
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintf(os.Stderr, "錯誤：等了 5 分鐘，software-install.service 還是「%s」狀態，不像會自己跑完——先用「systemctl status software-install.service」查一下，不要讓這支程式在這裡無限等下去假裝沒事\n", state)
+			os.Exit(1)
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
 func main() {
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "錯誤：請用 sudo 執行這支程式（例如：sudo ~/bootstrap/bootstrap-services）")
 		os.Exit(1)
 	}
+
+	waitForFirstBootProvisioning()
 
 	exe, err := os.Executable()
 	if err != nil {

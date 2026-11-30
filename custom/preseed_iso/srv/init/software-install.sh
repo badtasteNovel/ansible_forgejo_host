@@ -44,6 +44,18 @@ set -euo pipefail
 
 STAGE_DIR="$1"
 
+# 解壓完立刻刪掉 tar.gz（跟下面 gum 那段一樣）——實機撞過：
+# $STAGE_DIR 是 RuntimeDirectory=（/run 底下的 tmpfs），大小是系統開機時
+# 照實體記憶體比例分配的，不是這個專案自己能控制的固定值；這個靶場的
+# range VM 只有 452Mi 記憶體，/run 因此只分到 90M。task.tar.gz 解壓完
+# 不刪、gum.tar.gz 解壓完也不刪的話，三個工具的壓縮檔＋解壓出來的執行檔
+# 全部同時堆在這 90M 裡，輪到裝 yq（單一 binary，沒有 tar.gz 可以晚點
+# 清）時空間已經幾乎被吃滿，curl 寫入每次重試都在差不多同一個位置因為
+# ENOSPC 失敗（"Failure writing output to destination, passed X returned
+# Y"，Y 遠小於 X），software-install.service 因此直接失敗、不是卡著——
+# 10 次重試、重試間隔都救不回來，因為問題不是暫時性的網路狀況，是空間
+# 真的不夠。清掉用不到的中間檔案，不要讓這個已經很小的 tmpfs 同時裝三份
+# 東西。
 if ! command -v task >/dev/null 2>&1; then
   echo "==> 裝 task（go-task v3.54.0）..."
   task_tarball="$STAGE_DIR/task_linux_amd64.tar.gz"
@@ -51,6 +63,7 @@ if ! command -v task >/dev/null 2>&1; then
     https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
   echo "680859dbb4d881a9c72d4d9a8f510825450849af8567deacd7302c01124416fb  $task_tarball" | sha256sum -c -
   tar -xzf "$task_tarball" -C "$STAGE_DIR" task
+  rm -f "$task_tarball"
 fi
 
 if ! command -v gum >/dev/null 2>&1; then
@@ -61,6 +74,7 @@ if ! command -v gum >/dev/null 2>&1; then
   echo "d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2  $gum_tarball" | sha256sum -c -
   tar -xzf "$gum_tarball" -C "$STAGE_DIR" gum_2.0.2_Linux_x86_64/gum
   mv "$STAGE_DIR/gum_2.0.2_Linux_x86_64/gum" "$STAGE_DIR/gum"
+  rm -rf "$gum_tarball" "$STAGE_DIR/gum_2.0.2_Linux_x86_64"
 fi
 
 # yq（mikefarah 的 Go 版，v4.54.3，跟 srv/ansible/Containerfile 裡釘的
