@@ -313,7 +313,7 @@
       delegate_to: ansible_runner_host
       register: harbor_existing_projects
 
-    - name: '補上 PROXY_MAP 裡還沒建的 registry endpoint'
+    - name: '補上 PROXY_MAP 裡還沒建的 registry endpoint（docker-hub 這一個要額外帶 credential——查過 Harbor API 的 Registry/RegistryCredential schema，credential.type 填 "basic"、access_key/access_secret 分別是帳號/PAT，不是憑印象猜的。其他 registry 維持匿名，只有 docker-hub 真的會撞到 rate limit，其他 registry 不需要)'
       ansible.builtin.uri:
         url: "{{ harbor_api_base }}/registries"
         method: POST
@@ -321,11 +321,18 @@
         url_password: "{{ harbor_admin_password }}"
         force_basic_auth: true
         body_format: json
-        body:
-          name: "{{ item.name }}"
-          type: "{{ item.type }}"
-          url: "{{ item.url }}"
-          insecure: false
+        body: >-
+          {{
+            {
+              'name': item.name,
+              'type': item.type,
+              'url': item.url,
+              'insecure': false
+            } | combine(
+              {'credential': {'type': 'basic', 'access_key': docker_account, 'access_secret': docker_pat}}
+              if item.type == 'docker-hub' else {}
+            )
+          }}
         status_code: [201]
       delegate_to: ansible_runner_host
       loop: "{{ proxy_map }}"

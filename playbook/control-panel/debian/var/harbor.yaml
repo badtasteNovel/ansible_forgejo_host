@@ -22,6 +22,12 @@ harbor_cfg_version: "2.15.0"
 # 已經 source custom/.env 把整份 .env 匯出成真正的環境變數了，這裡才讀得到。
 harbor_admin_password: "{{ lookup('env', 'HARBOR_ADMIN_PASSWORD') }}" # 只有 bootstrap-services 開機後選了要在本機裝 Harbor 才會真的用到，但 harbor.yml 無條件渲染，所以這兩個密碼現在是每次 build 都要填好的必要值
 harbor_db_password: "{{ lookup('env', 'HARBOR_DB_PASSWORD') }}"
+# docker-hub 這個 proxy registry endpoint 建立時要帶的憑證——跟上面兩個
+# 密碼同一個理由，無條件必填：proxy_map.json 的 docker-hub 項目是
+# harbor-install.yml 無條件建立的，不是表單選了才建。沒有這組憑證，Harbor
+# 會用匿名身份拉 Docker Hub，很快就會撞到 rate limit（實機撞過）。
+docker_account: "{{ lookup('env', 'DOCKER_ACCOUNT') }}"
+docker_pat: "{{ lookup('env', 'DOCKER_PAT') }}"
 # meta.json 是這個 repo 的部署設定（見 meta.schema.json），跟 custom/.env 不一樣
 # ——.env 放的是「人決定、不想進版控」的密碼；meta.json 放的是「可以跟著 repo
 # 一起 commit」的設定值（port、image 這種非機密的部署參數）。playbook_dir
