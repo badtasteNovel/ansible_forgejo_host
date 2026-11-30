@@ -79,7 +79,18 @@ variable "cpus" {
 
 variable "memory_mb" {
   type    = number
-  default = 2048 # 跟 vm_memory_mb 預設值一致，同上
+  # 這是 Hyper-V 的 Startup RAM，不是「這台 VM 最終會用到的量」——跟下面
+  # enable_dynamic_memory 那段註解同一次踩到的錯誤（0x800705AA），原本這裡
+  # 預設 2048（跟 vm_memory_mb 對齊），以為只要開 enable_dynamic_memory 就
+  # 解決了，結果同一個錯誤又真的在實機重現：Dynamic Memory 只決定「開機
+  # 之後」Hyper-V 可以怎麼動態加減記憶體，Start-VM 那一刻要湊出來的量永遠
+  # 是 Startup RAM 本身，跟 Dynamic Memory 有沒有開無關——跟 Minimum RAM
+  # 混淆了。改成跟 custom/range/Vagrantfile 的 h.memory 一樣低（1024），
+  # 這個值主機幾乎都湊得出來；這個 plugin（packer-plugin-hyperv 的
+  # hyperv-iso）沒有額外的 Maximum RAM 參數可以設（跟 Vagrant provider 的
+  # h.maxmemory 不同），Dynamic Memory 開機後可以往上長多少純粹看主機當下
+  # 剩餘記憶體，長不封頂，不需要也沒辦法另外設一個上限。
+  default = 1024
 }
 
 variable "disk_size_mb" {
@@ -93,13 +104,21 @@ source "hyperv-iso" "debian_range" {
   memory    = var.memory_mb
   disk_size = var.disk_size_mb
 
-  # 實機測試踩到的真實錯誤：靠 memory 設固定配置（Hyper-V 的 Startup RAM
-  # = Minimum RAM = Maximum RAM），VM 一開機就要一次要到滿額的
-  # var.memory_mb，WSL2 本身常駐佔掉一塊記憶體之後，主機瞬間湊不出
-  # 2048MB 連續可用記憶體就直接 Start-VM 失敗
-  # （0x800705AA Insufficient system resources）。開 Dynamic Memory
-  # 讓 Hyper-V 用比較低的 Startup RAM 開機、之後再視主機剩餘記憶體動態
-  # 往上長到 var.memory_mb 這個上限，不需要一開機就要到滿額。
+  # 實機測試踩到的真實錯誤（撞過兩次，第一次的修法不完整）：一開始靠
+  # memory 設固定配置（Hyper-V 的 Startup RAM = Minimum RAM = Maximum
+  # RAM），VM 一開機就要一次湊出 var.memory_mb（當時是 2048）那麼多連續
+  # 可用記憶體，WSL2 本身常駐佔掉一塊之後，主機瞬間湊不出來就直接
+  # Start-VM 失敗（0x800705AA Insufficient system resources）。第一次的
+  # 修法只加了 enable_dynamic_memory = true、var.memory_mb 還是 2048，
+  # 以為開了 Dynamic Memory 就不需要一次要到滿額——這個理解是錯的，同一個
+  # 錯誤在實機又重現了一次：Dynamic Memory 只決定「開機之後」Hyper-V
+  # 能不能視負載動態加減記憶體，Start-VM 那一刻仍然要先湊出 Startup RAM
+  # 本身（就是這裡的 memory 欄位），跟有沒有開 Dynamic Memory 無關。真正
+  # 的修法是把 var.memory_mb 本身也降到主機幾乎都湊得出來的量（見上面
+  # memory_mb 變數的說明，現在是 1024，跟 custom/range/Vagrantfile 的
+  # h.memory 一致）——enable_dynamic_memory 這裡仍然要開，但它的作用只是
+  # 讓這台 VM 之後視主機剩餘記憶體動態往上長，不是讓 Start-VM 可以用比
+  # memory 更低的量開機。
   enable_dynamic_memory = true
 
   # Generation 1（BIOS）——這個專案的 ESXi .vmx 也沒有特別設成 EFI
