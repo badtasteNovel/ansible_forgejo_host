@@ -30,7 +30,17 @@ Vagrant.configure("2") do |config|
   config.vm.provider "hyperv" do |h|
     h.vmname   = "debian-range"
     h.cpus     = 2
-    h.memory   = 2048
+    # 跟 custom/range/packer/debian.pkr.hcl 的 enable_dynamic_memory 同一個
+    # 理由、同一次實機測試踩到的錯誤（0x8007000E/0x800705AA，系統可用記憶體
+    # 不夠連續湊出要求的量，Start-VM 直接失敗）：原本這裡只設 h.memory（固定
+    # 配置，Startup = Minimum = Maximum），WSL2 常駐佔走一塊記憶體之後，開機
+    # 瞬間常常湊不出 2048MB 連續可用記憶體。Vagrant 的 Hyper-V provider（跟
+    # Packer 的 hyperv-iso builder 不同，沒有單一個 enable_dynamic_memory
+    # boolean）是設了 h.maxmemory 就會啟用 Dynamic Memory——h.memory 變成
+    # 開機時的量（Startup RAM），h.maxmemory 是視主機當下剩餘記憶體動態
+    # 往上長的上限，不需要一開機就要到滿額。
+    h.memory    = 1024
+    h.maxmemory = 2048
     h.linked_clone = true # 從 Packer 的 box 快照用差異磁碟開機，不整顆複製——這是 vagrant up/destroy 比 Packer 本身快的主要原因
   end
 

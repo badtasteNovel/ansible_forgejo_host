@@ -1,6 +1,10 @@
 ---
 # 把 task range:build（WSL2 側）產出的 is_dev ISO，透過這個既有的 SSH
-# 通道複製到 Windows host 上，再在 Windows 上跑 packer build，封裝成
+# 通道複製到 Windows host 上，備好 packer build 需要的一切（範本/ISO/
+# 金鑰/checksum、清掉卡住同名的舊 Hyper-V VM）——但 packer build 本身
+# 故意不在這裡執行，只印出指令讓使用者自己在 Windows 手動跑（見最後一個
+# task，跟 up-range.yml 的 vagrant up 同一個理由：這一步要系統管理員權限、
+# 跑很久、WinRM 沒辦法即時顯示輸出）。跑完那行指令會封裝出
 # custom/range/Vagrantfile 要用的 Vagrant box（custom/range/packer/
 # debian.pkr.hcl，見該檔案自己的說明）。
 #
@@ -70,6 +74,7 @@
     range_windows_dir: 'C:\vagrant-range\range\packer' # Windows 端固定用這個路徑放範本/ISO/跑 packer build，跟 WSL2 側的 custom/range/packer/ 是兩份獨立的複本，不是同一個目錄
     range_windows_iso_path: '{{ range_windows_dir }}\{{ vm_name }}-preseed.iso'
     range_switch_name: "External Switch" # 跟 playbook/windows/range-prereqs.yml 建的那個同名、同一個值，兩邊要一起改——debian.pkr.hcl 自己的 switch_name 預設值還是 "Default Switch"（NAT），這裡明確覆蓋成實際建好的 External switch，不然裝出來的 VM 拿不到跟 lan_subnet 同網段的 DHCP IP
+    range_hyperv_vm_name: "debian-range" # Hyper-V 裡看到的 VM 名字——跟這份 ISO 本身的 vm_name（上面那個變數，使用者在表單裡自己選的）是兩件事，這裡刻意寫死，因為要跟 debian.pkr.hcl 的 vm_name 變數預設值、custom/range/Vagrantfile 的 h.vmname 對齊，三處都是同一個名字（才會撞名，見下面那個清理 task），改這裡要三處一起改
 
   tasks:
     - name: '確認帶了 iso_path/vm_name（task range:pack 會用 --extra-vars 傳，這裡沒有就直接中止）'
@@ -106,6 +111,21 @@
         src: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
         dest: "{{ range_windows_dir }}\\charlie_ed25519"
 
+    - name: "清掉卡住同名的舊 Hyper-V VM（{{ range_hyperv_vm_name }}）——實機測試踩到的真實錯誤：Packer 建置時用的臨時 VM 跟 Vagrantfile 的 h.vmname 是同一個名字（見上面 range_hyperv_vm_name 的說明），如果上一輪 vagrant up 建立過這台 VM、沒有先 vagrant destroy，Hyper-V 不准兩台同名 VM 共存，packer build 會直接撞名失敗（A virtual machine with the name ... is already defined）。這裡先確認清掉，不管是 Vagrant 建的還是上一輪 Packer build 失敗留下的殘留，反正這個名字底下本來就只該存在這一次要建的那一台——跟這個靶場『拋棄式、重建就好』的設計一致，不特別留著給誰重用"
+      ansible.windows.win_shell: |
+        $vm = Get-VM -Name '{{ range_hyperv_vm_name }}' -ErrorAction SilentlyContinue
+        if ($vm) {
+          if ($vm.State -ne 'Off') {
+            Stop-VM -Name '{{ range_hyperv_vm_name }}' -TurnOff -Force
+          }
+          Remove-VM -Name '{{ range_hyperv_vm_name }}' -Force
+          Write-Output "removed"
+        } else {
+          Write-Output "not-found"
+        }
+      register: remove_stale_vm
+      changed_when: "'removed' in remove_stale_vm.stdout"
+
     - name: 'packer init（第一次跑一定要先抓 hyperv/vagrant plugin，拆成獨立 task，失敗訊息比較好分辨是哪一步）'
       ansible.windows.win_shell: packer init debian.pkr.hcl
       args:
@@ -113,18 +133,20 @@
       register: packer_init
       changed_when: true
 
-    - name: "packer build（跑完整套 preseed 無人值守安裝 + /srv/init 四個 unit，debian.pkr.hcl 裡的 provisioner 會輪詢到真的裝完才讓這一步結束，裝完自動關機）"
-      ansible.windows.win_shell: "packer build -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" debian.pkr.hcl"
-      args:
-        chdir: "{{ range_windows_dir }}"
-      register: packer_build
-      changed_when: true
-
-    - debug:
-        var: packer_build.stdout_lines
-
-    - name: '封裝完成，印出後續步驟'
+    # packer build 本身刻意不在這裡跑——跟 up-range.yml 的 vagrant up
+    # 同一個理由：這個 builder（hyperv-iso）一樣要操作 Hyper-V，一樣需要
+    # 系統管理員權限（一般權限會直接報錯，連裝機都還沒開始），而且透過
+    # ansible.windows.win_shell/WinRM 執行是整個指令跑完才一次吐回輸出，
+    # 完整 preseed 無人值守安裝 + /srv/init 四個 unit 常常要跑十幾分鐘到
+    # 半小時，過程中完全看不到任何進度，「正常在跑只是比較慢」跟「卡住」
+    # 沒辦法分辨。前面所有自動化步驟（複製範本/ISO/金鑰、算 checksum、
+    # 清掉卡住同名的舊 VM、packer init）都留著自動跑，只有這一步留給使用者
+    # 自己在 Windows 開一個系統管理員 PowerShell 視窗手動打，才能即時看到
+    # Packer 自己的輸出，判斷到底是正常龜速還是真的卡住。
+    - name: '印出接下來要在 Windows 自己手動打的 packer build 指令'
       ansible.builtin.debug:
         msg:
-          - "Vagrant box 已經封裝好，在 Windows 上的 {{ range_windows_dir }}\\output\\debian-range.box"
-          - "接下來跑 task range:up，會自動把它 box add 進去、vagrant up 開機。"
+          - "範本/ISO/金鑰都已經複製好、checksum 也算好了，接下來請在 Windows 開一個「系統管理員」身分的 PowerShell 視窗，執行："
+          - "  cd {{ range_windows_dir }}"
+          - "  packer build -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" debian.pkr.hcl"
+          - "（完整 preseed 無人值守安裝，通常十幾分鐘到半小時；跑完會在 {{ range_windows_dir }}\\output\\debian-range.box 產出 Vagrant box，之後跑 task range:up）"

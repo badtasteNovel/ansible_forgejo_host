@@ -60,7 +60,7 @@ tasks:
         fi
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
 
-        preseed_iso_path="$(pwd)/custom/generated/iso/${vm_name}/${vm_name}-preseed.iso"
+        preseed_iso_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-preseed.iso" # is_dev 的輸出跟正式環境分開放，見 debian.yml 的 generated_dir
         if [ -f "$preseed_iso_path" ]; then
           if gum confirm "已經有打包好的 ISO（$preseed_iso_path），要重新封裝嗎？（選「否」就沿用現有的舊 ISO）"; then
             rm -f "$preseed_iso_path"
@@ -81,7 +81,7 @@ tasks:
         echo "接下來跑 task range:pack，會自動把這份 ISO 搬到 Windows 側、跑 packer build 封裝成 Vagrant box。" >&2
 
   pack:
-    desc: "把 task range:build 產出的 ISO 搬到 Windows 側，跑 packer build 封裝成 Vagrant box（見 playbook/windows/pack-range.yml 自己的說明）"
+    desc: "把 task range:build 產出的 ISO 搬到 Windows 側、備好 packer build 要的一切，印出接下來要在 Windows 自己手動跑的 packer build 指令（見 playbook/windows/pack-range.yml 自己的說明——packer build 本身故意不自動化，理由跟 task range:up 的 vagrant up 一樣）"
     silent: true
     cmds:
       - |
@@ -102,7 +102,7 @@ tasks:
           exit 1
         fi
 
-        iso_path="$(pwd)/custom/generated/iso/${vm_name}/${vm_name}-preseed.iso"
+        iso_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-preseed.iso" # is_dev 的輸出跟正式環境分開放，見 debian.yml 的 generated_dir
         if [ ! -f "$iso_path" ]; then
           echo "錯誤：找不到 $iso_path，先跑 task range:build（要給一樣的 vm_name）產出這份 ISO" >&2
           exit 1
@@ -113,7 +113,7 @@ tasks:
           --extra-vars "vm_name=${vm_name}"
 
   up:
-    desc: "把 task range:pack 封裝好的 box 加進 Vagrant、vagrant up 開機（見 playbook/windows/up-range.yml 自己的說明）——日常反覆測試，之後要重來就是 vagrant destroy + vagrant up"
+    desc: "把 Vagrantfile/SSH 金鑰同步到 Windows、box add 好，印出接下來要在 Windows 自己手動跑的 vagrant up 指令（見 playbook/windows/up-range.yml 自己的說明——vagrant up 本身故意不自動化，WinRM 沒辦法即時顯示它的輸出）"
     silent: true
     cmds:
       - |
@@ -125,9 +125,11 @@ tasks:
         ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini
 
   clean:
-    desc: "刪除靶場專用的金鑰（custom/range/generated/keys/），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這個目錄，見該 task 的說明；ISO/preseed 產物不在這裡管，那些跟正式環境共用 custom/generated/iso|preseed/，已經被根目錄 task clean 蓋到"
+    desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
     silent: true
     cmds:
+      - git clean -fdX custom/range/generated/iso
+      - git clean -fdX custom/range/generated/preseed
       - |
         if gum confirm --default=false "確定刪除靶場專用的所有 keys（custom/range/generated/keys，跟正式環境的 custom/generated/keys 是分開的兩份）"; then
           git clean -fdX custom/range/generated/keys

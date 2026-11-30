@@ -1,9 +1,16 @@
 ---
 # 把 task range:pack 封裝好的 Vagrant box（C:\vagrant-range\range\output\
-# debian-range.box）加進 Vagrant、跑 vagrant up——這一步之後就是
-# 本機靶場日常反覆測試會用到的指令（之後要重來就是 vagrant destroy +
-# vagrant up，幾秒鐘的事，不用再跑 task range:build/range:pack 整套
-# 45 分鐘的裝機流程）。
+# debian-range.box）加進 Vagrant，順便同步 Vagrantfile/SSH 金鑰過去——
+# 這幾步都是快速、非互動、可以放心自動化的檔案搬運/box add，之後要重來
+# 就是 vagrant destroy + vagrant up，幾秒鐘的事，不用再跑
+# task range:build/range:pack 整套 45 分鐘的裝機流程。
+#
+# vagrant up 本身故意不在這裡跑——實機測試踩到的真實問題：
+# ansible.windows.win_shell 透過 WinRM 執行，是整個指令跑完才把輸出一次性
+# 吐回來，vagrant up 這一步常常要跑好一段時間，過程中完全看不到任何輸出，
+# 「卡住」跟「正在跑只是還沒跑完」沒辦法分辨。這支 playbook 跑完只會印出
+# 接下來要在 Windows 自己手動打的指令（見最後一個 task），讓使用者自己
+# 開一個系統管理員 PowerShell 視窗跑，才能即時看到 Vagrant 自己的輸出。
 #
 # 放進 playbook/windows/，跟 range-prereqs.yml/pack-range.yml 同一個分類
 # 理由（見前者開頭的說明）：跟 WireGuard 無關，純粹是「Windows host 本身
@@ -90,12 +97,23 @@
       register: box_add
       changed_when: true
 
-    - name: 'vagrant up（--debug：這一步常常跑很久，加上 Vagrant 自己的 debug log，之後看 vagrant_up.stdout_lines 才知道時間花在哪一步）'
-      ansible.windows.win_shell: vagrant up --debug
-      args:
-        chdir: "{{ range_windows_vagrant_dir }}"
-      register: vagrant_up
-      changed_when: true
-
-    - debug:
-        var: vagrant_up.stdout_lines
+    # 刻意不在這裡跑 vagrant up——實機測試踩到的真實問題：
+    # ansible.windows.win_shell 透過 WinRM 執行，是整個指令跑完才把
+    # stdout/stderr 一次性吐回來，沒有即時串流這回事；vagrant up 這一步
+    # 常常要跑好一段時間（開機、等 Hyper-V 配置完成……），過程中完全看不到
+    # 任何輸出，「卡住」跟「正在跑只是還沒跑完」在這個通道下沒辦法分辨，
+    # 之前就為了這個多繞了好幾輪才查清楚。改成只把前面幾步（複製
+    # Vagrantfile/金鑰、box add）自動化，vagrant up 本身留給使用者自己在
+    # Windows 開一個系統管理員 PowerShell 視窗手動打——這樣才能即時看到
+    # Vagrant 自己的輸出，卡在哪一步一看就知道。
+    #
+    # 需要系統管理員權限：Hyper-V provider 自己的限制（Vagrant 需要
+    # administrative privileges 才能操作 Hyper-V），一般權限的 PowerShell
+    # 會直接報 ProviderNotUsable，開機都還沒開始就先失敗。
+    - name: '印出接下來要在 Windows 自己手動打的指令'
+      ansible.builtin.debug:
+        msg:
+          - "Vagrantfile/金鑰/box 都已經備好了，接下來請在 Windows 開一個「系統管理員」身分的 PowerShell 視窗，執行："
+          - "  cd {{ range_windows_vagrant_dir }}"
+          - "  vagrant up --debug"
+          - "（--debug 純粹是為了之後排查問題方便留著，不影響開機流程；一定要系統管理員權限，一般權限會直接報 Hyper-V ProviderNotUsable）"

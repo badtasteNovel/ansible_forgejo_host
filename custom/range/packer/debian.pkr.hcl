@@ -124,11 +124,17 @@ source "hyperv-iso" "debian_range" {
   ssh_username         = "charlie" # 跟 debian.yml 的 vm_user 固定值一致——is_dev 的範本本身不走表單改這個值
   ssh_private_key_file = var.ssh_private_key_file
   ssh_port             = 52222 # 跟 debian.yml 的 vm_ssh_port 固定值一致（見 CLAUDE.md 對這個常數的說明）
-  # sshd 在基本網路、多使用者 target 起來就會開始監聽，遠早於 /srv/init
-  # 四個 unit 真正跑完——這裡只是等「連得上」，不是等「裝機跑完」，所以
-  # 給一個比整條鏈短很多的逾時就夠，真正的「裝機跑完」判斷在下面的
-  # provisioner 裡輪詢 /srv/init 目錄是否消失。
-  ssh_timeout = "10m"
+  # sshd 要等「完整安裝好的系統」第一次真正開機才會起來監聽——這個逾時
+  # 蓋的是從 VM 開機到 debootstrap + pkgsel/include 那一長串套件（podman/
+  # buildah/ansible/squid-openssl/is_dev 的 hyperv-daemons……）裝完、
+  # late_command 跑完、重開機進最終系統這整段，不是「裝機跑完」那段（那段
+  # 判斷在下面的 provisioner 裡輪詢 /srv/init 目錄是否消失，跟這個逾時無關）。
+  # 實機測試踩到的真實錯誤：原本給 10m，在主機當下資源比較緊繃（例如 WSL2
+  # 佔走較多記憶體）的時候，光是 debootstrap + 裝完整個套件清單就可能超過
+  # 10 分鐘，Packer 在系統其實還在裝、根本沒跑到會起 sshd 的那一步時就直接
+  # 判定逾時放棄（"Timeout waiting for SSH"，VM 還沒壞，只是單純還沒裝完）。
+  # 拉長到 30m，給這段留足夠寬裕的空間。
+  ssh_timeout = "30m"
 
   # 查了 Packer Hyper-V builder 的官方文件確認：不設 shutdown_command 時，
   # Packer 會在所有 provisioner 跑完後直接對 VM 發強制關機，文件原話是

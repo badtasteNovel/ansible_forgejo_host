@@ -81,7 +81,7 @@
     # 不組「可以直接拿來連線用」的 known_hosts 檔案，那是 SSH client 端的設定，
     # 歸 playbook/wsl/add-peer.yml 管（見該檔案開頭說明）。
 
-    generated_dir: "{{ playbook_dir }}/../../../custom/generated"
+    generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}" # 跟 keys_dir 同一個理由：is_dev（靶場）的 ISO/preseed 輸出不要跟正式環境的混在一起，落在 custom/range/generated/ 底下，不是 custom/generated/
     preseed_output_dir: "{{ generated_dir }}/preseed/{{ vm_name }}" # 存放要塞進 ISO 的所有檔案（preseed.cfg + host key）
     preseed_srv_output_dir: "{{ preseed_output_dir }}/srv" # preseed_output_dir 底下專門放「裝完機最終會進 VM /srv 底下」那些檔案的子目錄，目錄結構直接對齊最終的 /srv 結構（srv/ansible/、srv/harbor/、srv/caddy/...），late_command 才能用一行 cp -r 整個搬過去，不用每個檔案各寫一行 mkdir/cp/chmod
     preseed_bootstrap_output_dir: "{{ preseed_output_dir }}/bootstrap" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }}/bootstrap 底下的那些一次性檔案（bootstrap-sudo/bootstrap-services/services/——防火牆相關的腳本已經搬到 srv/init/，見 preseed_srv_output_dir）
