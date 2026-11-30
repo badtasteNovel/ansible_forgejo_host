@@ -473,11 +473,27 @@
         path: /etc/hosts
         line: "{{ wireguard_cluster_vm_address }} {{ forgejo_hostname }}"
 
-    - name: '等 Forgejo 透過 caddy-proxy 反代健康（url 直接用 forgejo_hostname，靠上面那個 /etc/hosts 解析，SNI 天生就對）'
+    # 這個 task 自己還要蓋掉 no_proxy，不然會踩到第二個、跟 SNI 無關的 bug，
+    # 實機撞過：ansible-navigator.yml 幫整個 EE 容器開了全域
+    # http_proxy/https_proxy（指到 squid，10.90.0.1:3128），原本只是為了讓
+    # harbor-install.yml 查 GitHub release/下載 offline installer 這兩個
+    # 真正要連外網的 task 能過 squid 稽核，no_proxy 只排除了
+    # 127.0.0.1,localhost。uri 模組底層是 urllib，會自動讀這兩個環境變數
+    # 決定要不要走代理——forgejo_hostname 不在 127.0.0.1/localhost 裡，
+    # 於是這個明明完全是 VM 內部（caddy-proxy 反代）的連線也被導去 squid，
+    # squid 的網域白名單只收錄 Containerfile 會用到的外部套件來源，
+    # forgejo_hostname 當然不在裡面，直接 403 ERR_ACCESS_DENIED——跟上面
+    # SNI 那個 bug 是兩個獨立問題疊在一起，不是改完 SNI 就會自動消失。
+    # 不改 ansible-navigator.yml 的全域設定（harbor 對外抓 GitHub 那兩個
+    # task 還是需要），只在這一個 task 層級蓋掉 no_proxy，把 forgejo_hostname
+    # 加進去繞過 squid，影響範圍限定在這裡。
+    - name: '等 Forgejo 透過 caddy-proxy 反代健康（url 直接用 forgejo_hostname，靠上面那個 /etc/hosts 解析，SNI 天生就對；no_proxy 蓋掉全域的 squid 代理設定，這個連線本來就不該過 squid）'
       ansible.builtin.uri:
         url: "https://{{ forgejo_hostname }}:{{ caddy_proxy_internal_port }}/"
         validate_certs: false
         status_code: 200
+      environment:
+        no_proxy: "{{ forgejo_hostname }},127.0.0.1,localhost"
       register: forgejo_health_check
       until: forgejo_health_check.status == 200
       retries: 60
