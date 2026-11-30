@@ -9,6 +9,7 @@ includes:
   network: ./custom/scripts/tasks/go-task/network.yaml
   range: ./custom/scripts/tasks/go-task/range.yaml
   decode: ./custom/scripts/tasks/go-task/decode.yaml
+  ssh: ./custom/scripts/tasks/go-task/ssh.yaml
 
 vars:
   # meta.json 是這個 repo 的部署設定，跟著 repo 一起 commit，仿照 lg-laravel 專案的

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# 把手動 SSH 進 debian-vm 的那一長串 flag 包成一個 task——host/port/identity/
+# known_hosts 四個值全部是這個專案自己的固定常數（wireguard_cluster_vm_address
+# = 10.105.0.1、vm_ssh_port = 52222，見 playbook/control-panel/debian/var/
+# wireguard.yaml 跟 debian.yml 自己的 vars），不是這支 task 猜出來的——跟
+# playbook/wsl/add-peer.yml 寫進 known_hosts 那一行、custom/generated/keys/
+# ssh/charlie_ed25519 這把金鑰，本來就是同一組。
+
+tasks:
+  default:
+    desc: "SSH 進 debian-vm（走 WireGuard，10.105.0.1:52222，charlie 身分）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        known_hosts="custom/generated/keys/known-hosts/known_hosts"
+        identity="custom/generated/keys/ssh/charlie_ed25519"
+        if [ ! -f "$known_hosts" ] || [ ! -f "$identity" ]; then
+          echo "錯誤：找不到 $known_hosts 或 $identity，請先跑 task add-peer 把這台機器加進 WireGuard（會順便產生這兩個檔案）" >&2
+          exit 1
+        fi
+        exec ssh \
+          -o StrictHostKeyChecking=accept-new \
+          -o UserKnownHostsFile="$known_hosts" \
+          -p 52222 \
+          -i "$identity" \
+          charlie@10.105.0.1

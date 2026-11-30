@@ -29,10 +29,25 @@
 #   vm_name  - 跟 iso_path 同一次 range:build 問出來的那個 vm_name，純粹
 #              用來在 Windows 端組一個好認的檔名，跟 ISO 內容無關
 #
+# 也會複製 charlie 的 SSH 私鑰過去，傳給 packer build 的
+# ssh_private_key_file——debian.pkr.hcl 的 communicator 是真正的 "ssh"
+# （見該檔案開頭説明實機測試踩到的 communicator = "none" 設計錯誤），
+# Packer 要真的能連上這台 VM 才能等裝機跑完，不是只看電源燈。跟
+# up-range.yml 複製同一把鑰匙到 Windows 端是同一份檔案、同一個理由，這裡
+# 獨立複製一份到 packer 自己的工作目錄，不跟 up-range.yml 共用同一份
+# 複本——兩支 playbook 沒有互相依賴的執行順序，各自確保自己需要的檔案
+# 存在最單純。
+#
+# ISO 複製完之後會在 Windows 端現場用 Get-FileHash 算一次 SHA256，傳給
+# packer build 的 iso_checksum（見 debian.pkr.hcl 該變數的說明）——不是為了
+# 消掉 Packer「checksum of 'none'」的 warning，是真的要確認這個透過 SSH
+# 複製過去的大檔案（通常幾百 MB~1GB）沒有半途毀損。
+#
 # 複製 ISO 這一步可能會慢（檔案通常幾百 MB 到 1GB，走 SSH 傳輸），
 # win_copy 本身沒有另外設逾時，會乖乖等傳完；packer build 那一步同理，
-# shutdown_timeout（debian.pkr.hcl 自己設的 45 分鐘上限）比 Ansible 任何
-# 預設逾時都長，這支檔案不額外加 timeout，讓它自然跑完或自然失敗。
+# 完整 preseed 安裝 + /srv/init 四個 unit 跑完可能要十幾分鐘到半小時不等
+# （debian.pkr.hcl 裡的 provisioner 會一直輪詢到真的裝完才結束），這支
+# 檔案不額外加 timeout，讓它自然跑完或自然失敗。
 #
 # 還沒有在真實環境跑過驗證——跟這個專案其他地方的 .vmx/vmkfstools/Packer/
 # Vagrant 一樣的誠實註記。
@@ -81,15 +96,25 @@
         src: "{{ iso_path }}"
         dest: "{{ range_windows_iso_path }}"
 
-    - name: 'packer init（第一次跑一定要先抓 hyperv plugin，拆成獨立 task，失敗訊息比較好分辨是哪一步）'
+    - name: '現場算複製過去那份 ISO 的 SHA256（餵給 packer build 的 iso_checksum，見 debian.pkr.hcl 該變數的說明——不是為了消掉 Packer 的 checksum warning，是真的要驗證這個幾百 MB~1GB 的檔案透過 SSH 複製過去沒有半途毀損）'
+      ansible.windows.win_shell: "(Get-FileHash -Algorithm SHA256 '{{ range_windows_iso_path }}').Hash"
+      register: iso_sha256
+      changed_when: false
+
+    - name: '複製 charlie 的 SSH 私鑰過去（packer build 用 ssh_private_key_file 指到這裡，見這支檔案開頭的說明）'
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../../custom/generated/keys/ssh/charlie_ed25519"
+        dest: "{{ range_windows_dir }}\\charlie_ed25519"
+
+    - name: 'packer init（第一次跑一定要先抓 hyperv/vagrant plugin，拆成獨立 task，失敗訊息比較好分辨是哪一步）'
       ansible.windows.win_shell: packer init debian.pkr.hcl
       args:
         chdir: "{{ range_windows_dir }}"
       register: packer_init
       changed_when: true
 
-    - name: "packer build（跑完整套 preseed 無人值守安裝 + /srv/init 四個 unit，裝完自動關機，可能要等到 debian.pkr.hcl 自己設的 shutdown_timeout 上限）"
-      ansible.windows.win_shell: "packer build -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" debian.pkr.hcl"
+    - name: "packer build（跑完整套 preseed 無人值守安裝 + /srv/init 四個 unit，debian.pkr.hcl 裡的 provisioner 會輪詢到真的裝完才讓這一步結束，裝完自動關機）"
+      ansible.windows.win_shell: "packer build -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" debian.pkr.hcl"
       args:
         chdir: "{{ range_windows_dir }}"
       register: packer_build
