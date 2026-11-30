@@ -231,13 +231,23 @@ MIRROR_CONF_PATH=/etc/containers/registries.conf.d/harbor-mirror.conf
 # ——呼叫端等它執行完、拿到真正的 exit code、stdout/stderr 直接接回來，
 # 不是丟到背景跑完就不管。
 #
-# 還沒有在實機驗證過——如果 ansible-runner 這個身份的 rootless podman
-# 第一次被呼叫時，也撞到跟 harbor/caddy-proxy/forgejo 當年類似的問題
-# （cgroup/mount namespace），可能需要額外處理，但那幾個修法分別是為了
-# 「EE 容器自己的 mount namespace 時機」跟「巢狀容器要碰 cgroup
-# delegation」兩個根因——這裡是 systemd 直接在 host 上開一個全新的
-# transient unit，不經過任何 EE 容器、也不會跑任何巢狀容器，理論上不該
-# 撞到同一組問題，先用最簡單的寫法。
+# **實機撞過的真正 bug**：一開始猜測 ansible-runner 不需要 subuid/subgid
+# ——以為它只是單純 pull/save/rmi，不像 harbor/caddy-proxy/forgejo 那樣要
+# 真的「跑」容器，用不到那組給容器內部多 UID 檔案系統重新對應的範圍。
+# 這個猜測是錯的：`podman pull` 自己在解壓 image 某一層時，如果那一層
+# 裡有檔案的擁有者 UID/GID 超出目前這個使用者的「單一對應」範圍，一樣
+# 需要 subuid/subgid 才能正確 lchown——實機撞到的案例是 forgejo 這個
+# image 某一層的 /etc/shadow 擁有者是 0:42，沒有 subuid/subgid 直接噴
+# `potentially insufficient UIDs or GIDs available in user namespace`、
+# `unpacking failed`，整個 pull 失敗。修法：preseed.cfg.j2 的
+# setup-rootless-users.sh 現在也幫 ansible-runner 分配了一段 subuid/
+# subgid（跟 harbor/caddy-proxy/forgejo 同一套邏輯，見該檔案自己的說明）。
+# cgroup_manager=cgroupfs/podman system migrate 這兩個當年的修法，目前
+# 還沒有在這裡遇到對應的症狀——它們分別是為了「巢狀容器要碰 cgroup
+# delegation」（這裡不跑巢狀容器）跟「EE 容器自己的 mount namespace
+# 時機」（這裡不經過 EE 容器），兩個根因目前看起來都不適用，但這個函式
+# 本身仍然沒有在實機完整驗證過，如果之後又撞到其中任何一個症狀，再補
+# 對應的修法。
 pull_and_save_via_harbor() {
   local image="$1"
   local dest_tar="$2"

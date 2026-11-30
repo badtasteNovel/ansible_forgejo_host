@@ -78,4 +78,48 @@ tasks:
 
         echo "" >&2
         echo "靶場用 ISO 已經產好：${preseed_iso_path}" >&2
-        echo "接下來到 Windows 側，拿這個路徑跑 custom/range/packer/debian.pkr.hcl 封裝成 Vagrant box（見 custom/range/ 自己的說明）。" >&2
+        echo "接下來跑 task range:pack，會自動把這份 ISO 搬到 Windows 側、跑 packer build 封裝成 Vagrant box。" >&2
+
+  pack:
+    desc: "把 task range:build 產出的 ISO 搬到 Windows 側，跑 packer build 封裝成 Vagrant box（見 playbook/windows/pack-range.yml 自己的說明）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        if ! task windows:test; then
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:pack" >&2
+          exit 1
+        fi
+
+        # 跟 range:build 問的是同一支表單（vm-form/debian），用來重新算出
+        # 同一個 vm_name、對到同一個 iso_path——這支 task 本身不記得上一次
+        # range:build 問過什麼，每次都重新問一輪，跟這個專案其他地方
+        # （build:debian 本身也是每次重新跑表單）的慣例一致。
+        vm_form_result=$(go run -C custom/scripts/vm-form ./debian)
+        vm_name=$(jq -r '.vm_name' <<<"$vm_form_result")
+        if [ -z "$vm_name" ] || [ "$vm_name" = "null" ]; then
+          echo "錯誤：VM 名稱不能是空的" >&2
+          exit 1
+        fi
+
+        iso_path="$(pwd)/custom/generated/iso/${vm_name}/${vm_name}-preseed.iso"
+        if [ ! -f "$iso_path" ]; then
+          echo "錯誤：找不到 $iso_path，先跑 task range:build（要給一樣的 vm_name）產出這份 ISO" >&2
+          exit 1
+        fi
+
+        ansible-playbook playbook/windows/pack-range.yml -i inventory/windows.ini \
+          --extra-vars "iso_path=${iso_path}" \
+          --extra-vars "vm_name=${vm_name}"
+
+  up:
+    desc: "把 task range:pack 封裝好的 box 加進 Vagrant、vagrant up 開機（見 playbook/windows/up-range.yml 自己的說明）——日常反覆測試，之後要重來就是 vagrant destroy + vagrant up"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        if ! task windows:test; then
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:up" >&2
+          exit 1
+        fi
+        ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini

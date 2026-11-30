@@ -1,0 +1,105 @@
+---
+# 把 task range:build（WSL2 側）產出的 is_dev ISO，透過這個既有的 SSH
+# 通道複製到 Windows host 上，再在 Windows 上跑 packer build，封裝成
+# custom/range/Vagrantfile 要用的 Vagrant box（custom/range/packer/
+# debian.pkr.hcl，見該檔案自己的說明）。
+#
+# 為什麼要「複製」，不是直接指到 WSL2 檔案系統的路徑：第一次試的是
+# \\wsl.localhost\<distro>\... 這種 UNC 路徑，想說 Windows 直接讀 WSL2
+# 的檔案系統就不用搬資料——實測結果這條路徑在這個 SSH 自動化通道下完全
+# 不通（Test-Path 連 share 的根目錄都是 False）。這是 WSL 本身的已知
+# 限制：\\wsl.localhost\ 這種網路共享是綁定在「互動式登入的桌面 session」
+# 底下才會生效（LxssManager 那一層），純 SSH 連進去的非互動 session 摸
+# 不到它——坐在那台機器前面用檔案總管應該是通的，但這支 playbook 是
+# 從 WSL2 這邊用 ansible 自動跑的，不是互動式桌面操作，所以改成真的把
+# 檔案（.pkr.hcl 範本 + ISO 本身）複製一份到 Windows 自己的檔案系統上，
+# 完全不依賴這條 UNC 路徑能不能通。
+#
+# 放進 playbook/windows/，跟 range-prereqs.yml 同一個分類理由（見該檔案
+# 開頭的說明）：跟 WireGuard 無關，純粹是「Windows host 本身要準備/執行
+# 什麼」。
+#
+# 兩個 play 的結構跟 playbook/wsl/windows-ping.yml、
+# playbook/windows/range-prereqs.yml 一樣（見前者開頭的完整說明）：第一個
+# play 在 localhost 上先把 custom/.env 讀進 dotenv_vars，
+# inventory/group_vars/windows.yml 的連線密碼才有值可以用。
+#
+# 呼叫端要帶兩個 extra-vars：
+#   iso_path - task range:build 印出來的那個 WSL2 側絕對路徑
+#   vm_name  - 跟 iso_path 同一次 range:build 問出來的那個 vm_name，純粹
+#              用來在 Windows 端組一個好認的檔名，跟 ISO 內容無關
+#
+# 複製 ISO 這一步可能會慢（檔案通常幾百 MB 到 1GB，走 SSH 傳輸），
+# win_copy 本身沒有另外設逾時，會乖乖等傳完；packer build 那一步同理，
+# shutdown_timeout（debian.pkr.hcl 自己設的 45 分鐘上限）比 Ansible 任何
+# 預設逾時都長，這支檔案不額外加 timeout，讓它自然跑完或自然失敗。
+#
+# 還沒有在真實環境跑過驗證——跟這個專案其他地方的 .vmx/vmkfstools/Packer/
+# Vagrant 一樣的誠實註記。
+
+- name: '讀取 custom/.env，準備好 SSH 連線的密碼備援'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: '載入 custom/.env'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../custom/.env"
+
+- name: '複製 ISO/Packer 範本到 Windows，跑 packer build 封裝成 Vagrant box'
+  hosts: windows
+  gather_facts: false
+  vars:
+    range_windows_dir: 'C:\vagrant-range\range\packer' # Windows 端固定用這個路徑放範本/ISO/跑 packer build，跟 WSL2 側的 custom/range/packer/ 是兩份獨立的複本，不是同一個目錄
+    range_windows_iso_path: '{{ range_windows_dir }}\{{ vm_name }}-preseed.iso'
+    range_switch_name: "External Switch" # 跟 playbook/windows/range-prereqs.yml 建的那個同名、同一個值，兩邊要一起改——debian.pkr.hcl 自己的 switch_name 預設值還是 "Default Switch"（NAT），這裡明確覆蓋成實際建好的 External switch，不然裝出來的 VM 拿不到跟 lan_subnet 同網段的 DHCP IP
+
+  tasks:
+    - name: '確認帶了 iso_path/vm_name（task range:pack 會用 --extra-vars 傳，這裡沒有就直接中止）'
+      ansible.builtin.assert:
+        that:
+          - iso_path is defined
+          - iso_path | length > 0
+          - vm_name is defined
+          - vm_name | length > 0
+        fail_msg: "沒有帶 iso_path/vm_name，中止——這支 playbook 不應該被直接呼叫，見 task range:pack 的說明"
+
+    - name: "建 {{ range_windows_dir }}（Windows 端放範本/ISO/跑 packer build 用的固定目錄）"
+      ansible.windows.win_file:
+        path: "{{ range_windows_dir }}"
+        state: directory
+
+    - name: '複製 debian.pkr.hcl 範本過去'
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../../custom/range/packer/debian.pkr.hcl"
+        dest: "{{ range_windows_dir }}\\debian.pkr.hcl"
+
+    - name: "複製 ISO 過去（{{ iso_path }} → {{ range_windows_iso_path }}，這一步通常最慢）"
+      ansible.windows.win_copy:
+        src: "{{ iso_path }}"
+        dest: "{{ range_windows_iso_path }}"
+
+    - name: 'packer init（第一次跑一定要先抓 hyperv plugin，拆成獨立 task，失敗訊息比較好分辨是哪一步）'
+      ansible.windows.win_shell: packer init debian.pkr.hcl
+      args:
+        chdir: "{{ range_windows_dir }}"
+      register: packer_init
+      changed_when: true
+
+    - name: "packer build（跑完整套 preseed 無人值守安裝 + /srv/init 四個 unit，裝完自動關機，可能要等到 debian.pkr.hcl 自己設的 shutdown_timeout 上限）"
+      ansible.windows.win_shell: "packer build -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" debian.pkr.hcl"
+      args:
+        chdir: "{{ range_windows_dir }}"
+      register: packer_build
+      changed_when: true
+
+    - debug:
+        var: packer_build.stdout_lines
+
+    - name: '封裝完成，印出後續步驟'
+      ansible.builtin.debug:
+        msg:
+          - "Vagrant box 已經封裝好，在 Windows 上的 {{ range_windows_dir }}\\output\\debian-range.box"
+          - "接下來跑 task range:up，會自動把它 box add 進去、vagrant up 開機。"

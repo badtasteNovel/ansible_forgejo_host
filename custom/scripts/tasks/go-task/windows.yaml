@@ -7,3 +7,9 @@ tasks:
     silent: true
     cmds:
       - ansible-playbook playbook/wsl/windows-ping.yml -i inventory/windows.ini
+
+  range-install:
+    desc: "準備本機 Hyper-V/Vagrant 靶場的 Windows host 端前置需求（建 External switch、裝 Packer/Vagrant，見 playbook/windows/range-prereqs.yml 自己的說明）"
+    silent: true
+    cmds:
+      - ansible-playbook playbook/windows/range-prereqs.yml -i inventory/windows.ini

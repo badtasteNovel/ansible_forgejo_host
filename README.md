@@ -187,3 +187,11 @@ windows 加入ssh 方法如下
 
 ## 專案相關
 - ```custom/preseed_iso/template/preseed.cfg.j2``` 渲染成 preseed.cfg，打包入 iso ，在使用者安裝 debian 的時候使debian-installer 讀取
+
+## 靶場建置
+```bash
+task range:build
+task range:pack
+task range:up
+```
+

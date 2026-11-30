@@ -292,6 +292,22 @@ d-i preseed/late_command string \
   echo '  usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" "$u"' >> /target/root/setup-rootless-users.sh; \
   echo 'done' >> /target/root/setup-rootless-users.sh; \
   echo 'useradd --system --shell /bin/bash --create-home --password "*" ansible-runner' >> /target/root/setup-rootless-users.sh; \
+### ansible-runner 也要分配 subuid/subgid——**實機撞過的真正 bug**：一開始
+### 以為 pull_and_save_via_harbor()（systemd-run --uid=ansible-runner 跑
+### podman pull/save/rmi）只是單純拉取/封裝 image，不會真的「跑」容器，
+### 猜測不需要 subuid/subgid（那組範圍是給容器內部多 UID 檔案系統重新對應
+### 用的）——這個猜測是錯的，`podman pull` 本身在解壓 image 的某一層時，
+### 如果那一層裡有檔案的擁有者 UID/GID 超出目前這個使用者的「單一對應」
+### 範圍（實機撞到的案例：forgejo 這個 image 某一層的 /etc/shadow 擁有者
+### 是 0:42），一樣需要 subuid/subgid 範圍才能正確 lchown——沒有分配的話
+### 直接噴 `potentially insufficient UIDs or GIDs available in user
+### namespace`、`unpacking failed`，整個 pull 失敗。跟下面 for 迴圈裡
+### harbor/caddy-proxy/forgejo 三個帳號的分配邏輯一樣（抓 /etc/subuid 目前
+### 最大的那段、往後接 65536 個），只是 ansible-runner 不在那個迴圈裡
+### （它需要 /bin/bash 真實登入殼，那個迴圈統一給 /usr/sbin/nologin），
+### 另外單獨補一行。
+  echo 'NEXT=$(awk -F: "BEGIN{m=100000}{e=\$2+\$3; if(e>m)m=e}END{print m}" /etc/subuid)' >> /target/root/setup-rootless-users.sh; \
+  echo 'usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" ansible-runner' >> /target/root/setup-rootless-users.sh; \
 ### ansible-runner 加進 podman-svc——用途：forgejo.sh（以後新服務的 .sh
 ### 一樣直接呼叫，不需要碰 harbor.sh）呼叫 config.sh 的
 ### pull_and_save_via_harbor() 時，會把 image 存成 tar 放進

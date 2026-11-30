@@ -1,0 +1,96 @@
+---
+# 把 task range:pack 封裝好的 Vagrant box（C:\vagrant-range\range\packer\
+# output\debian-range.box）加進 Vagrant、跑 vagrant up——這一步之後就是
+# 本機靶場日常反覆測試會用到的指令（之後要重來就是 vagrant destroy +
+# vagrant up，幾秒鐘的事，不用再跑 task range:build/range:pack 整套
+# 45 分鐘的裝機流程）。
+#
+# 放進 playbook/windows/，跟 range-prereqs.yml/pack-range.yml 同一個分類
+# 理由（見前者開頭的說明）：跟 WireGuard 無關，純粹是「Windows host 本身
+# 要準備/執行什麼」。
+#
+# 跟 pack-range.yml 一樣，不走 \\wsl.localhost\ 這條 UNC 路徑（這個 SSH
+# 自動化通道下完全不通，見該檔案開頭的完整說明）——custom/range/
+# Vagrantfile 本身、它用的 charlie SSH 私鑰，都要真的複製一份到 Windows
+# 自己的檔案系統上。
+#
+# 複製目標刻意維持跟 custom/ 底下一樣的相對目錄關係，不是隨便挑兩個路徑：
+# Vagrantfile 裡 `config.ssh.private_key_path = "../generated/keys/ssh/
+# charlie_ed25519"` 這個相對路徑，是相對 Vagrantfile 自己所在目錄解析的
+# （Vagrant 本身的標準行為）——WSL2 側是 custom/range/Vagrantfile 跟
+# custom/generated/keys/ssh/charlie_ed25519 互為兄弟目錄（range/ 跟
+# generated/ 都在 custom/ 底下），Windows 側因此也要維持
+# C:\vagrant-range\range\Vagrantfile 跟 C:\vagrant-range\generated\keys\
+# ssh\charlie_ed25519 這組同樣的兄弟關係，Vagrantfile 裡那個 ../generated/...
+# 才能解析到對的地方，不用為了 Windows 端另外改寫 Vagrantfile 本身。
+# C:\vagrant-range\range\packer\ 這個 pack-range.yml 已經在用的路徑，也是
+# 同一個 C:\vagrant-range\ 根目錄底下，三者加起來完整對應
+# custom/{range,range/packer,generated}/ 這整棵樹。
+#
+# box add 用 --force：這個靶場的設計就是「box 可能重新封裝、名字一樣但
+# 內容換了」（例如 debian.pkr.hcl 改了什麼，重跑 task range:pack 產出新
+# box），不想每次還要先手動 box remove 舊的，--force 直接覆蓋最單純。
+#
+# SSH 私鑰在 Windows 上的 ACL 權限——OpenSSH 用戶端有時候會對私鑰檔案的
+# 存取控制清單挑剔（繼承自父目錄的過寬權限會被拒絕），Vagrant 自己的
+# SSH 實作是不是一樣嚴格、win_copy 複製過去的檔案預設 ACL 夠不夠緊，都
+# 還沒有實機驗證過——如果 vagrant up 卡在 SSH 認證這一步，先往這個方向
+# 排查。
+
+- name: '讀取 custom/.env，準備好 SSH 連線的密碼備援'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: '載入 custom/.env'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../custom/.env"
+
+- name: '把封裝好的 box 加進 Vagrant、vagrant up 開機'
+  hosts: windows
+  gather_facts: false
+  vars:
+    range_windows_root: 'C:\vagrant-range' # 跟 pack-range.yml 的 C:\vagrant-range\range\packer 共用同一個根目錄
+    range_windows_vagrant_dir: '{{ range_windows_root }}\range'
+    range_windows_box_path: '{{ range_windows_root }}\range\packer\output\debian-range.box'
+    range_windows_key_path: '{{ range_windows_root }}\generated\keys\ssh\charlie_ed25519'
+
+  tasks:
+    - name: "確認 box 真的存在（{{ range_windows_box_path }}，沒有就代表 task range:pack 還沒跑過或失敗了）"
+      ansible.windows.win_stat:
+        path: "{{ range_windows_box_path }}"
+      register: box_stat
+
+    - ansible.builtin.assert:
+        that:
+          - box_stat.stat.exists
+        fail_msg: "找不到 {{ range_windows_box_path }}，先跑 task range:pack 封裝出這個 box"
+
+    - name: '複製 Vagrantfile 過去'
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../../custom/range/Vagrantfile"
+        dest: "{{ range_windows_vagrant_dir }}\\Vagrantfile"
+
+    - name: '複製 charlie 的 SSH 私鑰過去（Vagrantfile 自己用相對路徑 ../generated/keys/ssh/charlie_ed25519 指到這裡，見這支檔案開頭的說明）'
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../../custom/generated/keys/ssh/charlie_ed25519"
+        dest: "{{ range_windows_root }}\\generated\\keys\\ssh\\charlie_ed25519"
+
+    - name: 'vagrant box add（--force，覆蓋同名舊 box）'
+      ansible.windows.win_shell: vagrant box add --name debian-range --force "{{ range_windows_box_path }}"
+      args:
+        chdir: "{{ range_windows_vagrant_dir }}"
+      register: box_add
+      changed_when: true
+
+    - name: 'vagrant up'
+      ansible.windows.win_shell: vagrant up
+      args:
+        chdir: "{{ range_windows_vagrant_dir }}"
+      register: vagrant_up
+      changed_when: true
+
+    - debug:
+        var: vagrant_up.stdout_lines
