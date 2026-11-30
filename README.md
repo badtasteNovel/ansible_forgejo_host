@@ -194,4 +194,8 @@ task range:build
 task range:pack
 task range:up
 ```
-
+### 靶場ip 查詢
+powershell 查詢
+```powershell
+Get-VM debian-range | Get-VMNetworkAdapter
+```
