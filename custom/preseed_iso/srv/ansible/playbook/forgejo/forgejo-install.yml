@@ -424,6 +424,7 @@
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ forgejo_user }}"
+      environment: "{{ rootless_podman_env }}"
       changed_when: true
       loop:
         - systemctl --user daemon-reload

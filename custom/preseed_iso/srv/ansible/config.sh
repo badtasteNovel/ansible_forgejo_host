@@ -185,6 +185,14 @@ PROXY_MAP_PATH=/srv/harbor/proxy_map.json
 # 寫死 443，從來不是每台 VM 不一樣的東西，跟下面這些路徑常數待遇一樣，
 # 不需要另外搞一份注入檔案來傳這一個數字。
 CADDY_PROXY_HTTPS_PORT=443
+# caddy-proxy 容器自己實際監聽/發布的埠跟它綁的那個 WireGuard 位址——
+# 兩個都跟上面 CADDY_PROXY_HTTPS_PORT 同一個待遇，寫死常數，不是裝機前
+# 渲染進來的值：caddy-proxy-install.yml 自己的 vars:/playbook/control-panel/
+# debian/var/wireguard.yaml 都是同樣寫死這兩個值，從來不是每台 VM 不一樣
+# 的東西。caddy.sh 的 caddy_healthcheck() 要用這兩個值組 curl 的網址，
+# 改這兩個值要跟那三個地方一起改。
+CADDY_PROXY_INTERNAL_PORT=8443
+WIREGUARD_CLUSTER_VM_ADDRESS=10.105.0.1
 HARBOR_PLAYBOOK=/srv/ansible/playbook/harbor-install.yml
 CADDY_PROXY_PLAYBOOK=/srv/ansible/playbook/caddy-proxy-install.yml
 FORGEJO_PLAYBOOK=/srv/ansible/playbook/forgejo/forgejo-install.yml # 這支 playbook 連同它自己的 var/volumes.yaml（named volume 名稱常數，見那份檔案自己的說明）放在獨立的 forgejo/ 子目錄底下，不是像 harbor-install.yml/caddy-proxy-install.yml 一樣直接跟其他檔案平放在 playbook/ 底下

@@ -41,19 +41,86 @@ harbor_registry=""
 harbor_username=""
 harbor_password=""
 
+# 獨立於 harbor_install() 的健康檢查——故意不跟「要不要重裝」那段判斷
+# 塞在一起：apply.sh 重跑時，如果 $HARBOR_PLAYBOOK 已經不存在（上次已經
+# 成功裝過），下面 harbor_install() 會整段跳過 run_navigator，但這不代表
+# Harbor 現在這一刻真的是活的——萬一上次裝完之後 Harbor 自己掛了，這裡
+# 還是要抓出來，不能因為「檔案不存在＝裝過」就直接放行。
+#
+# 故意不用 systemctl --user is-active harbor.service 這種方式查：那只能
+# 證明 podman-compose 本身還在跑，查不出 Harbor 自己裡面的服務（core/
+# registry/db）有沒有真的準備好能回應 API——跟 harbor-install.yml 裡
+# 「等 Harbor API healthy」那個 task 同一個邏輯，直接重用它查的那個端點
+# 跟判斷條件（retries 60、delay 5、status 要是 "healthy"），只是搬到這裡
+# 用 plain curl 做，不透過 ansible-navigator/EE 容器——這支腳本本來就是
+# 直接跑在 VM 自己身上，127.0.0.1 直接連得到，不需要為了查一個健康狀態
+# 就拉起整套 EE 容器機制。
+#
+# 吃一個參數：$1 是 Harbor API 的 base URL（不含 /api/v2.0），本機裝的
+# 情境傳 http://127.0.0.1:<port>（caddy-proxy 這個時間點可能還沒部署，
+# 不能透過它連，只能直連 loopback——這點完全正確，但只對「本機裝」這個
+# 分支成立）；外部既有 Harbor 的情境傳 https://<harbor_registry>，不是
+# 寫死 127.0.0.1——這個專案實際的部署情況，接外部既有 Harbor 反而是比較
+# 常見的分支，healthcheck 不能假設 Harbor 一定在本機，兩條分支都要驗證
+# Harbor 真的 healthy，不是只有本機裝的那條有檢查、外部那條只靠「抓 CA
+# 憑證這個 curl 沒噴錯」當替代品（getcert 這個端點不等於 Harbor 真的
+# healthy，只代表這一個端點回應了，跟 /health 回報的 "healthy" 狀態是
+# 兩件事）。外部分支呼叫這支之前已經先 update-ca-certificates 信任過對方
+# 的 CA 了，這裡不用加 -k。
+harbor_healthcheck() {
+  local base_url="$1"
+  local status attempt
+  echo "==> 確認 Harbor API healthy（${base_url}/api/v2.0/health）..."
+  for attempt in $(seq 1 60); do
+    # 用 || true 接住失敗：set -o pipefail 開著，Harbor 還沒起來（或外部
+    # Harbor 一時連不上）時 curl 連不上（exit 7）會讓整條管線回傳非 0，
+    # assignment 這個敘述本身不在 if/while 的條件判斷裡，set -e 會在這一行
+    # 直接中斷整支腳本，重試迴圈永遠進不去（實測過：bash -euo pipefail
+    # 直接驗證連不上時整個腳本 exit code 7，不會往下執行）——加 || true
+    # 讓這個敘述本身永遠成功，連不上時 status 就是空字串，跟下面 "healthy"
+    # 比較自然是 false，照常進下一輪重試。
+    status=$(curl -fsS "${base_url}/api/v2.0/health" 2>/dev/null | jq -r '.status // empty') || true
+    if [ "$status" = "healthy" ]; then
+      return 0
+    fi
+    sleep 5
+  done
+  echo "錯誤：Harbor API（${base_url}）在 60 次重試（5 秒一次）之後仍未回報 healthy" >&2
+  exit 1
+}
+
 harbor_install() {
   if [ "$INSTALL_HARBOR" = "true" ]; then
-    echo "==> 開始在本機安裝 Harbor（ansible-navigator run harbor-install.yml）..."
-
     # /home/harbor、/home/caddy-proxy 兩個目錄已經在 apply.sh 裡集中建好了
     # （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
     # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
-    # --extra-vars 把表單填的 harbor_hostname 傳進去——harbor-install.yml
-    # 開頭會用這個值 render harbor.yml/harbor.caddy 這兩個樣板，裝機前已經
-    # 不會再渲染這兩個檔案了（見 control-panel/debian/debian.yml 的說明），這個值
-    # 只能從這裡傳進去，沒有別的管道。
-    run_navigator "$HARBOR_PLAYBOOK" --extra-vars "harbor_hostname=$HARBOR_HOSTNAME"
+    if [ -f "$HARBOR_PLAYBOOK" ]; then
+      echo "==> 開始在本機安裝 Harbor（ansible-navigator run harbor-install.yml）..."
+
+      # --extra-vars 把表單填的 harbor_hostname 傳進去——harbor-install.yml
+      # 開頭會用這個值 render harbor.yml/harbor.caddy 這兩個樣板，裝機前已經
+      # 不會再渲染這兩個檔案了（見 control-panel/debian/debian.yml 的說明），這個值
+      # 只能從這裡傳進去，沒有別的管道。
+      run_navigator "$HARBOR_PLAYBOOK" --extra-vars "harbor_hostname=$HARBOR_HOSTNAME"
+    else
+      # $HARBOR_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——不
+      # 存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+      # apply.sh 本身的設計就是「失敗後直接重跑，不用重填表單」，如果這裡
+      # 沒有這個判斷，重跑到這一步一定會因為 harbor.yml.j2/harbor.caddy.j2
+      # 這兩個一次性樣板已經被刪掉而失敗——不管失敗的其實是後面的 caddy/
+      # forgejo 哪一段，Harbor 自己早就裝好了。
+      echo "==> $HARBOR_PLAYBOOK 已經不存在（上次已經成功裝過 Harbor），跳過重裝..."
+    fi
+
+    # harbor_internal_http_port 這個值從 harbor_runtime_vars.yml 讀——這份
+    # 檔案故意不像 harbor-install.yml 自己那樣會被刪掉（見 harbor-install.yml
+    # 結尾的說明），所以這裡隨時都讀得到。純粹是組網址要用的區域變數，
+    # 不像 harbor_registry/harbor_username/harbor_password 那樣需要留給
+    # 呼叫端看到，宣告成 local。
+    local harbor_port
+    harbor_port=$(grep -oP '^harbor_internal_http_port:\s*\K[0-9]+' /srv/ansible/playbook/harbor_runtime_vars.yml)
+    harbor_healthcheck "http://127.0.0.1:${harbor_port}"
 
     # HARBOR_HOSTNAME 是 bootstrap-services 表單問出來的，由 apply.sh 設成
     # 環境變數傳進來，這支不重新問、不重新算。
@@ -85,6 +152,13 @@ harbor_install() {
     echo "==> 抓外部 Harbor 的 CA 憑證並信任它（第一次抓的當下系統還不認得對方的 CA，本來就沒辦法驗證，用 -k 是先有雞還是先有蛋的必要例外）..."
     curl -ksS "https://${harbor_registry}/api/v2.0/systeminfo/getcert" -o "$EXTERNAL_CA_TRUST_PATH"
     update-ca-certificates
+
+    # CA 信任之後才驗證——這支外部 Harbor 不是本機裝的，沒有
+    # harbor-install.yml 那套「渲染完就自刪」的裝機流程，上面抓 CA 那個
+    # curl 成功只代表這一個端點回應了，不代表 Harbor 真的 healthy（跟
+    # /health 回報的 "healthy" 狀態是兩件事），一樣要用同一套
+    # harbor_healthcheck() 驗證，不能因為是外部服務就跳過。
+    harbor_healthcheck "https://${harbor_registry}"
   fi
 }
 

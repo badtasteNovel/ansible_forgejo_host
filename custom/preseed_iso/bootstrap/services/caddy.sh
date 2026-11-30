@@ -30,3 +30,33 @@ source /srv/ansible/config.sh
 # 才真的吃得到 pull-through cache。
 echo "==> 開始安裝 caddy-proxy（ansible-navigator run caddy-proxy-install.yml）..." >&2
 run_navigator "$CADDY_PROXY_PLAYBOOK"
+
+# 獨立的健康檢查，跟 harbor.sh 的 harbor_healthcheck() 同一個理由——這支
+# playbook 本身已經有 wait_for 那個 task 在等 TCP port 通（見
+# caddy-proxy-install.yml 那個 task 自己完整的說明：改用 wait_for 量測
+# 外部可觀察到的真實狀態，不問 podman 自己回報的 running 狀態，因為
+# become_user 這種呼叫方式查 podman 本身在這台機器上實測不可靠），但那個
+# 只保證「run_navigator 這次呼叫完成的那一刻」caddy-proxy 是通的，caddy.sh
+# 這裡用 curl 再做一次，故意用跟 ansible wait_for 不同的管道（真正的 TLS
+# handshake，不是單純 TCP connect）驗證：curl -k 是因為這個時間點（caddy.sh
+# 跑完才輪到 harbor_finalize 去信任 Caddy 自己的本地 CA）系統還不認得
+# Caddy 的憑證，而且這裡故意不帶任何 --resolve/Host，不針對某一個特定
+# site（caddy-proxy 剛裝好、甚至可能一個 site 都還沒設定——接外部既有
+# Harbor 的情境下 sites.d 可能是空的），只要 TLS handshake 完成、拿到任何
+# HTTP 回應（即使是 Caddy 自己回的 400/421 Misdirected Request），就代表
+# caddy-proxy 這個行程本身真的在監聽、真的在做 TLS termination，不是只是
+# port 被佔用。
+caddy_healthcheck() {
+  local attempt
+  echo "==> 確認 caddy-proxy 真的開始服務了（curl https://${WIREGUARD_CLUSTER_VM_ADDRESS}:${CADDY_PROXY_INTERNAL_PORT}/）..." >&2
+  for attempt in $(seq 1 60); do
+    if curl -ks -o /dev/null --max-time 5 "https://${WIREGUARD_CLUSTER_VM_ADDRESS}:${CADDY_PROXY_INTERNAL_PORT}/"; then
+      return 0
+    fi
+    sleep 5
+  done
+  echo "錯誤：caddy-proxy 在 60 次重試（5 秒一次）之後仍連不上 ${WIREGUARD_CLUSTER_VM_ADDRESS}:${CADDY_PROXY_INTERNAL_PORT}" >&2
+  exit 1
+}
+
+caddy_healthcheck

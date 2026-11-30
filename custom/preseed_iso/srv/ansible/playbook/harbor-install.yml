@@ -274,7 +274,7 @@
         - systemctl --user daemon-reload
         - systemctl --user enable harbor.service
 
-    - name: '等 Harbor API healthy'
+    - name: '等 Harbor API healthy（只管這支 playbook 自己接下來那些 registry/project/robot API task，不是給 apply.sh 重跑時用的——那個是 harbor.sh 自己獨立的 harbor_healthcheck()，故意兩邊分開，這支 playbook 整段在 apply.sh 判斷「已經裝過」時會被整個跳過，不能是唯一一道健康檢查）'
       ansible.builtin.uri:
         url: "{{ harbor_api_base }}/health"
         status_code: 200
@@ -498,17 +498,27 @@
           - "admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD"
           - "robot 拉取帳號存在 {{ harbor_secrets_dir }}/robot-name、{{ harbor_secrets_dir }}/robot-secret（root-only 可讀）"
 
-    # 原本這裡有一個「刪掉 harbor_runtime_vars.yml/harbor-install.yml」的
-    # 清理 task——拿掉了，實機撞過真實 bug：這支 playbook 成功時就會自刪，
-    # 跟 apply.sh 整體成不成功無關；如果 Harbor 裝完之後、同一次 apply.sh
-    # 呼叫鏈裡更後面的步驟（例如 forgejo.sh）失敗，apply.sh 自己的設計是
-    # 「使用者修完問題後可以直接重跑這支腳本」，但重跑一開始就會在
-    # harbor_install() 這一步死掉——harbor-install.yml 已經不在了。跟
-    # caddy-proxy-install.yml（從來沒有自刪過自己）比較就看得出這是這支
-    # playbook 自己的不一致，不是刻意設計。現在跟 caddy-proxy-install.yml
-    # 一致：這支 playbook 裝完不自刪，清理全部交給 apply.sh 整條鏈真的
-    # 成功之後、bootstrap-services（Go）統一刪掉整個 services/ 資料夾（見
-    # apply.sh 開頭的說明）。harbor_runtime_vars.yml 的明文密碼因此會跟
-    # caddy_proxy_runtime_vars.yml/forgejo_runtime_vars.yml 一樣，待在磁碟上
-    # 直到整條鏈成功為止——跟其他兩個服務的既有風險等級一致，不是新增的
-    # 曝露。
+    # 這裡曾經拿掉過「刪掉 harbor_runtime_vars.yml/harbor-install.yml」的
+    # 清理 task，原因是：這支 playbook 成功時自刪，跟 apply.sh 整體成不
+    # 成功無關——如果 Harbor 裝完之後、同一次 apply.sh 呼叫鏈裡更後面的
+    # 步驟（例如 forgejo.sh）失敗，apply.sh 自己的設計是「使用者修完問題
+    # 後可以直接重跑這支腳本」，但重跑一開始就會在 harbor_install() 這一步
+    # 死掉——harbor-install.yml 已經不在了。
+    #
+    # 現在重新加回來，但只刪 harbor-install.yml 自己，不刪
+    # harbor_runtime_vars.yml：harbor.sh 的 harbor_install() 現在會先檢查
+    # $HARBOR_PLAYBOOK 這個檔案還存不存在——不存在就代表上一輪已經成功
+    # 裝過，直接跳過 run_navigator，不會再跑到這支檔案裡「渲染完就刪」
+    # 的 harbor.yml.j2/harbor.caddy.j2 那兩個一次性 task，上面那個真正的
+    # bug 因此不會再發生。harbor_runtime_vars.yml 刻意留著不刪——跳過
+    # 重裝之後，harbor.sh 自己獨立的健康檢查（harbor_healthcheck()，見該
+    # 檔案的說明；故意不跟「要不要重裝」這段判斷塞在一起，不管這次是真的
+    # 裝還是跳過都會執行）還要讀裡面的 harbor_internal_http_port 才能組
+    # 要 curl 的網址。這份檔案的明文密碼因此跟 caddy_proxy_runtime_vars.yml/
+    # forgejo_runtime_vars.yml 一樣，待在磁碟上直到整條鏈成功為止——跟
+    # 其他兩個服務的既有風險等級一致，不是新增的曝露。
+
+    - name: '刪掉 harbor-install.yml（playbook 自己——apply.sh 用這個檔案還在不在判斷「要不要重裝」，見 harbor.sh 的說明）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/harbor-install.yml
+        state: absent
