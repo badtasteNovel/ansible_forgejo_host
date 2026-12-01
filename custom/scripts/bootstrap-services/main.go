@@ -194,14 +194,15 @@ func main() {
 			os.Exit(1)
 		}
 
-		// 把這個 hostname 對應進 /etc/hosts，指到 VM 自己 wg-cluster 介面
-		// 目前的位址——交給獨立的 dns-apply.sh 做（見該腳本開頭的完整說明：為
-		// 什麼要獨立成一支腳本、為什麼不直接寫在這裡），這支程式這裡只
-		// 負責呼叫它、把表單問到的 hostname 當參數傳過去。這個步驟要排
-		// 在呼叫 apply.sh 之前——apply.sh 的 harbor_finalize 要在 VM 本機
-		// 跑 podman login <hostname>，沒有這筆 /etc/hosts 對應會直接查
-		// DNS 失敗（實機撞過）。
-		dnsApplyCmd := exec.Command(dnsApplyScript, ans.HarborHostname)
+		// 把這個 hostname 對應進 /etc/hosts，指到 VM 自己 wg-basic（優先，
+		// 這台 VM 真的有這個介面的話）或 wg-cluster 介面目前的位址——交給
+		// 獨立的 dns-apply.sh 做（見該腳本開頭的完整說明：為什麼要獨立成
+		// 一支腳本、為什麼 Harbor 要傳 prefer-basic 而 Forgejo 不傳），這支
+		// 程式這裡只負責呼叫它、把表單問到的 hostname 當參數傳過去。這個
+		// 步驟要排在呼叫 apply.sh 之前——apply.sh 的 harbor_finalize 要在
+		// VM 本機跑 podman login <hostname>，沒有這筆 /etc/hosts 對應會
+		// 直接查 DNS 失敗（實機撞過）。
+		dnsApplyCmd := exec.Command(dnsApplyScript, ans.HarborHostname, "prefer-basic")
 		dnsApplyCmd.Stdout = os.Stderr
 		dnsApplyCmd.Stderr = os.Stderr
 		if err := dnsApplyCmd.Run(); err != nil {
@@ -279,6 +280,13 @@ func main() {
 	// 只會在容器內部被用到——實機撞過：使用者自己在 VM 上 curl
 	// forgejo_hostname 直接噴 "Could not resolve host"，這台 VM 本機
 	// 從頭到尾沒有任何地方真正幫這個名字寫過 /etc/hosts。
+	//
+	// 不傳 prefer-basic——跟 harbor_hostname 不一樣，Forgejo 是這個
+	// cluster 自己的服務，一律走 wg-cluster。10.104.0.0/24（wg-basic）
+	// 目前只保留給 Harbor 用；is_basic_host=true 的 VM 上如果這裡也傳
+	// prefer-basic，forgejo.internal 會被誤寫成指到 wg-basic 的
+	// 10.104.0.1，而不是 wg-cluster 的 10.105.0.1（實機撞過，修掉前這支
+	// 腳本不分呼叫者一律「有 wg-basic 就優先用」）。
 	forgejoDnsApplyCmd := exec.Command(dnsApplyScript, ans.ForgejoHostname)
 	forgejoDnsApplyCmd.Stdout = os.Stderr
 	forgejoDnsApplyCmd.Stderr = os.Stderr

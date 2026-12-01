@@ -24,31 +24,43 @@ set -euo pipefail
 # 它是 apply.sh 那條鏈的一環。
 #
 # 目標位址直接查介面目前真正配到的位址，不是靠任何表單值或設定檔去猜。
-# 優先用 wg-basic（如果這台 VM 有的話）：這支腳本目前唯一的呼叫情境是
-# harbor_hostname，Harbor 概念上是 basic 網段（多個 cluster 共用的基礎
-# 設施，見 debian.yml 兩套 WireGuard 身分的說明）的東西，不是這個 cluster
-# 自己的——VM 本機對 Harbor 的連線走 wg-basic，才跟其他 cluster 將來連
-# 這個 Harbor 走的是同一條路徑（同一個 caddy-proxy 綁定位址、同一條
-# firewall.sh.j2 的 REDIRECT 規則），順便在裝機當下就驗證那條路徑是通的，
-# 不用等到真的有其他 cluster 接上來才第一次測到。wg-basic 不是每台 VM
-# 都有（只有 is_basic_host 的那台才會產生這個介面），所以用
-# `ip link show` 先確認介面存不存在，不存在就照舊退回 wg-cluster——這支
-# 腳本本身就是透過 SSH 連進 wg-cluster 執行的（preseed.cfg.j2 把 sshd 的
-# ListenAddress 鎖定在這個介面的位址上），跑到這裡的這一刻 wg-cluster
-# 保證已經是 up 的狀態，一定能當退回的選項。bootstrap-services 的表單
-# 原本有一個 WireguardVMAddress 欄位讓使用者自己填，後來發現唯一用途只是
-# apply.sh 最後印給人看的那行網址，沒有任何程式邏輯依賴它，改成這裡同一套
-# 「直接查介面」的做法之後，那個欄位整題拿掉了（見 apply.sh 自己的說明）。
+# 預設一律用 wg-cluster——只有明確傳第二個參數 prefer-basic，且這台 VM
+# 真的有 wg-basic 這個介面（只有 is_basic_host 的那台才會有），才改用
+# wg-basic。
 #
-# 用法：dns-apply.sh <hostname>
+# prefer-basic 目前只有 harbor_hostname 這個呼叫情境會傳：Harbor 概念上
+# 是 basic 網段（多個 cluster 共用的基礎設施，見 debian.yml 兩套
+# WireGuard 身分的說明）的東西，不是這個 cluster 自己的——VM 本機對
+# Harbor 的連線走 wg-basic，才跟其他 cluster 將來連這個 Harbor 走的是
+# 同一條路徑（同一個 caddy-proxy 綁定位址、同一條 firewall.sh.j2 的
+# REDIRECT 規則），順便在裝機當下就驗證那條路徑是通的，不用等到真的有
+# 其他 cluster 接上來才第一次測到。
+#
+# forgejo_hostname（跟其他這個 cluster 自己的服務）則不傳 prefer-basic，
+# 一律走 wg-cluster——10.104.0.0/24（wg-basic）目前只保留給 Harbor 用，
+# 其他服務不應該被這個網段綁住。實機撞過：這支腳本原本不分呼叫者一律
+# 「有 wg-basic 就優先用」，結果 is_basic_host=true 的 VM 上
+# forgejo.internal 也被寫進 /etc/hosts 指到 10.104.0.1，而不是
+# wg-cluster 的 10.105.0.1。
+#
+# wg-cluster 一定能當退回/預設的選項——這支腳本本身就是透過 SSH 連進
+# wg-cluster 執行的（preseed.cfg.j2 把 sshd 的 ListenAddress 鎖定在這個
+# 介面的位址上），跑到這裡的這一刻 wg-cluster 保證已經是 up 的狀態。
+# bootstrap-services 的表單原本有一個 WireguardVMAddress 欄位讓使用者
+# 自己填，後來發現唯一用途只是 apply.sh 最後印給人看的那行網址，沒有任何
+# 程式邏輯依賴它，改成這裡同一套「直接查介面」的做法之後，那個欄位整題
+# 拿掉了（見 apply.sh 自己的說明）。
+#
+# 用法：dns-apply.sh <hostname> [prefer-basic]
 
-if [ "$#" -ne 1 ] || [ -z "$1" ]; then
-  echo "用法：dns-apply.sh <hostname>" >&2
+if { [ "$#" -ne 1 ] && [ "$#" -ne 2 ]; } || [ -z "$1" ]; then
+  echo "用法：dns-apply.sh <hostname> [prefer-basic]" >&2
   exit 1
 fi
 hostname="$1"
+prefer_basic="${2:-}"
 
-if ip link show wg-basic >/dev/null 2>&1; then
+if [ "$prefer_basic" = "prefer-basic" ] && ip link show wg-basic >/dev/null 2>&1; then
   target_interface=wg-basic
 else
   target_interface=wg-cluster
