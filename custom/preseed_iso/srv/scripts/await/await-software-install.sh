@@ -52,18 +52,15 @@ while true; do
 
   state="$(systemctl is-active "$unit" 2>/dev/null || true)"
 
-  case "$state" in
-    active)
-      if [ "$printed_waiting" -eq 1 ]; then
-        echo "software-install.service 已經跑完，繼續。" >&2
-      fi
-      exit 0
-      ;;
-    failed)
-      echo "錯誤：software-install.service 執行失敗了（不是還在跑）——先用「systemctl status software-install.service」「journalctl -u software-install.service」查原因、修好，讓它成功跑完一次（systemctl restart software-install.service 或重開機讓它重跑），再回來跑這支程式" >&2
-      exit 1
-      ;;
-  esac
+  # 不判斷 active——touch "$done_marker" 是這個 unit 最後一條
+  # ExecStart，Type=oneshot 的服務要等全部 ExecStart 跑完才會變成
+  # active (exited)，也就是標記出現跟 is-active 回報 active 幾乎是同一
+  # 瞬間，但上面那個標記檢查每次都先跑，一定會先抓到，這裡永遠等不到
+  # active——只留 failed 用來快速偵測真正的失敗。
+  if [ "$state" = failed ]; then
+    echo "錯誤：software-install.service 執行失敗了（不是還在跑）——先用「systemctl status software-install.service」「journalctl -u software-install.service」查原因、修好，讓它成功跑完一次（systemctl restart software-install.service 或重開機讓它重跑），再回來跑這支程式" >&2
+    exit 1
+  fi
 
   if [ "$printed_waiting" -eq 0 ]; then
     echo "VM 開機後的軟體安裝（task/gum/yq/ansible-navigator，見 software-install.service，目前狀態：${state}）還在背景跑，等它跑完再繼續……" >&2
