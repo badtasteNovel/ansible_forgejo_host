@@ -364,6 +364,15 @@ d-i preseed/late_command string \
   mkdir -p /target/srv/harbor-installer-cache; \
   mkdir -p /target/srv/forgejo; \
   mkdir -p /target/srv/podman-svc/images; \
+### /srv/done/ 專門放下面四個 unit（podman-network/firewall/software-install/
+### finalizer）各自的完成標記（.done 空檔案，見各自 ConditionPathExists/
+### ExecStart 的說明）。故意獨立於 /srv/init 之外，不會被 finalizer.sh 的
+### rm -rf /srv/init 一起清掉——標記的是「這個 unit 有沒有成功跑過」，跟
+### /srv/init 底下的腳本本體還在不在是兩件事，混在一起就是原本那個 bug
+### 的根因：finalizer.sh 跑完清掉 /srv/init 之後，下次開機所有四個 unit
+### 的 ConditionPathExists 全部指向已經不存在的腳本，systemctl status
+### 看起來跟「根本沒跑過」一模一樣，實際上是「已經成功跑完一次」。
+  mkdir -p /target/srv/done; \
   chmod -R 700 /target/srv; \
   in-target chown {{ vm_user }}:{{ vm_user }} /srv/init/software-install.sh; \
   in-target chgrp {{ vm_user }} /srv/init; \
@@ -387,28 +396,30 @@ d-i preseed/late_command string \
   ln -s /etc/wireguard/basic/wg-basic.conf /target/srv/network/basic/wg-basic.conf; \
 {% endif %}
   echo '[Unit]' > /target/etc/systemd/system/podman-network.service; \
-  echo 'ConditionPathExists=/srv/init/podman-network.sh' >> /target/etc/systemd/system/podman-network.service; \
+  echo 'ConditionPathExists=!/srv/done/podman-network.done' >> /target/etc/systemd/system/podman-network.service; \
   echo 'After=network.target' >> /target/etc/systemd/system/podman-network.service; \
   echo '[Service]' >> /target/etc/systemd/system/podman-network.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/podman-network.service; \
   echo 'ExecStart=/srv/init/podman-network.sh' >> /target/etc/systemd/system/podman-network.service; \
+  echo 'ExecStart=/usr/bin/touch /srv/done/podman-network.done' >> /target/etc/systemd/system/podman-network.service; \
   echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/podman-network.service; \
   echo '[Install]' >> /target/etc/systemd/system/podman-network.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/podman-network.service; \
   in-target systemctl enable podman-network.service; \
   echo '[Unit]' > /target/etc/systemd/system/firewall.service; \
-  echo 'ConditionPathExists=/srv/init/firewall.sh' >> /target/etc/systemd/system/firewall.service; \
+  echo 'ConditionPathExists=!/srv/done/firewall.done' >> /target/etc/systemd/system/firewall.service; \
   echo 'After=network.target podman-network.service' >> /target/etc/systemd/system/firewall.service; \
   echo 'Requires=podman-network.service' >> /target/etc/systemd/system/firewall.service; \
   echo '[Service]' >> /target/etc/systemd/system/firewall.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/firewall.service; \
   echo 'ExecStart=/srv/init/firewall.sh' >> /target/etc/systemd/system/firewall.service; \
+  echo 'ExecStart=/usr/bin/touch /srv/done/firewall.done' >> /target/etc/systemd/system/firewall.service; \
   echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/firewall.service; \
   echo '[Install]' >> /target/etc/systemd/system/firewall.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/firewall.service; \
   in-target systemctl enable firewall.service; \
   echo '[Unit]' > /target/etc/systemd/system/software-install.service; \
-  echo 'ConditionPathExists=/srv/init/software-install.sh' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ConditionPathExists=!/srv/done/software-installed.done' >> /target/etc/systemd/system/software-install.service; \
   echo 'After=network.target network-online.target firewall.service' >> /target/etc/systemd/system/software-install.service; \
   echo 'Wants=network-online.target' >> /target/etc/systemd/system/software-install.service; \
   echo 'Requires=firewall.service' >> /target/etc/systemd/system/software-install.service; \
@@ -424,24 +435,26 @@ d-i preseed/late_command string \
   echo 'ExecStart=+/usr/bin/chmod +x /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/pipx install --global ansible-navigator' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/bin/rm -rf ${RUNTIME_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/touch /srv/done/software-installed.done' >> /target/etc/systemd/system/software-install.service; \
   echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/software-install.service; \
   echo '[Install]' >> /target/etc/systemd/system/software-install.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/software-install.service; \
   in-target systemctl enable software-install.service; \
   echo '[Unit]' > /target/etc/systemd/system/finalizer.service; \
-  echo 'ConditionPathExists=/srv/init/finalizer.sh' >> /target/etc/systemd/system/finalizer.service; \
+  echo 'ConditionPathExists=!/srv/done/finalizer.done' >> /target/etc/systemd/system/finalizer.service; \
   echo 'After=network.target software-install.service' >> /target/etc/systemd/system/finalizer.service; \
   echo 'Requires=software-install.service' >> /target/etc/systemd/system/finalizer.service; \
   echo '[Service]' >> /target/etc/systemd/system/finalizer.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/finalizer.service; \
   echo 'ExecStart=/srv/init/finalizer.sh' >> /target/etc/systemd/system/finalizer.service; \
+  echo 'ExecStart=/usr/bin/touch /srv/done/finalizer.done' >> /target/etc/systemd/system/finalizer.service; \
   echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/finalizer.service; \
   echo '[Install]' >> /target/etc/systemd/system/finalizer.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/finalizer.service; \
   in-target systemctl enable finalizer.service; \
 {% if is_dev %}
   echo '[Unit]' > /target/etc/systemd/system/dev-range-poweroff.service; \
-  echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box。開機先把自己 disable 掉再 poweroff（兩個 ExecStart=，不是塞一行 systemctl disable ...; poweroff——ExecStart 直接 exec 不經過 shell，分號不會被當兩個指令），不然 finalizer.service 的 ConditionPathExists 在 /srv/init 被刪掉後永遠判定失敗、被跳過但仍算成功，Requires=finalizer.service 照樣滿足，這個 unit 會在 box 的每一次 vagrant up clone 開機都再跑一次、立刻把機器關掉，實機測試撞到 Vagrant::Errors::VMBootBadState 才抓出來' >> /target/etc/systemd/system/dev-range-poweroff.service; \
+  echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box。開機先把自己 disable 掉再 poweroff（兩個 ExecStart=，不是塞一行 systemctl disable ...; poweroff——ExecStart 直接 exec 不經過 shell，分號不會被當兩個指令），不然 finalizer.service 的 ConditionPathExists 在 /srv/done/finalizer.done 建立後永遠判定失敗、被跳過但仍算成功，Requires=finalizer.service 照樣滿足，這個 unit 會在 box 的每一次 vagrant up clone 開機都再跑一次、立刻把機器關掉，實機測試撞到 Vagrant::Errors::VMBootBadState 才抓出來' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'After=finalizer.service' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'Requires=finalizer.service' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   echo '[Service]' >> /target/etc/systemd/system/dev-range-poweroff.service; \

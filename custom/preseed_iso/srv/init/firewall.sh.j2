@@ -7,9 +7,13 @@ set -euo pipefail
 # （fail-open），late_command 又是用 ; 串接、任何一步失敗都不會中止，所以
 # 裝機過程完全看不出這個問題。這支腳本把同一份規則搬到這裡——late_command
 # 寫了 podman-network.service/firewall.service/finalizer.service 三個 systemd
-# unit，ConditionPathExists 各自指著 /srv/init/ 底下自己的檔案路徑（不是
-# ConditionFirstBoot，單純檔案還在不在），彼此用 After=/Requires= 串成固定
-# 順序：podman-network → firewall → finalizer（見 finalizer.sh 自己的說明）。
+# unit，ConditionPathExists 各自指著 /srv/done/ 底下自己的完成標記（.done
+# 空檔案）還不存在（不是 ConditionFirstBoot，單純一個標記檔案存不存在；
+# 標記獨立於 /srv/init 之外，不會被 finalizer.sh 的 rm -rf /srv/init 一起
+# 清掉，否則清完之後 systemctl status 會把「已經成功跑過」跟「根本沒跑過」
+# 混成同一種「condition unmet」，見該標記目錄自己在 preseed.cfg.j2 裡的
+# 說明），彼此用 After=/Requires= 串成固定順序：podman-network → firewall
+# → finalizer（見 finalizer.sh 自己的說明）。
 # VM 第一次真開機時依序自動跑完，裝機完就是完整防護狀態，不需要使用者手動
 # 介入；這裡才是能安全直接呼叫 `ufw enable` 的地方（不是 d-i chroot，是真正
 # 跑起來的系統，套用規則不會有風險）。

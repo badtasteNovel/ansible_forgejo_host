@@ -17,7 +17,12 @@ set -euo pipefail
 # 所以只要排到這支會跑，代表前面三支全部都已經成功。其中任何一支失敗，
 # 這支根本不會被觸發，/srv/init 原樣留著，可以修完問題再重跑。
 #
-# 刪掉之後，四個 service 的 ConditionPathExists 全部永久不成立，不會在
+# 這支自己的 ExecStart 跑完（也就是這個 rm -rf 成功）之後，unit 定義裡
+# 緊接著還有一行 touch /srv/done/finalizer.done——四個 service 的
+# ConditionPathExists 判斷的是各自在 /srv/done/ 底下的完成標記（不是
+# /srv/init 底下的腳本還在不在），所以這裡刪掉整個 /srv/init 不會讓
+# systemctl status 之後把「已經成功跑過」誤判成「根本沒跑過」；標記
+# 建立後，四個 service 的 ConditionPathExists 全部永久不成立，不會在
 # 下次開機被 systemd 再跑一次。
 
 if [ "$(id -u)" -ne 0 ]; then
