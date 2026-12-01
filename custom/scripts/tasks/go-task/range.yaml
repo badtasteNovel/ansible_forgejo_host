@@ -67,6 +67,19 @@ tasks:
         fi
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
 
+        # 把這次問出來的 vm_name 記到 /tmp，讓 range:pack 不用再把整支表單
+        # （包含完全用不到的「要不要當 Harbor 伺服器」那題）問一次——純粹
+        # process 之間交接用的暫存檔，不是這個專案其他地方那種需要長期保存
+        # 的 generated/ 產物，靶場本身就是拋棄式環境，這種程度的暫存可以
+        # 接受；忘了先跑這個 task，range:pack 會直接告訴你先跑這支。先寫
+        # 進同一個檔案系統下的暫存檔、再用 mv 換成最終檔名——mv 在同一個
+        # 檔案系統內是 rename(2)，一個不可分割的動作，不會有「檔案已經被
+        # truncate、內容還沒寫完」這種中間狀態讓剛好同時在跑的 range:pack
+        # 讀到一半的內容（直接用 > 重導向覆蓋既有檔案就會有這個問題）。
+        vm_name_tmp=$(mktemp /tmp/range-vm-name.XXXXXX)
+        printf '%s' "$vm_name" >"$vm_name_tmp"
+        mv "$vm_name_tmp" /tmp/range-vm-name
+
         preseed_iso_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-preseed.iso" # is_dev 的輸出跟正式環境分開放，見 debian.yml 的 generated_dir
         if [ -f "$preseed_iso_path" ]; then
           if gum confirm "已經有打包好的 ISO（$preseed_iso_path），要重新封裝嗎？（選「否」就沿用現有的舊 ISO）"; then
@@ -98,13 +111,19 @@ tasks:
           exit 1
         fi
 
-        # 跟 range:build 問的是同一支表單（vm-form/debian），用來重新算出
-        # 同一個 vm_name、對到同一個 iso_path——這支 task 本身不記得上一次
-        # range:build 問過什麼，每次都重新問一輪，跟這個專案其他地方
-        # （build:debian 本身也是每次重新跑表單）的慣例一致。
-        vm_form_result=$(go run -C custom/scripts/vm-form ./debian)
-        vm_name=$(jq -r '.vm_name' <<<"$vm_form_result")
-        if [ -z "$vm_name" ] || [ "$vm_name" = "null" ]; then
+        # 讀 range:build 寫在 /tmp 的 vm_name，不重新問一次整支表單——這支
+        # task 只用得到 vm_name（拿去算 iso_path），表單裡「要不要當 Harbor
+        # 伺服器」那題它完全用不到，之前每次都重新跑整支表單純粹是嫌麻煩
+        # 才被盯上的重複提問，改讀這個檔案就夠。跟這個專案其他地方（build:debian
+        # 每次重新問表單）的慣例不一樣，是靶場專屬的例外——靶場本來就是
+        # 拋棄式環境，這種程度的跨 task 暫存可以接受，正式環境的 build:debian
+        # 不受影響。
+        if [ ! -f /tmp/range-vm-name ]; then
+          echo "錯誤：找不到 /tmp/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
+          exit 1
+        fi
+        vm_name=$(cat /tmp/range-vm-name)
+        if [ -z "$vm_name" ]; then
           echo "錯誤：VM 名稱不能是空的" >&2
           exit 1
         fi
@@ -119,6 +138,22 @@ tasks:
           --extra-vars "iso_path=${iso_path}" \
           --extra-vars "vm_name=${vm_name}"
 
+        # 記下「這次送去 Windows、接下來手動 packer build 應該會烘進新 box
+        # 的那把公鑰」的指紋，給 task range:up 核對——實機測試踩到的真實
+        # 問題：charlie 的私鑰（custom/range/generated/keys/ssh/charlie_ed25519）
+        # 在 range:pack 跑完之後、range:up 跑之前，如果被重新產生過一次
+        # （不管是手動刪、還是對 task range:clean 的 keys 確認框按了「是」
+        # 之後又重新 range:build），box 裡烘進去的 authorized_keys 跟
+        # range:up 複製給 Vagrant 用的私鑰就會對不起來——這在 vagrant up
+        # 只會表現成一連串 `Authentication failure. Retrying...`，沒有任何
+        # 訊息會直接告訴你「金鑰對不上」，排查起來要靠比對兩邊的 SSH 金鑰
+        # 指紋才抓得到。跟 vm_name 同一個理由、同一個做法：寫進同一個
+        # 檔案系統下的暫存檔、再 mv 成最終檔名，避免 range:up 剛好同時在
+        # 跑時讀到寫一半的內容。
+        pack_fingerprint_tmp=$(mktemp /tmp/range-pack-fingerprint.XXXXXX)
+        ssh-keygen -lf "custom/range/generated/keys/ssh/charlie_ed25519.pub" | awk '{print $2}' > "$pack_fingerprint_tmp"
+        mv "$pack_fingerprint_tmp" /tmp/range-pack-fingerprint
+
   up:
     desc: "把 Vagrantfile/SSH 金鑰同步到 Windows、box add 好，印出接下來要在 Windows 自己手動跑的 vagrant up 指令（見 playbook/windows/up-range.yml 自己的說明——vagrant up 本身故意不自動化，WinRM 沒辦法即時顯示它的輸出）"
     silent: true
@@ -129,7 +164,26 @@ tasks:
           echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:up" >&2
           exit 1
         fi
-        ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini
+
+        # 核對本機現在這把 charlie 金鑰，跟上一次 task range:pack 記錄下來
+        # 的指紋是否一致——理由見 range:pack 寫 /tmp/range-pack-fingerprint
+        # 那一段註解。這裡沒有、不一致，都代表接下來要 add 的 box 裡烘的
+        # authorized_keys 跟現在要複製給 Vagrant 用的私鑰十之八九對不上，
+        # 先擋下來，不要等跑到 vagrant up 才靠一連串 Authentication
+        # failure 去猜。
+        if [ ! -f /tmp/range-pack-fingerprint ]; then
+          echo "錯誤：找不到 /tmp/range-pack-fingerprint，請先跑過一次 task range:pack（會記錄下當次送去封裝的那把金鑰指紋）" >&2
+          exit 1
+        fi
+        current_fingerprint=$(ssh-keygen -lf "custom/range/generated/keys/ssh/charlie_ed25519.pub" | awk '{print $2}')
+        pack_fingerprint=$(cat /tmp/range-pack-fingerprint)
+        if [ "$current_fingerprint" != "$pack_fingerprint" ]; then
+          echo "錯誤：custom/range/generated/keys/ssh/charlie_ed25519 現在的指紋（$current_fingerprint）跟上一次 task range:pack 記錄的（$pack_fingerprint）不一樣——金鑰在那之後被換過了，box 裡烘的 authorized_keys 還是舊的那把，直接 vagrant up 一定會卡在 SSH 認證失敗。請重新跑一次 task range:pack，並且把它印出來的 packer build 指令真的手動跑完（等 debian-range.box 真的被重新封裝），再跑 task range:up" >&2
+          exit 1
+        fi
+
+        ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini \
+          --extra-vars "pack_fingerprinted_at=$(stat -c %Y /tmp/range-pack-fingerprint)"
 
   sync:
     desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新封裝 box、不用重開機），快速測試 late_command 以外、裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
@@ -156,6 +210,8 @@ tasks:
     desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
     silent: true
     cmds:
+      - rm -f /tmp/range-vm-name # range:build 寫的跨 task 暫存——留著的話，清掉 ISO 之後 range:pack 還是會先讀到這個檔案，才在算 iso_path 那一步才告訴你檔案不存在，不如這裡一起清掉
+      - rm -f /tmp/range-pack-fingerprint # range:pack 寫的跨 task 暫存（見該 task 自己的說明）——這裡清掉的是 iso/preseed，下一輪一定要重跑 range:pack 才會有新 ISO，到時候自然會覆寫出新的指紋，這裡一起清掉純粹避免留著一份跟本輪無關的舊記錄混淆排查
       - git clean -fdX custom/range/generated/iso
       - git clean -fdX custom/range/generated/preseed
       - |

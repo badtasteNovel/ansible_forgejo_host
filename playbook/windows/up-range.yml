@@ -75,6 +75,13 @@
           - box_stat.stat.exists
         fail_msg: "找不到 {{ range_windows_box_path }}，先跑 task range:pack 封裝出這個 box"
 
+    - name: "確認這個 box 真的是用上一次 task range:pack 送出去的那把金鑰重新封裝的（不是沿用更早之前、對應舊金鑰的那顆殘留 box）——實機測試踩到的真實問題：task range:pack 本身只負責複製 ISO/金鑰、印出手動 packer build 指令，不會真的去跑 packer build；如果金鑰在兩次 pack 之間被換過，又忘了真的手動把 packer build 跑完，box 裡烘的 authorized_keys 跟接下來要複製給 Vagrant 用的新私鑰就會對不上，vagrant up 只會表現成一連串 SSH Authentication failure，看不出是 box 太舊。這裡用 box 檔案的最後修改時間跟 task range:pack 當時記錄的時間點比對：box 比那個時間點還舊，就代表 packer build 根本沒有（重新）跑完"
+      ansible.builtin.assert:
+        that:
+          - box_stat.stat.lastwritetime | float >= pack_fingerprinted_at | float
+        fail_msg: "{{ range_windows_box_path }} 的最後修改時間比上一次 task range:pack 記錄的時間點還舊——packer build 還沒真的（重新）跑完，box 裡烘的金鑰十之八九是舊的。請先把 task range:pack 印出來的 packer build 指令手動跑到完全結束（看到新的 debian-range.box 產生），再重跑 task range:up"
+      when: pack_fingerprinted_at is defined
+
     - name: '複製 Vagrantfile 過去'
       ansible.windows.win_copy:
         src: "{{ playbook_dir }}/../../custom/range/Vagrantfile"
