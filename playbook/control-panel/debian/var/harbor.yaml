@@ -9,11 +9,13 @@
 # 存不存在就知道答案，不會再互動問一次。harbor.yml/harbor-install.yml 這些
 # 檔案本身（跟 CA/leaf 憑證無關——Harbor 完全不碰 TLS，見 harbor-install.yml
 # 開頭的說明）依然無條件烘焙進 ISO，不受 is_basic_host 影響：hostname 要等
-# 開機後表單才知道，裝機前反正渲染不到。第三顆磁碟（vm_disk_harbor_gb）
-# 同理也無條件建立——thin provisioning 幾乎不佔實際空間，不需要為了「可能
-# 用不到」去跟 is_basic_host 的答案搶時機做條件判斷。
+# 開機後表單才知道，裝機前反正渲染不到。Harbor 的專屬磁碟同理也無條件
+# 建立——thin provisioning 幾乎不佔實際空間，不需要為了「可能用不到」去
+# 跟 is_basic_host 的答案搶時機做條件判斷。磁碟大小/分割區/owner 現在集中
+# 宣告在 var/hardware/debian-{dev,production}.yml 的 vm_extra_disks 清單裡
+# （使用者明確要求所有磁碟定義集中一個地方，不要散落在各服務自己的
+# var/*.yaml），這份檔案不再有 vm_disk_harbor_gb 這個變數。
 
-vm_disk_harbor_gb: 150 # 第三顆碟，無條件建立：8 個 proxy project × 15GiB quota + postgres/redis/trivy + 邊際
 vm_harbor_mount_path: "/var/lib/harbor" # Harbor 全部持久狀態（registry blob 快取本體/postgres/redis/trivy），FHS 慣例路徑，不用官方預設的 /data（那個名字跟這個專案自己的 vm_data_mount_path 太像，容易搞混）
 harbor_user: harbor # rootless 專屬系統使用者，容器逃逸拿不到主機 root
 harbor_home: /srv/harbor # bundle 目錄（docker-compose.yml、harbor.yml、certs/、common/）
@@ -45,6 +47,29 @@ harbor_meta: "{{ lookup('file', playbook_dir + '/../../../meta.json') | from_jso
 # + harbor_hostname，不是這個值。欄位名稱沿用 meta.json 的 registry.port，
 # 沒有另外改 schema，只是意義從「Harbor 對外埠」變成「Harbor 內部埠」。
 harbor_internal_http_port: "{{ harbor_meta.registry.port }}"
+# 「local」這個 project 跟上面 proxy_map.json 那 8 個 proxy-cache project 性質
+# 不同——不是接上游的 pull-through cache，是給之後自己 build 出來的 image
+# push 進來存放用（ci-daemon 之後會動工時要用的目標）。quota 不在這裡另外
+# 宣告——harbor-install.yml 建立這個 project 的時機排在「系統預設 project
+# quota」那個 task 之後，直接吃 harbor_project_quota_bytes 這個系統預設值，
+# 不用重複一次。
+harbor_local_project_name: local
+# 只有一組帳密，不是 push/pull 分兩組——一度考慮過拆開（威脅模型不同：
+# pull 帳號外流只能讀，push 帳號外流才有寫入風險），但確認過這個 project
+# 實際上只有 ci-daemon（跟 Harbor 自己）會碰，沒有另一個只需要唯讀的
+# 獨立消費者，分兩組只是多一組密碼要管，沒有實際安全收益，所以合併成一組、
+# 直接給 push+pull 權限。也不是沿用 mirror-puller 那樣讓 Harbor 自動產生
+# secret、存在 VM 本機 harbor_secrets_dir 底下的做法——這組刻意讓人自己
+# 決定帳號名稱跟密碼、填在 custom/.env 裡（跟 harbor_admin_password 同一個
+# 理由：這組憑證要分發給 VM 以外的消費端用——ci-daemon 之後動工時要用，
+# 不能只能從 VM 本機的檔案讀到）。帳號名稱是 Harbor robot 帳號 name 欄位
+# （實際登入帳號會自動加上 robot$ 前綴，變成 robot$<這裡填的值>，不是這裡
+# 填的字串本身）；密碼直接當 Harbor API RobotCreate.secret 傳進去，讓
+# Harbor 用這組值而不是自動生成——Harbor 對這個欄位的格式要求是 8-128
+# 字元、至少各一個大小寫字母跟數字，custom/.env.example 裡有附上這條規則
+# 的提醒。
+harbor_local_account: "{{ lookup('env', 'PUSH_ACCOUNT') }}"
+harbor_local_password: "{{ lookup('env', 'PUSH_PASSWORD') }}"
 # 沒有 harbor_hostname 這個變數——這個值現在是開機後 bootstrap-services
 # 表單問出來的（預設值一個合理建議，使用者可以直接改掉），裝機前不知道、
 # 也不需要知道：harbor.yml/harbor.caddy 這兩個樣板現在都是 runtime 才

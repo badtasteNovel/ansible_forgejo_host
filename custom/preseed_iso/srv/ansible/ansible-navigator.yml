@@ -202,6 +202,9 @@ ansible-navigator:
       - src: /home/forgejo
         dest: /home/forgejo
         options: rw
+      - src: /home/rustfs
+        dest: /home/rustfs
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
       # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/

@@ -1,0 +1,63 @@
+---
+# RustFS 相關常數——跟 debian.yml 自己的 vars_files: 串起來。這份檔案目前
+# 只處理「磁碟/目錄佈局」這一層（build 時就能決定、烘焙進 preseed 的東西），
+# 不是完整的服務安裝——RustFS 容器本身（image/埠號/access key 等）還沒決定，
+# 之後補上時會像 harbor.yaml/forgejo.yaml 一樣擴充這份檔案，不是另開新檔。
+#
+# {{ rustfs_user }} 這個 rootless 專屬系統使用者現在就先在這裡宣告、也在
+# preseed.cfg.j2 的 useradd 迴圈裡一起建好（跟 harbor_user/caddy_proxy_user/
+# forgejo_user 同一個迴圈）——純粹是為了讓下面兩顆分割區裝機時就能直接
+# chown 給對的人，不用等到真正的 rustfs-install.yml 出現才建帳號、才補一次
+# chown。
+#
+# 磁碟佈局（使用者明確要求兩個路徑「掛在同一顆硬碟下」，不是各開一顆）：
+# 一顆實體碟，裝機時 preseed late_command 切成兩個分割區。磁碟大小/分割區
+# 定義現在集中宣告在 var/hardware/debian-{dev,production}.yml 的
+# vm_extra_disks 清單裡（使用者明確要求所有磁碟定義集中一個地方），這份
+# 檔案只負責宣告路徑/使用者/bucket 名稱這幾個會被那份清單引用的值：
+#   - {{ vm_rustfs_storage_mount_path }}（/srv/rustfs/storage）：RustFS 真正
+#     寫入的 bucket 資料本體。每個 bucket 對應底下一個同名資料夾——RustFS
+#     單機單碟部署時，資料根目錄底下的第一層資料夾就是 bucket，不需要另外
+#     呼叫 S3 API 建立，見下面 vm_rustfs_bucket_names 的說明。
+#   - {{ vm_rustfs_endpoint_mount_path }}（/var/lib/rustfs）：rclone 同步的
+#     目的地（「endpoint」）。現在只是一顆乾淨的本地磁碟，preseed 裝機時
+#     只會把它格式化、掛好，不會預先放任何內容——storage 資料夾要怎麼定期
+#     整包 rclone 過來、這個 endpoint 最終是不是要接 NAS，都還沒實作，留給
+#     之後再決定，這一輪只先把磁碟佈局確定下來。
+# 兩個分割區在同一顆碟上平均分配空間（preseed.cfg.j2 的通用磁碟迴圈按
+# partitions 清單長度自動平均分配，不是寫死 50/50）——100GB 的碟是起點
+# 猜測，還沒有任何真實用量資料可以佐證，見 var/hardware/debian-dev.yml
+# 的說明，之後有實際用量再調整那份檔案的 size_gb。
+vm_rustfs_storage_mount_path: "/srv/rustfs/storage" # 分割區一：RustFS 實際寫入的 bucket 資料本體
+vm_rustfs_endpoint_mount_path: "/var/lib/rustfs" # 分割區二：rclone 同步目的地，之後再決定要不要接 NAS
+rustfs_user: rustfs # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo 彼此隔離
+# RustFS 容器的 root 帳密（S3 API + web 主控台共用同一組，MinIO 的
+# MINIO_ROOT_USER/MINIO_ROOT_PASSWORD 同款設計）——跟 harbor_admin_password
+# 同一個做法，直接 lookup('env', ...) 讀，不透過 --extra-vars 傳（避免密碼
+# 攤在 ps aux/讀 /proc/<pid>/cmdline 就看得到的指令列上）；build-vm.yaml 跑
+# ansible-playbook 之前已經 source custom/.env 把整份 .env 匯出成真正的
+# 環境變數了，這裡才讀得到。rustfs-install.yml 無條件渲染/無條件安裝
+# RustFS（跟 caddy-proxy 同一級，不是表單選了才裝），所以這兩個值也是
+# 每次 build 都要填好的必要值，跟 harbor_admin_password/forgejo_admin_password
+# 待遇一致。
+rustfs_access_key: "{{ lookup('env', 'RUSTFS_ACCESS_KEY') }}"
+rustfs_secret_key: "{{ lookup('env', 'RUSTFS_SECRET_KEY') }}"
+# 跟 harbor_meta（var/harbor.yaml）同一個手法：lookup('file')+from_yaml 讀
+# custom/preseed_iso/srv/ansible/playbook/forgejo/var/volumes.yaml 的內容——
+# 不是真的共用同一份檔案（debian.yml 跑在控制端，那份檔案是裝機後才存在於
+# VM 上的東西，兩邊是完全不同的執行階段，沒辦法真的 vars_files: 共用），
+# 只是把它定義的 forgejo_data_volume/forgejo_db_data_volume 這兩個字串，
+# 原封不動拿來當 bucket 資料夾的名字——那份檔案開頭的註解本來就預留了這個
+# 用途（「以後要串 RustFS bucket 宣告的 playbook 可以直接讀同一份常數」），
+# 這裡就是那個「以後」。bucket 名稱因此跟 forgejo-install.yml 實際建立的
+# podman named volume 名稱（forgejo_data/forgejo_db_data）保持逐字一致，
+# 以後要「哪個 bucket 備份哪個 volume」不需要另外維護一張對照表。
+forgejo_volumes: "{{ lookup('file', playbook_dir + '/../../../custom/preseed_iso/srv/ansible/playbook/forgejo/var/volumes.yaml') | from_yaml }}"
+# 目前已知要用到的 bucket——每一個在裝機時就會在 {{ vm_rustfs_storage_mount_path }}
+# 底下建好對應的同名資料夾（見 preseed.cfg.j2）。這兩個是 Forgejo 唯一需要
+# 備份的兩塊狀態：forgejo_data（本身的 git repo/設定）跟 forgejo_db_data
+# （forgejo-db 的 postgres PGDATA）。之後其他服務要備份，直接在這份清單
+# 加一個名字就好（不一定要跟上面兩個一樣繞 lookup，單純字串也可以）。
+vm_rustfs_bucket_names:
+  - "{{ forgejo_volumes.forgejo_data_volume }}"
+  - "{{ forgejo_volumes.forgejo_db_data_volume }}"

@@ -44,6 +44,7 @@
     - var/harbor.yaml
     - var/caddy-proxy.yaml
     - var/forgejo.yaml
+    - var/rustfs.yaml
     - var/wireguard.yaml
     - var/images.yaml # 全專案服務 image 的集中宣告處，見該檔案自己開頭的說明（範圍只收這個專案自己能選版本的服務 image，EE base image/Harbor 自己綁死的子 image 不在內）
     - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml" # CPU/記憶體/磁碟大小，依 hardware_profile 動態選擇 dev 還是 production 這兩份檔案之一（見該目錄下兩份檔案開頭的說明）；task build:debian 用 gum choose 現場問、預設 dev，經 --extra-vars 傳進來，沒傳就照這裡的 default 落在 dev
@@ -59,11 +60,12 @@
     # 哪天要加第二台 VM、只改掉其中幾個地方，就會悄悄兜不起來——還真的抓到
     # 好幾處漏改的。
     vm_user: charlie
-    # vm_cpus/vm_memory_mb/vm_disk_system_gb/vm_disk_data_gb 不在這裡——
-    # 拆到 var/hardware/debian-dev.yml、var/hardware/debian-production.yml
-    # 兩份檔案，由上面的 vars_files: 依 hardware_profile 動態載入其中一份
+    # vm_cpus/vm_memory_mb/vm_disk_system_gb/vm_extra_disks（除系統碟外
+    # 所有磁碟的完整定義，見下面 vm_data_mount_path）不在這裡——拆到
+    # var/hardware/debian-dev.yml、var/hardware/debian-production.yml 兩份
+    # 檔案，由上面的 vars_files: 依 hardware_profile 動態載入其中一份
     # （見該目錄下兩份檔案開頭的說明）。
-    vm_data_mount_path: "/data"
+    vm_data_mount_path: "/data" # vm_extra_disks 的 data 這一項會引用這個值當 mount_path；留在這裡（不是 var/hardware/*.yml）是因為它是這支 playbook 自己的路徑常數，不分 dev/production，兩份硬體檔案可以直接引用同一個值
     vm_ssh_port: 52222 # 不用預設 22，躲開公開掃描，也避開跟其他服務（例如之後可能裝的 Kubernetes/Cilium）的 port 衝突
 
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys" # is_dev（本機 Vagrant/Hyper-V 靶場）跟正式 build:debian 分開放金鑰目錄——拋棄式測試環境跟正式環境本來就不該共用同一把 charlie/host/ansible-runner 私鑰，之前兩邊都落在 custom/generated/keys/ 底下（因為這裡只用 vm_user 這個固定常數當檔名，不是用 vm_name），是真的共用了同一把私鑰，才拆開；is_dev 本身一定有值（var/wireguard.yaml 預設 false），這裡才能安心引用
@@ -118,8 +120,12 @@
     datastore_iso_path: "{{ datastore_vm_dir }}/{{ vm_name }}-preseed.iso"
     datastore_vmx_path: "{{ datastore_vm_dir }}/{{ vm_name }}.vmx"
     datastore_system_vmdk_path: "{{ datastore_vm_dir }}/{{ vm_name }}.vmdk"
-    datastore_data_vmdk_path: "{{ datastore_vm_dir }}/{{ vm_name }}-data.vmdk"
-    datastore_harbor_vmdk_path: "{{ datastore_vm_dir }}/{{ vm_name }}-harbor.vmdk"
+    # 沒有 datastore_data_vmdk_path/datastore_harbor_vmdk_path/
+    # datastore_rustfs_vmdk_path 這幾個變數了——這幾顆碟現在是
+    # var/hardware/debian-{{ hardware_profile }}.yml 的 vm_extra_disks
+    # 清單裡的項目，路徑直接在下面的迴圈 task 裡用 item.name 組出來
+    # （{{ datastore_vm_dir }}/{{ vm_name }}-{{ item.name }}.vmdk），不需要
+    # 每加一顆碟就手動宣告一個新變數。
 
     # 沒有 caddy_certs_dir 這個變數——build 時不再生成任何 CA/leaf 憑證。
     # Caddy 用 tls internal，第一次處理每個 site 時才自己現場生成本地 CA、
@@ -412,6 +418,12 @@
         dest: "{{ preseed_srv_output_dir }}/ansible/playbook/forgejo/forgejo_runtime_vars.yml"
         mode: "0600"
 
+    - name: '渲染 rustfs_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 rustfs-install.yml playbook 要用的少數幾個值——access key/secret key、image tag 這種），跟 harbor_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/，不是像 forgejo 那樣開一個子目錄（rustfs-install.yml 目前沒有額外的共用 fragment 需要靠子目錄路徑才能被 ansible-runner 自動掛進去，見 CLAUDE.md 裡 forgejo-install.yml 那條踩過的坑）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/rustfs_runtime_vars.yml.j2"
+        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/rustfs_runtime_vars.yml"
+        mode: "0600"
+
     - name: '清掉 srv/ 底下還留著 .j2 副檔名的原始樣板（上面「把整個 srv/ 資料夾放進 ISO 注入資料夾」那個 task 連這幾支樣板原始檔也一起搬過來了，這裡已經各自渲染出同名、無 .j2 的正式檔案，原始樣板留著沒用、還可能被誤會成還在生效的設定檔）——harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2、caddy/sites.d/forgejo.caddy.j2 這三個故意不在這份清單裡：它們要留著 .j2，等 harbor-install.yml/forgejo-install.yml 在 VM 上才會真正渲染、也才會自己刪掉原始樣板（見各自檔案開頭的說明），這裡提早刪掉的話那兩支 playbook 會直接找不到樣板可以渲染'
       ansible.builtin.file:
         path: "{{ preseed_srv_output_dir }}/{{ item }}"
@@ -420,6 +432,7 @@
         - ansible/playbook/caddy_proxy_runtime_vars.yml.j2
         - ansible/playbook/harbor_runtime_vars.yml.j2
         - ansible/playbook/forgejo/forgejo_runtime_vars.yml.j2
+        - ansible/playbook/rustfs_runtime_vars.yml.j2
         - init/firewall.sh.j2
 
     - name: "編譯 bootstrap-services（VM 開機後使用者自己手動執行的互動表單，見 custom/scripts/bootstrap-services/main.go 開頭說明；go run 不適用，道理跟 bootstrap-sudo 一樣——這支要跑在 VM 上，VM 不會有 Go 工具鏈）——放進 preseed_bootstrap_output_dir，直接對齊最終 ~{{ vm_user }}/bootstrap/ 的結構"
@@ -521,27 +534,19 @@
       changed_when: true
       when: not is_dev
 
-    - name: '用 vmkfstools 建立資料碟'
+    - name: '用 vmkfstools 建立額外資料碟（var/hardware/debian-{{ hardware_profile | default("dev") }}.yml 的 vm_extra_disks 清單，一個項目一顆碟——系統碟不在這個清單裡，它走 partman 引導式安裝，上面已經單獨建過了）'
       ansible.builtin.command:
         cmd: >
           sshpass -e ssh {{ ssh_opts }}
           {{ hypervisor_username }}@{{ hypervisor_hostname }}
-          vmkfstools -c {{ vm_disk_data_gb }}G -d thin {{ datastore_data_vmdk_path }}
+          vmkfstools -c {{ item.size_gb }}G -d thin {{ datastore_vm_dir }}/{{ vm_name }}-{{ item.name }}.vmdk
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
       when: not is_dev
-
-    - name: '用 vmkfstools 建立 Harbor 專屬資料碟（無條件建立，見上面 vm_disk_harbor_gb 的說明）'
-      ansible.builtin.command:
-        cmd: >
-          sshpass -e ssh {{ ssh_opts }}
-          {{ hypervisor_username }}@{{ hypervisor_hostname }}
-          vmkfstools -c {{ vm_disk_harbor_gb }}G -d thin {{ datastore_harbor_vmdk_path }}
-      environment:
-        SSHPASS: "{{ hypervisor_password }}"
-      changed_when: true
-      when: not is_dev
+      loop: "{{ vm_extra_disks }}"
+      loop_control:
+        label: "{{ item.name }}"
 
     - name: '印出後續手動步驟需要的資訊'
       ansible.builtin.debug:

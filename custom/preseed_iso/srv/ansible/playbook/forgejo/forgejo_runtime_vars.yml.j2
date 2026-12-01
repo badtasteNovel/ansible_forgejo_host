@@ -14,3 +14,4 @@ forgejo_internal_http_port: {{ forgejo_internal_http_port }} # Forgejo 自己只
 forgejo_user: "{{ forgejo_user }}"
 forgejo_home: "{{ forgejo_home }}" # 沒有對應的 forgejo_db_home——forgejo/forgejo-db 的持久資料都改用 podman named volume，不需要 host 路徑，見 forgejo-install.yml 開頭的說明
 wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"
+caddy_proxy_loopback_gateway: "{{ caddy_proxy_loopback_gateway }}" # 渲染 forgejo.caddy 的 reverse_proxy 目標要用，來自 var/caddy-proxy.yaml（跟 caddy-proxy 自己那支 playbook 用的 cidr 是同一組常數，完整說明見該檔案）

@@ -32,9 +32,31 @@ set -euo pipefail
 # ——分成兩個網路之後，只有 ansible-builder-network 這一個需要（也只有
 # 它會）被 firewall.sh.j2 開放連到那兩個 WireGuard 位址，ee-build-network
 # 完全不受影響，維持原本「只能連到自己的 squid gateway」的封閉範圍。
-# harbor/caddy-proxy 這兩個 rootless 使用者的 podman，預設走
-# slirp4netns/pasta（使用者自己的 user namespace 裡用 userspace NAT），
-# 不是 bridge+veth，跟這兩個網路都無關，不受這支腳本影響。
+# harbor 這個 rootless 使用者自己 compose 專案內部的通訊（proxy ↔ core/
+# registry/postgresql...）仍然預設走 slirp4netns/pasta，跟這兩個網路都
+# 無關，不受這支腳本影響。caddy-proxy 連它反代的後端（Harbor/Forgejo/
+# RustFS）也是走 slirp4netns，見下面「為什麼沒有第三個具名網路」的說明。
+#
+# ────────────────────────── 為什麼沒有第三個具名網路 ──────────────────────────
+# 這裡曾經短暫多出第三個 caddy-services-network（10.80.0.0/24，固定介面
+# 名稱 caddysvc0），目的是讓 caddy-proxy 跟它反代的 Harbor/Forgejo/RustFS
+# 全部掛進同一個具名、固定 IP 的 podman network，直接容器對容器互連，
+# 取代原本 slirp4netns 的 allow_host_loopback 繞路。實機測試時被推翻了：
+# harbor/caddy-proxy/forgejo 是三個完全獨立的 rootless Linux 使用者，而
+# rootless podman 的「bridge」驅動網路（不管是不是自己明確建立、取什麼
+# 名字）天生就關在建立者自己私有、對外完全不可見的 network namespace 裡
+# ——實測過：用一般使用者身份 `podman network create` 一個這種網路之後，
+# 它產生的 bridge 介面連 host 自己的 `ip link show` 都看不到，不是只是
+# podman 自己的 storage 分開記錄而已。這代表即使讓 harbor/caddy-proxy/
+# forgejo 三個使用者各自都跑一次同名、同子網的 `podman network create`，
+# 三邊拿到的還是三個互相看不到彼此、完全不連通的獨立橋接，caddy-proxy
+# 永遠連不到 Harbor 的容器——不是「這次沒設定好」，是 rootless 多使用者
+# 隔離這個設計目標（容器逃逸拿不到主機 root，也跟其他服務彼此隔離，見
+# 各支 *-install.yml 開頭的說明）跟「讓它們共用一個真正的 L2 網路」這兩件
+# 事在 rootless podman 底下互斥，沒有設定組合能兩者兼得。改回
+# slirp4netns:allow_host_loopback=true（見 caddy-proxy-install.yml 自己
+# 的說明），代價是這個網路在 `podman network ls` 裡永遠查不到、也沒有
+# 名字——這是接受的取捨，不是遺漏。
 #
 # 各自的 --subnet/--gateway 跟 firewall.sh.j2 的 ufw allow 規則（目的地
 # 位址）、config.sh 的 ensure_ee_image()（build container 的 http_proxy/

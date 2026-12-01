@@ -196,6 +196,7 @@ WIREGUARD_CLUSTER_VM_ADDRESS=10.105.0.1
 HARBOR_PLAYBOOK=/srv/ansible/playbook/harbor-install.yml
 CADDY_PROXY_PLAYBOOK=/srv/ansible/playbook/caddy-proxy-install.yml
 FORGEJO_PLAYBOOK=/srv/ansible/playbook/forgejo/forgejo-install.yml # 這支 playbook 連同它自己的 var/volumes.yaml（named volume 名稱常數，見那份檔案自己的說明）放在獨立的 forgejo/ 子目錄底下，不是像 harbor-install.yml/caddy-proxy-install.yml 一樣直接跟其他檔案平放在 playbook/ 底下
+RUSTFS_PLAYBOOK=/srv/ansible/playbook/rustfs-install.yml # 跟 harbor-install.yml/caddy-proxy-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄——見 rustfs_runtime_vars.yml.j2 開頭的說明
 HARBOR_SECRETS_DIR=/srv/harbor/secrets
 LOCAL_HARBOR_CA_PATH=/srv/caddy/data/pki/authorities/local/root.crt # 本機裝 Harbor 時，caddy-proxy 的 CA——這不是裝機前簽好注入的東西，是 Caddy 自己用 tls internal 第一次處理 site 時才現場生成、寫進掛進去的 /data（見 caddy-proxy-install.yml），harbor.sh 要在 caddy-proxy-install.yml 跑完之後才會讀到這個檔案。路徑底下沒有多一層 caddy/——Caddyfile 的 `storage file_system /data` 就是直接指定 /data 本身當 storage 根目錄，不會再多一層；/data/caddy/ 這個目錄確實存在，但裡面只有 instance.uuid，跟這張 CA 無關，不要被名字騙了（caddy-proxy-install.yml 原本也多寫了這層，兩邊是同一個錯，一起修）
 LOCAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-local-harbor-ca.crt

@@ -22,5 +22,9 @@ harbor_version: "{{ harbor_version }}"
 harbor_cfg_version: "{{ harbor_cfg_version }}" # harbor.yml.j2 自己的 _version 欄位用的 x.y.0 格式，跟 harbor_version（實際要裝的 release tag）是兩個獨立但有對應關係的值，build time 寫死在 control-panel/debian/debian.yml，不是表單問的
 harbor_user: "{{ harbor_user }}"
 harbor_home: "{{ harbor_home }}"
+harbor_local_project_name: "{{ harbor_local_project_name }}" # 自製 image 用的 project，跟 proxy_map 那 8 個 pull-through cache project 分開，見 var/harbor.yaml 的說明
+harbor_local_account: "{{ harbor_local_account }}" # 從 custom/.env 的 PUSH_ACCOUNT 來，build time 就知道——人自己決定的 robot 帳號名稱（實際登入帳號是 robot$ 這個值），push+pull 共用一組，見 var/harbor.yaml 的說明
+harbor_local_password: "{{ harbor_local_password }}" # 從 custom/.env 的 PUSH_PASSWORD 來，直接當 Harbor RobotCreate.secret 用，不讓 Harbor 自動產生
 vm_harbor_mount_path: "{{ vm_harbor_mount_path }}"
 wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"
+caddy_proxy_loopback_gateway: "{{ caddy_proxy_loopback_gateway }}" # 渲染 harbor.caddy 的 reverse_proxy 目標要用，來自 var/caddy-proxy.yaml（跟 caddy-proxy 自己那支 playbook 用的 cidr 是同一組常數，完整說明見該檔案）

@@ -4,8 +4,29 @@
 # 不變）。由 debian.yml 的 vars_files: 依 hardware_profile（task
 # build:debian 的 gum choose 現場問，預設 dev，經 --extra-vars 傳入）
 # 動態載入其中一份，兩份檔案不會同時生效。
+#
+# vm_extra_disks 的欄位說明、為什麼集中在 hardware 檔案這裡，見
+# debian-dev.yml 開頭的完整說明。Harbor/RustFS 這兩顆碟 dev/production
+# 兩份檔案的 size_gb 不一樣（production 給大一點），跟 data 碟同一個理由。
 
 vm_cpus: 4
 vm_memory_mb: 4096
 vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
-vm_disk_data_gb: 20 # 第二顆資料碟：preseed 裝機時格式化成 ext4、掛載到 vm_data_mount_path，拿來存檔案/測試用
+
+vm_extra_disks:
+  - name: data
+    size_gb: 20 # 跟 dev 檔的差異之一：production 給大一點
+    partitions:
+      - mount_path: "{{ vm_data_mount_path }}"
+  - name: harbor
+    size_gb: 150 # dev 是 50GB——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）× 15GiB quota + postgres/redis/trivy + 邊際，正式環境要撐住實際流量
+    partitions:
+      - mount_path: "{{ vm_harbor_mount_path }}"
+        owner: "{{ harbor_user }}"
+  - name: rustfs
+    size_gb: 400 # dev 是 20GB——還是起點猜測，還沒有實際用量資料佐證
+    partitions:
+      - mount_path: "{{ vm_rustfs_storage_mount_path }}"
+        owner: "{{ rustfs_user }}"
+        bucket_names: "{{ vm_rustfs_bucket_names }}"
+      - mount_path: "{{ vm_rustfs_endpoint_mount_path }}"

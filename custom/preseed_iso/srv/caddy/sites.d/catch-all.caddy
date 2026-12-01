@@ -12,17 +12,57 @@
 # ——VM 本身是健康的。
 #
 # 用 Caddy 的萬用位址（只寫 port，不寫 hostname）接住這些連線：tls
-# internal 對任何 SNI（包括完全沒有 SNI 的裸連線）都會現場發一張憑證，
-# 不像走真正的 ACME CA 那樣需要 on-demand TLS 的 ask 授權機制擋濫用
-# ——所以這裡不需要額外設定什麼白名單就能安全地對任何名字發憑證。TLS
-# 層完成之後，固定回一個 400，內容只提示「用錯了」，不透露任何服務
-# 細節（不像走到某個真正 site 才會看到的內容）。
+# internal { on_demand } 讓 Caddy 對任何陌生名字都現場發一張憑證。
+#
+# 這個 on_demand 子指令是真的必要、不是順手加的保險——實機撞過：單寫
+# `tls internal`（沒有 on_demand）送進 `caddy adapt` 比對產生的 JSON，
+# apps.tls.automation.policies 只會有一個政策，而且這個政策的 subjects
+# 被鎖定成 harbor.caddy/forgejo.caddy 這兩個 site 位址裡寫明的真實
+# hostname（Caddy 設定載入時只知道這兩個名字，裝機時就在 Caddyfile 裡逐字
+# 寫出來的）——這個檔案的 :8443 位址本身沒有任何 hostname，不會貢獻任何
+# 名字進這份清單，所以「這個政策也適用於任何名字」這個假設是錯的，
+# on_demand 沒開之前，Caddy 根本沒打算為任何沒在設定裡出現過的名字發證書。
+# 加了 on_demand 之後，automation.policies 才會多一個沒有 subjects 限制
+# 的獨立政策，專門接住「設定裡沒宣告過的名字」，這才是 catch-all 真正要的
+# 行為。不像走真正 ACME CA 時 on_demand 需要額外設 ask 授權端點擋濫用
+# （怕被拿去當濫發憑證的工具），tls internal 是本機自己的 CA，沒有外部
+# 濫用的顧慮，caddy validate 確認過不用額外任何 ask/permission 設定就能
+# 通過——這也是當初以為「什麼都不用加就會自動發證書」的來源，實際上少了
+# on_demand 這一步。
+#
+# 「完全沒有 SNI 的裸連線」（curl https://<位址>:443，沒有 -H/--resolve
+# 指定 hostname）這個子情境，不需要額外處理：IP literal 依 RFC 6066
+# 不能放進 SNI 欄位，curl 根本不會送出 SNI 擴充，但 on_demand 這個沒有
+# subjects 限制的自動化政策本身就有後備機制——ClientHello 沒給名字時，
+# Caddy 直接拿連線的 remote IP 當識別字現場發證書，一樣能正常走完
+# handshake。曾經以為這裡還需要在 Caddyfile 全域加一個 default_sni
+# 選項，讓 Caddy 在沒收到 SNI 時「假裝」收到了某個指定名字——用 podman
+# 跑真的 caddy:2 容器實測過，加了反而出錯：default_sni 代入的名字只在
+# Caddy 內部選證書那一步生效，不會反映到 HTTP 層曝露給下面這個 matcher
+# 用的 {http.request.tls.server_name}，裸連線的這個值永遠是真正的
+# ClientHello.ServerName（空字串），拿 default_sni 代入的名字去比對
+# 永遠不會吻合。拿掉 default_sni、matcher 直接比對空字串，實測裸連線/
+# 真正 site/打錯字 hostname 三種情境都是 exit 0，比加 default_sni 的
+# 版本更正確也更簡單。
+#
+# TLS 層完成之後分兩種回應：真的沒帶 SNI 回 200「caddy-proxy is alive」，
+# 給裸 IP 健康檢查用（caddy.sh 的 caddy_healthcheck()）；帶了 SNI/Host 但
+# 打錯字、吻合不到任何真正 site 的，維持回 400，提示「用錯了」——這兩種
+# 情境原因不同（一個是健康檢查的正常用法，一個是使用者打錯 hostname），
+# 用同一個狀態碼會讓人分不出是不是這台伺服器本身有問題，所以用 @no_sni
+# 這個 matcher 先攔掉前者。
 #
 # port 直接寫死 8443（= config.sh 的 CADDY_PROXY_INTERNAL_PORT 常數），
 # 跟 harbor.caddy.j2/forgejo.caddy.j2 監聽的是同一個埠——這個專案目前
 # 只有這一個埠會被 caddy-proxy 用到，沒有打算之後變成可變值才特別留
 # 模板位。
 :8443 {
-	tls internal
-	respond "沒有吻合任何已知的服務。請確認連線用的 hostname（HTTP Host header／TLS SNI）是這台伺服器上某個服務真正的 server name，不要用裸 IP 連線。" 400
+	tls internal {
+		on_demand
+	}
+
+	@no_sni expression `{http.request.tls.server_name} == ""`
+	respond @no_sni "caddy-proxy is alive" 200
+
+	respond "沒有吻合任何已知的服務。請確認連線用的 hostname（HTTP Host header／TLS SNI）是這台伺服器上某個服務真正的 server name。" 400
 }

@@ -14,6 +14,17 @@
 #
 # import sites.d/*.caddy：每個服務各自一個檔案（跟 nginx 的 conf.d 慣例
 # 一樣），以後新增服務直接多放一個 .caddy 檔案，不用動這份主設定檔。
+#
+# 裸 IP 連線（curl https://<位址>:443，沒帶 --resolve/-H 指定 hostname）
+# 不會帶 SNI——IP literal 依 RFC 6066 本來就不能放進 SNI 欄位。這裡曾經
+# 以為要加一個 default_sni 全域選項讓 Caddy「假裝」收到了某個名字去選
+# 證書，才能讓裸連線正常完成 handshake；實機用 podman 跑真的 caddy:2
+# 容器測過，加了 default_sni 反而讓 catch-all.caddy 的 matcher 判斷錯誤
+# （default_sni 的代入值只在 Caddy 內部選證書那一步生效，不會反映到
+# HTTP 層曝露的 {http.request.tls.server_name}），拿掉之後裸連線一樣
+# 能成功——Caddy 對沒有 SNI 的連線本來就有自己的後備機制（用連線的
+# remote IP 當識別字發證書），根本不需要這個選項，見 catch-all.caddy
+# 的 on_demand 子指令自己的說明。
 {
 	admin off
 	storage file_system /data

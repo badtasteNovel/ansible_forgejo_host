@@ -48,6 +48,7 @@ export HARBOR_URL
 export HARBOR_USERNAME
 export HARBOR_PASSWORD
 export FORGEJO_HOSTNAME
+export RUSTFS_HOSTNAME
 INSTALL_HARBOR=$(jq -r '.install_harbor' <<<"$answers")
 HARBOR_HOSTNAME=$(jq -r '.harbor_hostname' <<<"$answers")
 HARBOR_URL=$(jq -r '.harbor_url' <<<"$answers")
@@ -56,6 +57,9 @@ HARBOR_PASSWORD=$(jq -r '.harbor_password' <<<"$answers")
 # 沒有 INSTALL_FORGEJO——跟 caddy-proxy 一樣是強制功能，不是表單問出來的
 # 選項，forgejo_hostname 這題一定會問（見 main.go 的說明）。
 FORGEJO_HOSTNAME=$(jq -r '.forgejo_hostname' <<<"$answers")
+# RustFS 是強制功能，跟 caddy-proxy/Forgejo 同一級，表單只問 rustfs_hostname
+# 這一個值，沒有 INSTALL_RUSTFS 這種分支（見 main.go 的說明）。
+RUSTFS_HOSTNAME=$(jq -r '.rustfs_hostname' <<<"$answers")
 
 # squid.sh 要排在 ensure_ee_image 之前——EE image build 需要先有 squid
 # 正向代理才連得出去（full bump，見該腳本自己的說明）。squid.sh 不需要
@@ -75,13 +79,14 @@ ensure_ee_image
 # 那一個：harbor.sh 原本的 mkdir 包在 INSTALL_HARBOR=true 分支裡，使用者
 # 選接外部既有 Harbor 的話根本不會執行到，等 caddy.sh 呼叫 run_navigator
 # 時一樣會死在 /home/harbor 不存在——這個集中寫法兩種情境都會先建好，不用
-# 看 INSTALL_HARBOR 的值。harbor/caddy-proxy/forgejo 是 control-panel/debian/debian.yml
-# 寫死的 rootless 使用者名稱常數，跟 ansible-navigator.yml 裡的掛載路徑
-# 一致，這裡直接寫字串、不透過樣板傳。/home/forgejo 跟 /home/caddy-proxy
-# 同理先在這裡建好——兩個都是強制功能，沒有條件分支會跳過，但集中建好
-# 的理由跟 harbor 一樣：ansible-navigator 驗證的是掛載清單裡*全部*的路徑，
-# 不分散到各自 .sh 自己顧自己的比較不會漏。
-mkdir -p /home/harbor /home/caddy-proxy /home/forgejo
+# 看 INSTALL_HARBOR 的值。harbor/caddy-proxy/forgejo/rustfs 是
+# control-panel/debian/debian.yml 寫死的 rootless 使用者名稱常數，跟
+# ansible-navigator.yml 裡的掛載路徑一致，這裡直接寫字串、不透過樣板傳。
+# /home/forgejo、/home/caddy-proxy、/home/rustfs 同理先在這裡建好——都是
+# 強制功能，沒有條件分支會跳過，但集中建好的理由跟 harbor 一樣：
+# ansible-navigator 驗證的是掛載清單裡*全部*的路徑，不分散到各自 .sh
+# 自己顧自己的比較不會漏。
+mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs
 
 # 先宣告成空字串，純粹是給人看的文件（標示「這支腳本最後會用到這個變數」），
 # 不影響行為——harbor_setup 執行完之後會直接覆寫成真正的值，沒有加這行
@@ -105,6 +110,12 @@ harbor_finalize
 # 的說明）。強制功能，跟 caddy.sh 一樣直接執行、沒有函式包裝。
 "$SCRIPT_DIR/forgejo.sh"
 
+# rustfs.sh 排在最後——RustFS 本身不依賴 Harbor/caddy-proxy/Forgejo 任何
+# 東西（GUI 現在接了 caddy-proxy 的反代，但裝的順序不受影響，見
+# rustfs-install.yml 開頭的說明），純粹是把新服務接在既有流程最後面，
+# 不打擾既有那幾步互相依賴的順序，跟 forgejo.sh 當初接進來的理由一樣。
+"$SCRIPT_DIR/rustfs.sh"
+
 echo ""
 echo "全部裝完了："
 if [ "$INSTALL_HARBOR" = "true" ]; then
@@ -120,3 +131,4 @@ echo "  Forgejo：https://${FORGEJO_HOSTNAME}"
 # 改成現場查之後整題拿掉了）。
 wireguard_cluster_address=$(ip -4 -o addr show dev wg-cluster | grep -oP 'inet \K[0-9.]+')
 echo "  caddy-proxy：https://${wireguard_cluster_address}:${CADDY_PROXY_HTTPS_PORT}"
+echo "  RustFS：https://${RUSTFS_HOSTNAME}"

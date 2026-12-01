@@ -40,18 +40,57 @@
 # such file or directory'——拿掉 --network=host、換回預設網路就完全正常，
 # 問題 100% 跟 --network=host 這個選項本身綁在一起，不是設定錯誤。
 #
-# 改用 --network slirp4netns:allow_host_loopback=true：讓 caddy-proxy 保留
-# 自己獨立、rootless 友善的網路 namespace（完全避開上面那個 bug），但
-# slirp4netns 這個選項會額外開一個 gateway 位址（固定是 10.0.2.2，
-# slirp4netns 自己的預設值，不是這台 VM 專屬、也不用另外設定）讓容器內部
-# 連得到主機的 loopback——實機驗證過：容器內 curl
-# http://10.0.2.2:45443/... 真的連得到主機 127.0.0.1:45443 上的 Harbor API。
-# 每個 site 設定的 reverse_proxy 目標要指向這個 10.0.2.2，不是 127.0.0.1
-# （127.0.0.1 在這個獨立 network namespace 裡只會指向 caddy-proxy 容器
-# 自己）。對外監聽改用兩個 -p 明確發布（caddy-proxy 現在同時綁在兩個
+# 改用 --network slirp4netns:allow_host_loopback=true,cidr=10.80.0.0/24：
+# 讓 caddy-proxy 保留自己獨立、rootless 友善的網路 namespace（完全避開
+# 上面那個 bug），slirp4netns 的 allow_host_loopback 開一個 gateway 位址
+# 讓容器內部連得到主機的 loopback；明確帶 cidr= 這個子選項，閘道位址就是
+# 這個子網的網路位址 + 2（實測過：cidr=10.80.0.0/24 算出來的 gateway 是
+# 10.80.0.2，不是 slirp4netns 沒指定 cidr 時隱性用的 10.0.2.0/24 預設值）
+# ——每個 site 設定的 reverse_proxy 目標指向 10.80.0.2:<host 端發布的
+# 埠號>（不是容器自己內部監聽的埠，是 Harbor/Forgejo/RustFS 各自 -p
+# 127.0.0.1:... 發布出來、host 自己能摸到的那個埠，見各自安裝 playbook
+# 的說明）。這條通道完全是單向的：caddy-proxy 容器裡的使用者態 proxy
+# process 主動撥去 host 的 127.0.0.1，Harbor/Forgejo/RustFS 不需要知道、
+# 不需要參照、也不需要掛進任何跟 caddy-proxy 有關的網路設定，繼續做自己
+# 原本就在做的事（各自發布到 127.0.0.1）就夠了。
+#
+# **曾經短暫改版、後來證實走不通，改回來了**：使用者原本要求換成「正規」
+# 做法——slirp4netns 不帶 cidr= 時的 gateway 位址是工具自己隱性的預設值
+# 10.0.2.2，不是這個專案自己宣告、可控的常數，而且 caddy-proxy 本身在
+# podman network ls 裡完全查不到、沒有名字。當時改成 --network
+# caddy-services-network:ip=10.80.0.1（podman-network.sh 建的第三個具名
+# podman network，10.80.0.0/24），讓 Harbor 的 proxy service/Forgejo/
+# RustFS 各自額外加入同一個網路、固定 IP 直連。實機測試時發現這個方向
+# 本身不成立：harbor/caddy-proxy/forgejo 是三個完全獨立的 rootless Linux
+# 使用者，rootless podman 的具名 bridge 網路天生就關在建立者自己私有、
+# 對外不可見的 network namespace 裡（實測過：一般使用者建出來的網路介面
+# 連 host 自己的 `ip link show` 都看不到）——三個使用者各自建同名同子網
+# 的網路，拿到的是三個互不連通的獨立橋接，caddy-proxy 永遠連不到 Harbor
+# 的容器，不是設定沒調對，是這個架構方向在 rootless 多使用者隔離下原理上
+# 就走不通（完整說明見 podman-network.sh「為什麼沒有第三個具名網路」）。
+# 因此改回 slirp4netns，但不是原封不動照舊——額外補上 cidr= 這個子
+# 選項，保留「閘道位址是我們自己宣告、不是工具隱性預設值」這個原本想靠
+# 具名網路拿到的好處；唯一真正拿不到的是「這個網路可以被查到/有名字」，
+# 這點 slirp4netns 本質上做不到（它從來就不是一個可以被查詢、被其他
+# 容器參照的獨立物件，只是這一個 podman run 呼叫自己的參數），是接受的
+# 取捨。caddy-services-network 這個具名網路本身已經從 podman-network.sh
+# 整個拿掉，firewall.sh.j2 對應的 FORWARD 規則也一併移除。
+#
+# cidr/gateway 這兩個值後來不再直接寫死在這支檔案裡——集中宣告到
+# var/caddy-proxy.yaml 的 caddy_proxy_loopback_cidr/caddy_proxy_loopback_
+# gateway（build time 經 caddy_proxy_runtime_vars.yml.j2 渲染成這支
+# playbook 下面 ExecStart 真正吃到的 {{ caddy_proxy_loopback_cidr }}；
+# harbor/forgejo/rustfs 各自的 *.caddy.j2 也是讀同一組常數的 gateway
+# 半邊），理由跟兩個值必須永遠保持「gateway = cidr 網段位址 + 2」同步
+# 一致：四份檔案各自寫一份字面值，以後要調整容易漏改一處，集中成一個
+# 源頭只要改一個地方。完整說明見 var/caddy-proxy.yaml 自己開頭的註解。
+#
+# 對外監聽維持不變，還是用兩個 -p 明確發布（caddy-proxy 現在同時綁在兩個
 # 獨立的 WireGuard interface 上——cluster 跟 basic，見 debian.yml
 # 兩套 WireGuard 身分的說明；目前只有 Harbor 需要透過 basic 被
-# 多個 cluster 共用，其他服務維持走 cluster）：
+# 多個 cluster 共用，其他服務維持走 cluster）——這組 -p 跟 --network 選
+# 哪個驅動完全獨立：podman 的 port publish 本來就不限定網路驅動，上面
+# 那段「曾經改版又改回來」的過程中 --network 換過兩次，這兩行完全沒動過：
 #   {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}
 #   {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_port }}
 # {{ caddy_proxy_internal_port }} 是高位埠，不是 client 端實際連的 443——
@@ -142,7 +181,7 @@
           RemainAfterExit=yes
           ExecStartPre=-/usr/bin/podman rm -f caddy-proxy
           ExecStart=/usr/bin/podman run -d --name caddy-proxy \
-            --network slirp4netns:allow_host_loopback=true \
+            --network slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }} \
             -p {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
             {% if is_basic_host %}-p {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
             {% endif %}-v {{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro \

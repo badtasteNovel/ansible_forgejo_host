@@ -219,6 +219,19 @@ fi
 ufw allow from 10.89.0.0/24 to 10.89.0.1 port 3128 proto tcp
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port 3128 proto tcp
 
+# 這裡曾經多一條 `ufw route allow in on caddysvc0 out on caddysvc0`——
+# 對應一個短暫存在過的第三個具名 podman network（caddy-services-network，
+# 讓 caddy-proxy 跟它反代的 Harbor/Forgejo/RustFS 直接容器對容器互連）。
+# 這個設計被 podman-network.sh 自己拿掉了（見該腳本「為什麼沒有第三個
+# 具名網路」那段的完整說明：rootless podman 的具名網路關在建立者自己的
+# network namespace 裡，三個獨立的 rootless 使用者沒辦法共用同一個真正
+# 連通的 L2），改回 caddy-proxy-install.yml 的 slirp4netns:
+# allow_host_loopback=true。這條轉送規則因此也一起拿掉：slirp4netns 的
+# loopback 繞路是容器裡的使用者態 proxy process 直接對 127.0.0.1 發起
+# 一般的本機連線，從 kernel/netfilter 的角度跟任何其他本機行程連
+# localhost 沒有差別，不會經過 FORWARD chain，本來就不需要、也從來沒有
+# 為這條路徑開過 ufw 規則。
+
 ufw --force enable
 
 echo "ufw 規則已套用："

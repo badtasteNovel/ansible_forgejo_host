@@ -1,12 +1,66 @@
 ---
 # Debian VM 的硬體規格——dev 檔，給平常開發/測試用的 VM。數值沿用這支
 # playbook 原本寫死在 vars: 裡的舊預設值，沒有刻意調整。跟 production
-# 檔（debian-production.yml）唯一的差異就是這四個數字，其他變數不受
-# hardware_profile 影響。由 debian.yml 的 vars_files: 依
-# hardware_profile（task build:debian 的 gum choose 現場問，預設 dev，
-# 經 --extra-vars 傳入）動態載入其中一份，兩份檔案不會同時生效。
+# 檔（debian-production.yml）唯一的差異是這幾個數字（CPU/記憶體/系統碟/
+# 資料碟），其他變數不受 hardware_profile 影響。由 debian.yml 的
+# vars_files: 依 hardware_profile（task build:debian 的 gum choose 現場
+# 問，預設 dev，經 --extra-vars 傳入）動態載入其中一份，兩份檔案不會同時
+# 生效。
+#
+# vm_extra_disks——除了系統碟（vm_disk_system_gb，走 partman 引導式安裝，
+# 不在這份清單裡）之外，這台 VM 所有其他磁碟的完整定義，都集中在這裡。
+# 使用者明確要求：disk 數量/用途現在已經是明確知道的事（資料碟、Harbor、
+# RustFS），不要散落在 debian.yml 裡一個一個手動加 vmkfstools task、
+# 散落在 debian.vmx.j2 裡一個一個手動加 scsi0:N 區塊、散落在
+# preseed.cfg.j2 裡一個一個手動加 parted/mkfs/mount 區塊——這三個檔案現在
+# 全部改成讀這份清單用迴圈產生，以後再加一顆碟，只要在這裡（dev 跟
+# production 兩份都要加）多一個項目，不用回去改那三支檔案的程式碼。
+# Harbor/RustFS 這兩顆碟 dev/production 兩份檔案的 size_gb 不一樣——跟
+# data 碟同一個理由（dev 給小一點），不是遺漏。
+#
+# 每個項目的欄位：
+#   name         - vmdk/vmkfstools 的檔名字尾（{{ vm_name }}-<name>.vmdk），
+#                  也是 debug 輸出、loop_control label 用來識別的名字
+#   size_gb      - vmkfstools -c 用的大小
+#   partitions   - 這顆實體碟裝機時要切成幾個分割區（list），每個分割區
+#                  在同一顆碟上平均分配空間（100% 除以這顆碟的分割區數），
+#                  跟使用者明確要求「RustFS 的 storage/endpoint 掛同一顆
+#                  硬碟」一致——這就是分割區數 > 1 的唯一案例，多數磁碟
+#                  只有一個分割區
+#     mount_path   - 掛載路徑
+#     owner        - （可選，預設 root）preseed late_command 裝機時就把
+#                    這個分割區 chown 給這個使用者——Harbor/RustFS 這種
+#                    rootless 服務需要從第一次開機就能直接寫入，不等
+#                    runtime 的 install playbook 才補一次 chown
+#     bucket_names - （可選）裝機時順便在這個分割區底下建好的子資料夾
+#                    清單——目前只有 RustFS 的 storage 分割區用到，見
+#                    var/rustfs.yaml 裡 vm_rustfs_bucket_names 的說明
+#
+# 這裡的 Jinja 表達式（{{ vm_harbor_mount_path }} 等）會引用其他 vars_files
+# （var/harbor.yaml、var/rustfs.yaml）跟 debian.yml 自己 vars: 裡的
+# vm_data_mount_path——這份檔案是 debian.yml 的 vars_files: 裡最後一個被
+# 列出的，但 Ansible 的變數渲染本來就是懶渲染（真正要用到值的那一刻才
+# 展開），不是依賴 vars_files 列表順序，跟 var/rustfs.yaml 自己的
+# forgejo_volumes（lookup('file')）同一個道理，只要不是循環依賴就沒問題。
 
 vm_cpus: 2
 vm_memory_mb: 2048
 vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
-vm_disk_data_gb: 10 # 第二顆資料碟：preseed 裝機時格式化成 ext4、掛載到 vm_data_mount_path，拿來存檔案/測試用
+
+vm_extra_disks:
+  - name: data
+    size_gb: 10 # 跟 production 檔的差異之一：dev 給小一點
+    partitions:
+      - mount_path: "{{ vm_data_mount_path }}" # 拿來存檔案/測試用，沒有特定 owner，維持 root
+  - name: harbor
+    size_gb: 50 # dev 給小一點（production 150GB）——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）的 quota 在小規格 VM 上用不滿，沒必要跟 production 一樣大
+    partitions:
+      - mount_path: "{{ vm_harbor_mount_path }}"
+        owner: "{{ harbor_user }}"
+  - name: rustfs
+    size_gb: 20 # dev 給小一點（production 400GB），都還是起點猜測，還沒有實際用量資料佐證
+    partitions:
+      - mount_path: "{{ vm_rustfs_storage_mount_path }}" # RustFS 實際寫入的 bucket 資料本體
+        owner: "{{ rustfs_user }}"
+        bucket_names: "{{ vm_rustfs_bucket_names }}"
+      - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 同步目的地，之後再決定要不要接 NAS

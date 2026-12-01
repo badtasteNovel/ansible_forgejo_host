@@ -9,3 +9,4 @@ caddy_proxy_image: "{{ caddy_proxy_image }}" # 完整 registry/repo:tag，來自
 wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"
 wireguard_basic_vm_address: "{{ wireguard_basic_vm_address }}" # 只有 is_basic_host 是 true 才會真的被拿來多綁一個 -p，見下面那個欄位
 is_basic_host: {{ is_basic_host | bool | lower }} # caddy-proxy 要不要多綁 wireguard_basic_vm_address 這個位址，看這台 VM 是不是 basic 的 host（見 debian.yml 兩套 WireGuard 身分的說明），不是每台 VM 都無條件綁兩個位址
+caddy_proxy_loopback_cidr: "{{ caddy_proxy_loopback_cidr }}" # 自己這支 podman run 的 slirp4netns:allow_host_loopback=true,cidr=... 要用的值，來自 var/caddy-proxy.yaml（跟 gateway 那個值配對的完整說明見該檔案）

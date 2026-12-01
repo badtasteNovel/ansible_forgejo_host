@@ -63,7 +63,7 @@
     # 的複本（lg-laravel 專案 PROXY_MAP 分散在三處維護，就是這裡刻意要避開的
     # 問題）。
     proxy_map: "{{ lookup('file', harbor_home + '/proxy_map.json') | from_json }}"
-    harbor_project_quota_bytes: 16106127360 # 15GiB；8 個 proxy project × 15GiB = 120GiB，留約 30GB 給 postgres/redis/trivy + 邊際（vm_disk_harbor_gb 整顆抓 150GB）
+    harbor_project_quota_bytes: 16106127360 # 15GiB；這個 quota 是系統預設值，新建的 project（包含下面 local 這個自製 image project）都會自動套用——9 個 project（8 個 proxy + 1 個 local）× 15GiB = 135GiB，留約 15GB 給 postgres/redis/trivy + 邊際（production 這顆碟整顆抓 150GB；dev 那顆只有 50GB，quota 只是上限不是預留空間，thin provisioning 下用不滿沒關係，見 var/hardware/debian-dev.yml 的說明）
     robot_name: mirror-puller
     harbor_api_base: "http://127.0.0.1:{{ harbor_internal_http_port }}/api/v2.0" # 本機直連明文 HTTP，不透過 caddy-proxy——這支 playbook 本來就跑在 VM 自己身上，不需要繞一圈去過 TLS
     harbor_secrets_dir: /srv/harbor/secrets # 執行期才生得出來的機密（robot secret）存這裡，root-only 可讀，對照這個專案 custom/.env 明文存機密的風格
@@ -188,7 +188,7 @@
         executable: /bin/bash
       changed_when: true
 
-    - name: '移除 prepare 產出 docker-compose.yml 裡的 log service（image 內部用 sudo 切使用者，rootless 下讀不到 /etc/shadow 會 crash-loop；log 改走 journald），並把 proxy service 對外發布的埠限制在 127.0.0.1（Harbor 自己完全不對外，caddy-proxy 用 --network=host 連這個 loopback 埠，外部摸不到）'
+    - name: '移除 prepare 產出 docker-compose.yml 裡的 log service（image 內部用 sudo 切使用者，rootless 下讀不到 /etc/shadow 會 crash-loop；log 改走 journald），並把 proxy service 對外發布的埠限制在 127.0.0.1（這組發布一方面給 delegate_to: ansible_runner_host 的 Harbor API 健康檢查用，另一方面也是 caddy-proxy 經 slirp4netns:allow_host_loopback 連得到的那個 loopback 埠，見 caddy-proxy-install.yml/harbor.caddy.j2 自己的說明——這裡曾經短暫只給健康檢查用、caddy-proxy 改走具名 podman network 直連 proxy 這個 service，那個方向後來證實在 rootless 多使用者隔離下走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有第三個具名網路」）'
       ansible.builtin.command: >
         yq -i '
           del(.services.log)
@@ -481,6 +481,71 @@
       delegate_to: ansible_runner_host
       when: harbor_gc_put.status == 404
 
+    # ────────────────────────── 自製 image project（local）──────────────────────────
+    # 跟上面整段 proxy_map 的 8 個 proxy-cache project 性質不同——這個不接
+    # 任何上游 registry endpoint，是給之後自己 build 出來的 image push 進來
+    # 存放用（ci-daemon 之後動工時的目標）。沒有另外帶 storage_limit——這個
+    # task 排在上面「系統預設 project quota」那個 task 之後，直接吃那個
+    # PUT /configurations 設好的系統預設值，不用在這裡重複宣告一次。
+
+    - name: '建立 local 這個 project（自製 image 用，不是 proxy-cache）'
+      ansible.builtin.uri:
+        url: "{{ harbor_api_base }}/projects"
+        method: POST
+        url_username: admin
+        url_password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          project_name: "{{ harbor_local_project_name }}"
+          metadata:
+            public: "false"
+            auto_scan: "true"
+        status_code: [201]
+      delegate_to: ansible_runner_host
+      when: harbor_existing_projects.json | selectattr('name', 'equalto', harbor_local_project_name) | list | length == 0
+
+    - name: '查有沒有既有的 local project robot 帳號（跟 mirror-puller 不一樣，這是 project-level、secret 是人填在 .env 的固定值，已經存在就不用重建）'
+      ansible.builtin.uri:
+        url: "{{ harbor_api_base }}/robots?page_size=100"
+        url_username: admin
+        url_password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      delegate_to: ansible_runner_host
+      register: harbor_local_existing_robots
+
+    - name: '建 local project robot 帳號（repository push/pull/list + artifact/tag create，push+pull 共用一組——確認過這個 project 只有 ci-daemon 會碰，沒有另一個只需要唯讀的獨立消費者，分兩組沒有實際安全收益；secret 直接用 custom/.env 的 PUSH_PASSWORD，不讓 Harbor 自動產生——這組憑證要分發給 VM 以外的消費端，見 var/harbor.yaml 的說明）'
+      ansible.builtin.uri:
+        url: "{{ harbor_api_base }}/robots"
+        method: POST
+        url_username: admin
+        url_password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          name: "{{ harbor_local_account }}"
+          secret: "{{ harbor_local_password }}"
+          duration: -1
+          level: project
+          disable: false
+          description: "local project image push/pull account (ci-daemon)"
+          permissions:
+            - kind: project
+              namespace: "{{ harbor_local_project_name }}"
+              access:
+                - { resource: repository, action: pull }
+                - { resource: repository, action: push }
+                - { resource: repository, action: list }
+                - { resource: artifact, action: create }
+                - { resource: artifact, action: read }
+                - { resource: artifact, action: list }
+                - { resource: tag, action: create }
+                - { resource: tag, action: list }
+        status_code: [201]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: harbor_local_existing_robots.json | selectattr('name', 'equalto', 'robot$' + harbor_local_account) | list | length == 0
+
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '印出結果（journalctl -u bootstrap-harbor 看得到這段）'
@@ -489,6 +554,7 @@
           - "Harbor 已就緒：https://{{ harbor_hostname }}:{{ caddy_proxy_https_port }}（透過 caddy-proxy 連，不是 harbor_internal_http_port）"
           - "admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD"
           - "robot 拉取帳號存在 {{ harbor_secrets_dir }}/robot-name、{{ harbor_secrets_dir }}/robot-secret（root-only 可讀）"
+          - "自製 image project：{{ harbor_local_project_name }}——帳號 robot${{ harbor_local_account }}（密碼是 custom/.env 的 PUSH_PASSWORD，push+pull 共用一組），不存在 VM 本機檔案裡"
 
     # 這裡曾經拿掉過「刪掉 harbor_runtime_vars.yml/harbor-install.yml」的
     # 清理 task，原因是：這支 playbook 成功時自刪，跟 apply.sh 整體成不

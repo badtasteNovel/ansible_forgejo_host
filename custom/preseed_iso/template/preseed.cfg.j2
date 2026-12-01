@@ -114,7 +114,12 @@ tasksel tasksel/first multiselect standard
 ### ANSIBLE_ALLOW_WORLD_READABLE_TMPFILES=true，但那會讓 harbor 的暫存
 ### 檔案對 caddy-proxy（以及任何其他本機帳號）可讀，違背這兩個 rootless
 ### 使用者刻意互相隔離的設計。
-d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl{{ ' hyperv-daemons' if is_dev else '' }}
+### rclone：裝給之後「把 {{ vm_rustfs_storage_mount_path }} 整包同步到
+### {{ vm_rustfs_endpoint_mount_path }}」這個排程用（還沒實作，這一輪只先
+### 把二進位檔裝好）。跟 podman/uidmap 同一個理由裝在 pkgsel——這會是主機
+### 本身常駐執行的排程（systemd timer），不是透過 ansible-navigator 的 EE
+### 容器跑，裝進 Containerfile 救不到它。
+d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl rclone{{ ' hyperv-daemons' if is_dev else '' }}
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
@@ -285,7 +290,7 @@ d-i preseed/late_command string \
   echo '#!/bin/bash' > /target/root/setup-rootless-users.sh; \
   echo 'set -euo pipefail' >> /target/root/setup-rootless-users.sh; \
   echo 'groupadd podman-svc' >> /target/root/setup-rootless-users.sh; \
-  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }}; do' >> /target/root/setup-rootless-users.sh; \
+  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }}; do' >> /target/root/setup-rootless-users.sh; \
   echo '  useradd --system --shell /usr/sbin/nologin --create-home --password "*" "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  usermod -aG podman-svc "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  NEXT=$(awk -F: "BEGIN{m=100000}{e=\$2+\$3; if(e>m)m=e}END{print m}" /etc/subuid)' >> /target/root/setup-rootless-users.sh; \
@@ -465,20 +470,47 @@ d-i preseed/late_command string \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/dev-range-poweroff.service; \
   in-target systemctl enable dev-range-poweroff.service; \
 {% endif %}
-  parted -s /dev/sdc mklabel gpt mkpart primary ext4 0% 100%; \
-  partprobe /dev/sdc; \
+### 系統碟（sda，走 partman 引導式安裝，上面已經處理完）以外的每一顆碟，
+### 通用迴圈處理——清單是 var/hardware/debian-{dev,production}.yml 的
+### vm_extra_disks（見該檔案開頭的完整說明：每顆碟 name/size_gb/
+### partitions，partitions 底下每項 mount_path/owner/bucket_names），裝置
+### 字母從 sdb 開始依序對應清單順序。以後再加一顆碟，只要在那份清單多一
+### 個項目，這裡的邏輯不用改。
+###
+### 每顆碟按自己的 partitions 清單長度，在碟上平均切割空間（parted 的
+### mkpart 百分比用整數除法算，最後一個分割區的結尾固定收在 100%，不會
+### 因為除不整除漏掉尾端空間）——多數碟只有一個分割區（=整顆碟）；目前
+### 唯一的例外是 RustFS（2 個分割區，使用者明確要求 storage/endpoint 掛
+### 同一顆硬碟下，不是分兩顆碟）。
+###
+### 每個分割區一律跑同一套流程：mkfs → 建掛載點 → 寫 fstab → mount →
+### （如果有 bucket_names）建好對應的 bucket 子資料夾 → chown 給 owner
+### （沒指定就是 root，等於維持 mkdir 當下的預設擁有者，chown 本身是
+### 無害的 no-op）→ chmod 0751 → umount。不分哪一顆碟/哪個服務一致對待
+### ——跟 harbor_user/rustfs_user 這種 rootless 服務需要從第一次開機就
+### 能直接寫入的理由一樣，統一在裝機當下就把擁有者設好，不等 runtime 的
+### install playbook 才補一次 chown。
+{% for disk in vm_extra_disks %}
+{% set dev = 'sd' + 'bcdefghijklmnopqrstuvwxyz'[loop.index0] %}
+{% set part_count = disk.partitions | length %}
+  parted -s /dev/{{ dev }} mklabel gpt{% for part in disk.partitions %} mkpart primary ext4 {{ (100 * loop.index0 // part_count) }}% {{ 100 if loop.last else (100 * loop.index // part_count) }}%{% endfor %}; \
+  partprobe /dev/{{ dev }}; \
   udevadm settle; \
-  mkfs.ext4 -F /dev/sdc1; \
-  mkdir -p /target{{ vm_harbor_mount_path }}; \
-  echo "UUID=$(blkid -s UUID -o value /dev/sdc1) {{ vm_harbor_mount_path }} ext4 defaults,nofail 0 2" >> /target/etc/fstab; \
-  mount /dev/sdc1 /target{{ vm_harbor_mount_path }}; \
-  in-target chown {{ harbor_user }}:{{ harbor_user }} {{ vm_harbor_mount_path }}; \
-  chmod 0751 /target{{ vm_harbor_mount_path }}; \
-  umount /target{{ vm_harbor_mount_path }}; \
-  parted -s /dev/sdb mklabel gpt mkpart primary ext4 0% 100%; \
-  partprobe /dev/sdb; \
-  udevadm settle; \
-  mkfs.ext4 -F /dev/sdb1; \
-  mkdir -p /target{{ vm_data_mount_path }}; \
-  echo "UUID=$(blkid -s UUID -o value /dev/sdb1) {{ vm_data_mount_path }} ext4 defaults,nofail 0 2" >> /target/etc/fstab; \
+{% for part in disk.partitions %}
+  mkfs.ext4 -F /dev/{{ dev }}{{ loop.index }}; \
+{% endfor %}
+{% for part in disk.partitions %}
+  mkdir -p /target{{ part.mount_path }}; \
+  echo "UUID=$(blkid -s UUID -o value /dev/{{ dev }}{{ loop.index }}) {{ part.mount_path }} ext4 defaults,nofail 0 2" >> /target/etc/fstab; \
+  mount /dev/{{ dev }}{{ loop.index }} /target{{ part.mount_path }}; \
+{% if part.bucket_names is defined %}
+{% for bucket in part.bucket_names %}
+  mkdir -p /target{{ part.mount_path }}/{{ bucket }}; \
+{% endfor %}
+{% endif %}
+  in-target chown{{ ' -R' if part.bucket_names is defined else '' }} {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ part.mount_path }}; \
+  chmod 0751 /target{{ part.mount_path }}; \
+  umount /target{{ part.mount_path }}; \
+{% endfor %}
+{% endfor %}
   true

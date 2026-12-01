@@ -29,15 +29,18 @@ scsi0.virtualDev = "pvscsi"
 scsi0:0.present = "TRUE"
 scsi0:0.fileName = "{{ vm_name }}.vmdk"
 scsi0:0.deviceType = "scsi-hardDisk"
-scsi0:1.present = "TRUE"
-scsi0:1.fileName = "{{ vm_name }}-data.vmdk"
-scsi0:1.deviceType = "scsi-hardDisk"
-# 第三顆碟（Harbor 用）無條件建立——裝不裝 Harbor 現在是開機後 bootstrap-services
-# 才知道的決定，build 這個當下沒有 install_harbor 這種旗標可以判斷，見
-# playbook/control-panel/debian/debian.yml 開頭的說明。
-scsi0:2.present = "TRUE"
-scsi0:2.fileName = "{{ vm_name }}-harbor.vmdk"
-scsi0:2.deviceType = "scsi-hardDisk"
+# 系統碟以外的每一顆碟（資料碟/Harbor/RustFS……），scsi0:1 開始依序往下
+# 排——全部無條件建立，不管該服務裝不裝（例如 Harbor 裝不裝是開機後
+# bootstrap-services 才知道的決定，build 這個當下沒有 install_harbor 這種
+# 旗標可以判斷，見 playbook/control-panel/debian/debian.yml 開頭的說明）。
+# 清單本身在 var/hardware/debian-{dev,production}.yml 的 vm_extra_disks
+# （見該檔案開頭的完整說明）——以後再加一顆碟，只要在那份清單多一個項目，
+# 不用回來改這個檔案。
+{% for disk in vm_extra_disks %}
+scsi0:{{ loop.index }}.present = "TRUE"
+scsi0:{{ loop.index }}.fileName = "{{ vm_name }}-{{ disk.name }}.vmdk"
+scsi0:{{ loop.index }}.deviceType = "scsi-hardDisk"
+{% endfor %}
 
 ide1:0.present = "TRUE"
 ide1:0.deviceType = "cdrom-image"

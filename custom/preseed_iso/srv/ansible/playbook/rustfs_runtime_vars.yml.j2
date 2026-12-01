@@ -1,0 +1,12 @@
+# rustfs-install.yml 要用的值——裝機前在控制節點就全部知道，這裡整份
+# 渲染好注入 ISO，rustfs-install.yml 用 vars_files 讀這個檔案，不用自己
+# 猜/寫死。跟 harbor_runtime_vars.yml 同一個道理（見該檔案自己的說明）。
+#
+# 沒有 rustfs_hostname 這種東西——這支 playbook 目前完全不碰 caddy-proxy，
+# 兩個埠都只綁 127.0.0.1，見 rustfs-install.yml 開頭的說明。
+rustfs_access_key: "{{ rustfs_access_key }}" # 從 custom/.env 的 RUSTFS_ACCESS_KEY 來，build time 就知道
+rustfs_secret_key: "{{ rustfs_secret_key }}" # 從 custom/.env 的 RUSTFS_SECRET_KEY 來
+rustfs_image: "{{ rustfs_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
+rustfs_user: "{{ rustfs_user }}"
+vm_rustfs_storage_mount_path: "{{ vm_rustfs_storage_mount_path }}"
+caddy_proxy_loopback_gateway: "{{ caddy_proxy_loopback_gateway }}" # 渲染 rustfs.caddy 的 reverse_proxy 目標要用，來自 var/caddy-proxy.yaml（跟 caddy-proxy 自己那支 playbook 用的 cidr 是同一組常數，完整說明見該檔案）

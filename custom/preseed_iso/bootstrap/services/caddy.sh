@@ -49,14 +49,20 @@ run_navigator "$CADDY_PROXY_PLAYBOOK"
 # handshake 根本沒有正常完成。
 #
 # 後來 sites.d 加了 catch-all.caddy（見該檔案自己的說明——同一個現象
-# 對真人使用者太不友善，不是只影響這支 healthcheck），裸連現在已經會
-# 正常完成 handshake、拿到 400 回應，exit 0 變成常態。exit 35 這條分支
-# 留著當防禦性後備（例如這個檢查被挪去用在還沒裝 catch-all.caddy 的
-# 情境），不是現在唯一會發生的情況——實機確認過 port 真的沒人聽
-# （connection refused）是 exit 7，跟這兩種「活著」的訊號都不一樣。
-# 這支機器上這個版本的 curl 沒有 --connect-only（純 TCP、不做 TLS 的選項，
-# 查過 curl --help all 確認這個選項根本不存在，不是漏打參數），不然會是
-# 更乾淨的做法。
+# 對真人使用者太不友善，不是只影響這支 healthcheck），但光加 catch-all
+# 還不夠：裸連（沒帶 SNI）在這台機器上同時存在 harbor.caddy/
+# forgejo.caddy/catch-all.caddy 三個 tls internal 自動化設定時，Caddy
+# 沒辦法只靠「有沒有吻合某個 site」決定證書，ServerName 是空字串時直接
+# 在 TLS 層回 internal_error alert，exit 35 照樣會發生——實機確認過。
+# 真正的根因是 Caddyfile 缺了 default_sni（見該檔案自己的說明），加上
+# 那個選項之後，裸連才會真的被導去 catch-all.caddy 走完 handshake、拿到
+# 400。exit 35 不再是「活著」的訊號，是 default_sni 沒套用成功的徵兆，
+# 不應該再當成功分支吃掉——跟這個專案一貫「修根因，不堆 resume/重試
+# 包裝」的原則一致，查到真因就該讓檢查反映真因，不是繼續容忍症狀。
+# 實機確認過 port 真的沒人聽（connection refused）是 exit 7，跟這兩種
+# 「活著」訊號不一樣。這支機器上這個版本的 curl 沒有 --connect-only
+# （純 TCP、不做 TLS 的選項，查過 curl --help all 確認這個選項根本不
+# 存在，不是漏打參數），不然會是更乾淨的做法。
 caddy_healthcheck() {
   local attempt rc
   echo "==> 確認 caddy-proxy 真的開始服務了（curl https://${WIREGUARD_CLUSTER_VM_ADDRESS}:${CADDY_PROXY_INTERNAL_PORT}/）..." >&2
@@ -65,7 +71,7 @@ caddy_healthcheck() {
     # curl 的真實 exit code 而不觸發 set -e（這個組合裡最後真正執行到的
     # 永遠是一個單純的賦值，恆成功）。
     curl -ks -o /dev/null --max-time 5 "https://${WIREGUARD_CLUSTER_VM_ADDRESS}:${CADDY_PROXY_INTERNAL_PORT}/" && rc=0 || rc=$?
-    if [ "$rc" = 0 ] || [ "$rc" = 35 ]; then
+    if [ "$rc" = 0 ]; then
       return 0
     fi
     sleep 5

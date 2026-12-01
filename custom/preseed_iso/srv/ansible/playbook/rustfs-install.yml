@@ -1,0 +1,188 @@
+---
+# RustFS 安裝 playbook——跟 caddy-proxy 一樣，這支是強制功能，不是使用者
+# 在 bootstrap-services 表單裡自己選的，每台 VM 都裝；跟 Harbor 不一樣，
+# 這支完全沒有「本機裝還是接外部既有的」這種分支。用 ansible-navigator
+# 執行（見 ansible-navigator.yml/Containerfile），跑在 VM 自己身上
+# （hosts: localhost, connection: local）。
+#
+# 已經接進 apply.sh/bootstrap-services（見 custom/preseed_iso/bootstrap/
+# services/rustfs.sh、apply.sh 的編排），也已經把 GUI（web 主控台，9001）
+# 接上 caddy-proxy 的反代（見下面「渲染 rustfs.caddy」那段、
+# srv/caddy/sites.d/rustfs.caddy.j2 自己的說明）——hostname 是表單問出來
+# 的值（跟 harbor_hostname/forgejo_hostname 同一個模式），由 rustfs.sh
+# 用 --extra-vars 傳進來，不是裝機前就知道的。
+#
+# S3 API（9000）故意還留著只綁 127.0.0.1，沒有接反代——這一輪的需求只是
+# 把主控台接上去讓人用瀏覽器管理，S3 SDK/mc 之類的用戶端要怎麼連是獨立
+# 的後續決定，見 rustfs.caddy.j2 自己的說明。
+#
+# RustFS 是 S3 相容的物件儲存（Rust 寫的，MinIO 的替代品）。資料目錄直接
+# 用 {{ vm_rustfs_storage_mount_path }}（/srv/rustfs/storage）——preseed
+# late_command 裝機時已經把這顆專用分割區格式化、chown 給 rustfs 這個
+# rootless 使用者，而且已經在底下建好 vm_rustfs_bucket_names 清單裡每個
+# bucket 對應的資料夾（見 var/hardware/debian-{dev,production}.yml 的
+# vm_extra_disks 說明）——這支 playbook 完全不用自己再建任何 bucket 資料夾，
+# 只要把容器指到這個路徑當 RUSTFS_VOLUMES。
+#
+# 全程以 rustfs 這個 rootless 專屬系統使用者的身份跑 podman（容器逃逸拿不到
+# 主機 root，也跟 harbor/caddy-proxy/forgejo 使用者彼此隔離），rootless 使用者
+# 設置那段跟 harbor-install.yml/caddy-proxy-install.yml 共用同一份
+# custom/preseed_iso/srv/ansible/playbook/rootless_podman_user_setup.yml。
+#
+# rootless_service_dirs 故意傳空清單：{{ vm_rustfs_storage_mount_path }}
+# 不在裡面——這個路徑是裝機時 late_command 自己 mkfs.ext4/mount/chown -R/
+# umount 一次搞定擁有者（preseed.cfg.j2 的通用磁碟迴圈），不是等這支
+# playbook 執行期才現場 chown，跟 harbor-install.yml 排除
+# {{ vm_harbor_mount_path }} 同一個理由。RustFS 目前也沒有像 harbor_home/
+# caddy_proxy_home 那樣另外一個落在 $HOME 外面的 bundle 目錄需要 chown——
+# 容器唯一要用的設定（access key/secret key）放在 rootless_podman_user_setup.yml
+# 已經會建好的 ~rustfs/.config/ 底下，不需要額外宣告路徑。
+#
+# 兩個埠，兩個角色：9000 是 S3 API（給 S3 SDK/mc 之類的用戶端拉推資料），
+# 9001 是 web 主控台（給人用瀏覽器管理）。兩個都只綁 127.0.0.1——跟
+# Harbor 自己的 proxy service 待遇一樣，對外路徑/TLS 之後要接 caddy-proxy
+# 再處理，這支不碰。這兩個埠號、docker-compose 範例的環境變數命名
+# （RUSTFS_*）直接查官方 repo 的 docker-compose.yml 現場確認過，不是猜的，
+# 但沒有對著真正跑起來的 RustFS 驗證過，第一次在真機上跑建議留意。
+
+- name: '在 VM 上把 RustFS 架起來（podman，rootless，S3 相容物件儲存）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/playbook/rustfs_runtime_vars.yml
+
+  vars:
+    rustfs_s3_port: 9000 # S3 API，寫死常數——跟 caddy_proxy_internal_port 待遇一樣，查官方文件得到的標準埠，不是每台 VM 不一樣的東西
+    rustfs_console_port: 9001 # web 主控台；-p 127.0.0.1:... 發布這兩個埠，caddy-proxy 透過 slirp4netns:allow_host_loopback 連這個 loopback 摸到主控台（見 caddy-proxy-install.yml/rustfs.caddy.j2 自己的說明），手動 SSH port-forward 除錯也是用這個發布
+    caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 rustfs.caddy 的 site 設定要用這個值——跟 harbor-install.yml 自己的同名常數待遇一樣，見該檔案自己的說明
+    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——只拿來組最後印出來的那行 URL，給 client 端看的值，跟 harbor-install.yml 自己的同名常數待遇一樣
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 rustfs 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ rustfs_user }}"
+        rootless_service_dirs: [] # 見本檔案開頭的說明：vm_rustfs_storage_mount_path 已經在裝機時由 late_command chown 過，這裡不用再列
+
+    # ────────────────────────── 渲染 rustfs.caddy ──────────────────────────
+    # 這個樣板裝機前故意沒有渲染（還留著 .j2 原始檔跟著整棵 srv/ 樹搬過來，
+    # 見 control-panel/debian/debian.yml 的說明）——rustfs_hostname 現在是
+    # 表單填的值，裝機當下不知道，只能等這支執行時才真正渲染，跟
+    # harbor.caddy.j2/forgejo.caddy.j2 同一個模式。寫進 caddy-proxy 的
+    # sites.d 之後，caddy-proxy 容器下次（re）start 時就會透過 import 吃到
+    # 這個新 site；擁有者會在 caddy-proxy-install.yml 自己那步的
+    # recurse: true chown 處理掉，這裡不用管。
+
+    - name: '渲染 rustfs.caddy（rustfs_hostname 是 rustfs.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到）'
+      ansible.builtin.template:
+        src: /srv/caddy/sites.d/rustfs.caddy.j2
+        dest: /srv/caddy/sites.d/rustfs.caddy
+        mode: "0644"
+
+    - name: '刪掉 rustfs.caddy.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定）'
+      ansible.builtin.file:
+        path: /srv/caddy/sites.d/rustfs.caddy.j2
+        state: absent
+
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: 'pull RustFS image'
+      ansible.builtin.command: podman pull {{ rustfs_image }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ rustfs_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: '把 access key/secret key 寫進一個獨立的 env 檔案，不直接寫進 systemd unit 的 ExecStart 指令列——跟這個專案一路的習慣一致（SSHPASS 用環境變數不用 -p、podman login 用 --password-stdin 不用 --password）：ExecStart 這行本身是 ps aux/systemctl status/journalctl 隨便都看得到的東西，密碼放這裡等於明文攤在任何能看到行程列表的人面前；--env-file 指到的這個檔案本身設成 0600、只有 rustfs 自己讀得到，podman 讀完內容直接注入容器環境變數，密碼不會經過任何指令列參數'
+      ansible.builtin.copy:
+        dest: "/home/{{ rustfs_user }}/.config/rustfs.env"
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0600"
+        content: |
+          RUSTFS_ACCESS_KEY={{ rustfs_access_key }}
+          RUSTFS_SECRET_KEY={{ rustfs_secret_key }}
+      no_log: true
+
+    - name: '建 ~rustfs/.config/systemd/user/（daemon-reload 前要先有目錄）'
+      ansible.builtin.file:
+        path: "/home/{{ rustfs_user }}/.config/systemd/user"
+        state: directory
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0750"
+
+    - name: '裝 systemd **user** unit（~rustfs/.config/systemd/user，靠 linger 開機自動起）'
+      ansible.builtin.copy:
+        dest: "/home/{{ rustfs_user }}/.config/systemd/user/rustfs.service"
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=RustFS object storage (rootless podman, S3-compatible)
+          After=network-online.target
+          RequiresMountsFor={{ vm_rustfs_storage_mount_path }}
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStartPre=-/usr/bin/podman rm -f rustfs
+          ExecStart=/usr/bin/podman run -d --name rustfs \
+            -p 127.0.0.1:{{ rustfs_s3_port }}:{{ rustfs_s3_port }} \
+            -p 127.0.0.1:{{ rustfs_console_port }}:{{ rustfs_console_port }} \
+            -v {{ vm_rustfs_storage_mount_path }}:/data:z,rw \
+            --env-file /home/{{ rustfs_user }}/.config/rustfs.env \
+            -e RUSTFS_VOLUMES=/data \
+            -e RUSTFS_ADDRESS=0.0.0.0:{{ rustfs_s3_port }} \
+            -e RUSTFS_CONSOLE_ADDRESS=0.0.0.0:{{ rustfs_console_port }} \
+            -e RUSTFS_CONSOLE_ENABLE=true \
+            {{ rustfs_image }}
+          ExecStop=/usr/bin/podman stop rustfs
+          Restart=on-failure
+          RestartSec=15
+
+          [Install]
+          WantedBy=default.target
+
+    - name: 'systemctl --user daemon-reload + enable --now rustfs.service'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ rustfs_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user enable --now rustfs.service
+
+    - name: '確認 RustFS 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——目標是 127.0.0.1，這是 loopback，不是哪個 podman network 都救得回來的東西，EE 容器自己的網路換成 ansible-builder-network 之後，127.0.0.1 在容器自己的 network namespace 裡只會指向容器自己，只能在真正的 host 上執行，跟 harbor-install.yml 那組打 127.0.0.1 的 uri task 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
+      loop:
+        - "{{ rustfs_s3_port }}"
+        - "{{ rustfs_console_port }}"
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-rustfs 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "RustFS 已就緒：https://{{ rustfs_hostname }}:{{ caddy_proxy_https_port }}（web 主控台，只能從 WireGuard 隧道連）"
+          - "S3 API 目前還只綁 127.0.0.1:{{ rustfs_s3_port }}，沒有接反代——S3 SDK/mc 之類的用戶端要連，現階段得自己開一個 SSH port-forward，這是刻意留給之後的範圍，不是漏掉"
+          - "root 帳密就是 custom/.env 的 RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY"
+          - "資料存在 {{ vm_rustfs_storage_mount_path }}（bucket 資料夾裝機時就已經建好）"
+
+    - name: '刪掉 rustfs-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；故意不刪 rustfs_runtime_vars.yml，萬一之後要加獨立的健康檢查腳本還能讀到裡面的 port 常數，見 harbor-install.yml 結尾的說明）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/rustfs-install.yml
+        state: absent

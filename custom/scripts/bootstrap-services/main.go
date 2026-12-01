@@ -67,6 +67,7 @@ type answers struct {
 	HarborUsername  string `json:"harbor_username"`
 	HarborPassword  string `json:"harbor_password"`
 	ForgejoHostname string `json:"forgejo_hostname"`
+	RustfsHostname  string `json:"rustfs_hostname"`
 }
 
 // /srv/init/software-install.sh（透過自己的 systemd unit）在背景把
@@ -262,6 +263,47 @@ func main() {
 	forgejoDnsApplyCmd.Stdout = os.Stderr
 	forgejoDnsApplyCmd.Stderr = os.Stderr
 	if err := forgejoDnsApplyCmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
+		os.Exit(1)
+	}
+
+	// RustFS 是強制功能，跟 caddy-proxy/Forgejo 同一級——跟 forgejo_hostname
+	// 一樣無條件問 hostname 就好，沒有「要不要裝」的分支。裝的順序永遠排在
+	// Forgejo 後面（見 apply.sh 的編排說明：rustfs.sh 不依賴 Harbor/
+	// caddy-proxy/Forgejo 任何東西，放在鏈尾）。
+	//
+	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname/
+	// forgejo_hostname 同一個道理：rustfs.caddy 這個樣板是
+	// rustfs-install.yml 在 VM 上才渲染的，問的當下樣板根本還不存在，沒有
+	// 「真實值」可以讀。
+	ans.RustfsHostname = "rustfs.internal"
+
+	rustfsHostnameForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("本機 RustFS 主控台要用的 hostname（caddy-proxy 後面的 vhost 名稱）").
+				Description("已經帶入預設值，直接 Enter 接受就好，或自己改。").
+				Value(&ans.RustfsHostname),
+		),
+	)
+	if err := rustfsHostnameForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(ans.RustfsHostname) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 RustFS 的 hostname，不會做任何變更")
+		os.Exit(1)
+	}
+
+	// 跟 forgejo_hostname 同一個理由、同一支腳本：這個名字不是真的 DNS
+	// record，VM 自己也要能解析它才能用。不傳 prefer-basic——RustFS 目前
+	// 只備份這個 cluster 自己的 Forgejo 資料，跟 Forgejo 一樣一律走
+	// wg-cluster，不是 wg-basic 那種多個 cluster 共用的基礎設施（見
+	// var/rustfs.yaml 的說明）。
+	rustfsDnsApplyCmd := exec.Command(dnsApplyScript, ans.RustfsHostname)
+	rustfsDnsApplyCmd.Stdout = os.Stderr
+	rustfsDnsApplyCmd.Stderr = os.Stderr
+	if err := rustfsDnsApplyCmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
 		os.Exit(1)
 	}
