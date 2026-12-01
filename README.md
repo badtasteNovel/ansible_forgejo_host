@@ -194,6 +194,10 @@ task range:build
 task range:pack
 task range:up
 ```
+## ``packer build``
+```text
+請等到build finish 並成功更新 .box 檔案才算完成，中途不可隨意關掉終端機。終端機必須完成整個前景進程，回到interactive狀態
+```
 ## ``vagrant up``
 互動詢問部分 選擇 switch attach to Hypver-v instance 選擇``External Switch``
 
