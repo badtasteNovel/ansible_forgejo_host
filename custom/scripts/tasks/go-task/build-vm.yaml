@@ -96,6 +96,16 @@ tasks:
           exit 1
         fi
 
+        # 硬體規格（CPU/記憶體/磁碟）拆成 dev/production 兩份檔案（見
+        # playbook/control-panel/debian/var/hardware/ 底下兩份檔案開頭
+        # 的說明），這裡現場問要用哪一份——--selected dev 明列預設值，
+        # 不是靜默選清單第一個選項。
+        hardware_profile=$(gum choose --header "選擇硬體規格設定（CPU/記憶體/磁碟）" --selected dev dev production)
+        if [ -z "$hardware_profile" ]; then
+          echo "錯誤：沒有選擇硬體規格" >&2
+          exit 1
+        fi
+
         # ISO 重新封裝（含修改開機參數）要花時間，而且 playbook/control-panel/debian/debian.yml
         # 裡那個 task 用 creates 判斷「本地檔案已存在就跳過」——不會管腳本
         # 或 preseed 內容有沒有變。所以在這裡先問清楚使用者的意圖：要重新
@@ -136,7 +146,8 @@ tasks:
           --extra-vars "iso_path=${iso_path}" \
           --extra-vars "peer_slot_count=${peer_slot_count}" \
           --extra-vars "vm_name=${vm_name}" \
-          --extra-vars "is_basic_host=${is_basic_host}"
+          --extra-vars "is_basic_host=${is_basic_host}" \
+          --extra-vars "hardware_profile=${hardware_profile}"
 
         echo "" >&2
         echo "VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要不要在本機裝 Harbor（還是接一個已經存在的外部 Harbor）已經由剛剛那題「要不要當 Harbor 伺服器」決定了，這支程式只會自動偵測，不會再問一次；裝好/接上之後才會接著裝 nginx-proxy。" >&2

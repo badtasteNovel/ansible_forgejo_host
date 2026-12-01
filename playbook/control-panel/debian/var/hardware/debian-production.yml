@@ -1,0 +1,11 @@
+---
+# Debian VM 的硬體規格——production 檔，給正式環境用的 VM，規格比
+# debian-dev.yml 高一級（CPU/記憶體加大、資料碟加大，系統碟維持
+# 不變）。由 debian.yml 的 vars_files: 依 hardware_profile（task
+# build:debian 的 gum choose 現場問，預設 dev，經 --extra-vars 傳入）
+# 動態載入其中一份，兩份檔案不會同時生效。
+
+vm_cpus: 4
+vm_memory_mb: 4096
+vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
+vm_disk_data_gb: 20 # 第二顆資料碟：preseed 裝機時格式化成 ext4、掛載到 vm_data_mount_path，拿來存檔案/測試用

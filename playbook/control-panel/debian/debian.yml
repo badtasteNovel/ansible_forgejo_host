@@ -46,6 +46,7 @@
     - var/forgejo.yaml
     - var/wireguard.yaml
     - var/images.yaml # 全專案服務 image 的集中宣告處，見該檔案自己開頭的說明（範圍只收這個專案自己能選版本的服務 image，EE base image/Harbor 自己綁死的子 image 不在內）
+    - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml" # CPU/記憶體/磁碟大小，依 hardware_profile 動態選擇 dev 還是 production 這兩份檔案之一（見該目錄下兩份檔案開頭的說明）；task build:debian 用 gum choose 現場問、預設 dev，經 --extra-vars 傳進來，沒傳就照這裡的 default 落在 dev
 
   vars:
     # 沒有 vm_name 的預設值——這是「這次要建的 VM 叫什麼」這種每次 build 的
@@ -58,10 +59,10 @@
     # 哪天要加第二台 VM、只改掉其中幾個地方，就會悄悄兜不起來——還真的抓到
     # 好幾處漏改的。
     vm_user: charlie
-    vm_cpus: 2
-    vm_memory_mb: 2048
-    vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
-    vm_disk_data_gb: 10 # 第二顆資料碟：preseed 裝機時格式化成 ext4、掛載到 vm_data_mount_path，拿來存檔案/測試用
+    # vm_cpus/vm_memory_mb/vm_disk_system_gb/vm_disk_data_gb 不在這裡——
+    # 拆到 var/hardware/debian-dev.yml、var/hardware/debian-production.yml
+    # 兩份檔案，由上面的 vars_files: 依 hardware_profile 動態載入其中一份
+    # （見該目錄下兩份檔案開頭的說明）。
     vm_data_mount_path: "/data"
     vm_ssh_port: 52222 # 不用預設 22，躲開公開掃描，也避開跟其他服務（例如之後可能裝的 Kubernetes/Cilium）的 port 衝突
 
