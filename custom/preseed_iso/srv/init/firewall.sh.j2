@@ -127,9 +127,23 @@ ufw allow from {{ lan_subnet }} to any port {{ caddy_proxy_internal_http_port }}
 # 10.90.0.0/24 只有這台 VM 自己的 EE 容器會連上去，沒有任何外部（其他
 # cluster 節點、網際網路）摸得到它，但仍然維持「只開到實際要用的那個
 # port」的原則，不因為來源網路本身風險低就整個網段開放。
+#
+# **實機撞過（真正讓 caddy-proxy-install.yml 卡住的 bug）**：force-https
+# 加進來的時候，上面幫 {{ lan_subnet }}/wg-cluster/wg-basic 都補了一條
+# {{ caddy_proxy_internal_http_port }} 的 ufw 規則，但這條 10.90.0.0/24
+# 的規則漏補——只開了 {{ caddy_proxy_internal_port }}（8443），沒開
+# {{ caddy_proxy_internal_http_port }}（8080）。caddy-proxy-install.yml
+# 自己的第二個 wait_for（檢查 8080 這個 force-https listener）是從 EE
+# 容器（10.90.0.0/24）發起連線，少這條規則的話封包被 ufw 預設 deny 擋掉
+# ——不是 reject（沒有 RST），是單純丟棄，wait_for 連不上也拿不到立刻
+# 失敗的訊號，只能乾等到自己的 timeout（300 秒）才真正報錯，表現上就是
+# 整支 playbook「卡住」不動，不是真的掛死。跟上面 8443 那條一樣的理由，
+# 一次補齊、不是只為了這次撞到的健康檢查開。
 ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }} port {{ caddy_proxy_internal_port }} proto tcp
+ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }} port {{ caddy_proxy_internal_http_port }} proto tcp
 {% if is_basic_host %}
 ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_proxy_internal_port }} proto tcp
+ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_proxy_internal_http_port }} proto tcp
 {% endif %}
 
 # caddy-proxy 是 rootless 使用者，容器對外發布的埠（podman -p，實際在主機

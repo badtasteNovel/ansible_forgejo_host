@@ -69,6 +69,14 @@ set -euo pipefail
 # 假設 VM 是照這個專案的標準流程裝出來的，不是什麼情況都要自己補一次防禦
 # 性判斷（跟這個專案「壞了就重建，不加恢復性程式碼」的一貫做法一致）。
 
+# su（沒加 -/--login）會把呼叫端當下的 cwd 原樣帶給新開的 forgejo
+# shell；forgejo-volume-sync.service 的 WorkingDirectory 預設是 /，不會
+# 踩到這個問題，但如果有人手動 cd 進這支腳本自己所在的目錄（root:root
+# 700，forgejo 進不去）再執行，下面兩次 su 都會在 chdir 這一步失敗——跟
+# /srv/scripts/podman/ps.sh 撞過的同一個問題，同樣不改目錄權限，改成腳本
+# 自己先切到每個使用者都能進去的 /。
+cd /
+
 FORGEJO_USER="forgejo"
 FORGEJO_RUNTIME_DIR="/run/user/$(id -u "$FORGEJO_USER")"
 
