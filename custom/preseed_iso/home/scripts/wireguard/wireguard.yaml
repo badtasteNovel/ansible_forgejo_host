@@ -8,7 +8,7 @@ version: '3'
 # add/remove 本身都只是「問清楚要對哪個網段、哪個 peer 做事」，真正的
 # 邏輯（產生金鑰、改 .conf、wg syncconf）都在對應的 .sh 裡，這裡不重複
 # 寫。join 沒有「選網段」這一步——目前只有 basic 有「加入」這個概念
-# （cluster 的 peer 是從控制端用 playbook/wsl/add-peer.yml 加的，不是
+# （cluster 的 peer 是從控制端用 playbook/windows/add-peer.yml 加的，不是
 # VM 自己跑腳本加入自己），直接呼叫 join.sh 就好。
 #
 # 這份檔案跟它要用到的 task/gum 兩個工具，都沒有實機跑過。

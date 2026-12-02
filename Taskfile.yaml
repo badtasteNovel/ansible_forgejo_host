@@ -62,17 +62,13 @@ tasks:
         # 第一次呼叫常會印一次性的 lecture 提示文字（"We trust you have
         # received..."），這段文字夾在正常的密碼提示前面時，Ansible 解析
         # become 密碼提示的邏輯偶爾會卡住、不是報錯而是整個不動——實測遇過
-        # 卡在 playbook 裡第一個 become: true 的 task（確保 /etc/wireguard/
-        # 存在那個），手動跑一次 sudo 之後重跑就正常，這裡把那個手動步驟
-        # 直接內建進來，不用每次卡住都靠使用者自己發現、自己補。
+        # 卡在 playbook/wsl/connect.yml 裡第一個 become: true 的 task
+        # （確保 /etc/wireguard/ 存在那個），手動跑一次 sudo 之後重跑就
+        # 正常，這裡把那個手動步驟直接內建進來，不用每次卡住都靠使用者自己
+        # 發現、自己補。只有這個正式環境的 task 需要——task range:add-peer
+        # 完全不會碰本機的 become，不需要這一步。
         sudo -v
 
-        # 這支 task 假設目前這台機器一定是 WSL2（放在 playbook/wsl/ 底下
-        # 就是為了這個情境寫的，不再現場偵測 cmd.exe/wslpath 存不存在、也
-        # 不再透過 is_wsl2 這個參數讓 add-peer.yml 整段原生 Windows 的邏輯
-        # 可以被跳過——跟 WireGuard 本身是必選項、沒有 enable_wireguard
-        # 這種 toggle 是同一個道理。
-        #
         # 整支 task 最先做的事就是先確認 task windows:test 能連得上（SSH 到
         # 本機 Windows）——連不上就直接擋下來、不進入後面的互動輸入（VM
         # IP、選 VM），不要問完一輪才在最後失敗，浪費你的時間。
@@ -107,21 +103,47 @@ tasks:
           exit 1
         fi
 
-        # .conf 已存在要不要覆蓋的確認，搬進 playbook 裡用 ansible.builtin.pause
-        # 處理了——存不存在現在要透過 SSH 連上 Windows 才查得到，Taskfile 這邊
-        # 沒有管道可以在跑 ansible-playbook 之前先問。
+        # 原生 Windows 這次要動態加入的那組 peer，配給它的 WireGuard 內部
+        # 位址現場問——不寫死在 playbook 裡，因為同一台 VM 可能先前已經用
+        # 其他位址加過其他機器，使用者自己知道目前用到哪裡、想配哪個比較
+        # 清楚。預設帶 10.105.0.3（VM 自己是 .1、WSL2 固定是 .2，見
+        # wireguard_keys/wsl_peer.yml），直接 Enter 用預設值就好。
+        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value '10.105.0.3')
+        if [ -z "$windows_peer_address" ]; then
+          echo "錯誤：WireGuard 內部位址不能是空的" >&2
+          exit 1
+        fi
+
+        # 正式環境的 sshd 只監聽 WireGuard 位址（見 preseed.cfg.j2 的
+        # ssh.socket 覆寫），要先讓 WSL2 自己接通隧道，後面
+        # playbook/windows/add-peer.yml 才有路可以 SSH 進 VM——這支
+        # playbook/wsl/connect.yml 獨立拆出來，只做這一件事（見該檔案
+        # 開頭的說明），跟 add-peer.yml 完全不相關的「幫 Windows 動態
+        # 註冊」邏輯分開。
         #
-        # 分開傳好幾個 --extra-vars，不要塞進同一個用空白分隔的字串——Windows
-        # 使用者名稱可能帶空白（例如 "John Doe"），空白分隔的 key=value 寫法
-        # 在這種情況下會直接解析錯誤，每個各自用自己的引號包起來就沒事。
-        #
-        # --ask-become-pass：這支 playbook 是目前唯一一支會動到「執行 Ansible
-        # 這台機器自己」系統設定的 playbook（寫 /etc/wireguard/wg0.conf、
-        # wg-quick up 都要 become: true），如果這台機器的 sudo 不是 NOPASSWD，
-        # 沒有這個旗標 Ansible 會直接丟 "sudo: a password is required" 失敗；
-        # 這裡就是在本機跑、本來就能互動，問一次密碼很合理，不需要額外存起來。
-        ansible-playbook playbook/wsl/add-peer.yml \
-          -i inventory/windows.ini \
+        # --ask-become-pass：connect.yml 要寫本機的 /etc/wireguard/wg0.conf、
+        # 跑 wg-quick up，都要 become: true；如果這台機器的 sudo 不是
+        # NOPASSWD，沒有這個旗標 Ansible 會直接丟 "sudo: a password is
+        # required" 失敗——這裡就是在本機跑、本來就能互動，問一次密碼很
+        # 合理，不需要額外存起來。
+        ansible-playbook playbook/wsl/connect.yml \
           --ask-become-pass \
           --extra-vars "vm_endpoint_ip=${vm_ip}" \
           --extra-vars "vm_name=${vm_name}"
+
+        # 這裡才真正呼叫「幫 Windows 動態註冊」的那支 playbook——跟
+        # task range:add-peer 呼叫的是逐字相同的檔案（playbook/windows/
+        # add-peer.yml 本身完全不知道 is_dev 是什麼），差異只在這裡傳的
+        # keys_dir/driving_ssh_target/driving_known_hosts_path 三個值：
+        # 正式環境走剛剛接通的隧道（10.105.0.1），用 connect.yml 剛寫好的
+        # 那份持久化 known_hosts。不需要 --ask-become-pass——這支 playbook
+        # 完全不碰本機的 become，SSH 到 VM 上用的是 charlie 自己的
+        # NOPASSWD sudo，跟本機權限無關。
+        ansible-playbook playbook/windows/add-peer.yml \
+          -i inventory/windows.ini \
+          --extra-vars "vm_endpoint_ip=${vm_ip}" \
+          --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "windows_peer_address=${windows_peer_address}" \
+          --extra-vars "keys_dir=$(pwd)/custom/generated/keys" \
+          --extra-vars "driving_ssh_target=10.105.0.1" \
+          --extra-vars "driving_known_hosts_path=$(pwd)/custom/generated/keys/known-hosts/known_hosts"

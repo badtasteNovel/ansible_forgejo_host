@@ -1,0 +1,275 @@
+---
+# 把原生 Windows 動態加入某台 VM 的 WireGuard 點對點網路（VM 用 --extra-vars
+# "vm_name=..." 指定，task add-peer/task range:add-peer 會從已經 build 過的 VM
+# 裡讓你選）。這支 playbook 刻意做得非常單純、不分 production/靶場兩套邏輯：
+# 完全不知道 is_dev 是什麼，只單純接受幾個外部參數——要連哪裡（driving_ssh_target/
+# driving_known_hosts_path）、要讀哪份金鑰目錄（keys_dir）——兩邊呼叫的是逐字
+# 相同的檔案，差異全部收斂在呼叫端（Taskfile）決定要傳什麼值進來。
+#
+# 現場產生一組全新的 WireGuard 身分（keypair + PresharedKey），透過
+# driving_ssh_target 這個位址 SSH 進 VM（charlie 身分，VM 端 NOPASSWD sudo），
+# 用 `wg set` 即時註冊到 VM 正在跑的 wg-cluster 介面上（不改 /etc/wireguard/
+# cluster/wg-cluster.conf 檔案本身——純 run-time 生效，VM 重開機後這個動態加
+# 的 peer 會消失，需要的話重跑一次就好，這是刻意接受的取捨），再產生一份
+# WireGuard for Windows 可以直接「Import tunnel(s) from file」的標準 .conf，
+# 放進 Windows 原生環境的 <家目錄>\.wireguard\<vm_name>.conf——你自己手動在
+# WireGuard for Windows 裡匯入這個檔案、按下啟用，原生 Windows 這邊就接通了。
+#
+# driving_ssh_target/driving_known_hosts_path 這兩個值由呼叫端決定，原因：
+# - task add-peer（正式環境）：sshd 只監聽 WireGuard 位址（見 preseed.cfg.j2
+#   的 ssh.socket 覆寫），所以呼叫前要先跑 playbook/wsl/connect.yml 接通 WSL2
+#   自己的隧道，driving_ssh_target 傳 10.105.0.1（WireGuard 位址），
+#   driving_known_hosts_path 傳 connect.yml 寫好的那份持久化 known_hosts。
+# - task range:add-peer（本機 Vagrant/Hyper-V 靶場）：sshd 本來就開放
+#   lan_subnet（is_dev=true，見 preseed.cfg.j2），不需要接通任何隧道，
+#   driving_ssh_target 直接傳 vm_endpoint_ip（LAN IP），driving_known_hosts_path
+#   傳 /dev/null（靶場 VM 是拋棄式的，host key 常換，現場 accept-new，不持久化
+#   ——跟 task ssh:range 的作法一致）。
+# 這支 playbook 本身完全不關心「為什麼」會拿到這兩個值，純粹照給定的值連過去。
+#
+# 跟 driving_ssh_target 不是同一個值的是 vm_endpoint_ip——這是 VM 真正的
+# LAN DHCP IP，無論正式環境還是靶場都要傳，給 Windows 自己的 .conf 當
+# Endpoint 用（Windows 之後是真的要連這個位址做 WireGuard handshake，不是
+# driving_ssh_target 那個「這次 playbook 執行時拿來跑 wg set 的管道」）。
+# 正式環境這兩個值不一樣（driving_ssh_target 是 10.105.0.1，vm_endpoint_ip
+# 是 LAN IP）；靶場這兩個值剛好相同（都是 vm_endpoint_ip），純屬巧合，不是
+# 這兩個變數本來就該是同一件事。
+#
+# 原生 Windows 那一段走的是真正的 SSH 連線（hosts: windows，見
+# inventory/windows.ini），不是透過 WSL2 掛載的 /mnt/c/...（DrvFS）直接寫
+# 檔案：Windows 家目錄用 $env:USERPROFILE 現場查（Windows 原生路徑，用 \，
+# 不是 WSL2 掛載路徑的 /），檔案操作全部用 ansible.windows.*/community.windows.*
+# 模組。
+#
+# 叫做 add-peer 而不是 agent，是刻意的：這台機器只是被加進 WireGuard 的點對點
+# 網路，不代表它會變成某個 cluster（例如 k3s）裡聽 VM 指揮的 agent 節點——目前
+# 這個專案根本還沒佈署任何 cluster，純粹是 WireGuard 的用詞選擇問題。
+#
+# VM 自己的身分（WireGuard 金鑰、SSH host key）只歸 playbook/control-panel/debian/debian.yml
+# 管——那支 playbook 只負責產生原始金鑰材料，不組任何「可以直接拿來連線用」的
+# 設定檔。如果 VM 的金鑰還不存在（代表 control-panel 從來沒跑過），這裡會直接
+# 報錯，請先跑一次 task build:debian，而不是在這裡偷偷補一個出來。
+#
+# 這支 playbook 不需要 become/sudo——所有會用到特權的操作（寫 /etc/wireguard、
+# wg-quick up）都是 playbook/wsl/connect.yml 的事，這裡只是 SSH 到遠端
+# VM 上用 charlie 自己的 NOPASSWD sudo 跑指令，跟本機的權限完全無關。
+
+- name: '動態幫原生 Windows 加入某台 VM 的 WireGuard 點對點網路'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    vm_user: charlie
+    vm_ssh_port: 52222
+    identity_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519" # SSH 進 VM 動態註冊 Windows 要用，跟原生 Windows 之後複製過去用的是同一把
+    wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
+    wireguard_cluster_vm_address: "10.105.0.1" # VM 在 WireGuard 內部網段自己的位址，固定常數，跟 is_dev 無關
+    wireguard_cluster_listen_port: 51820
+    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
+
+  tasks:
+    - name: "把這個 play 自己的 vars 轉成 fact（play 層級的 vars 只在這個 play 自己範圍內有效，不會進 hostvars——hosts=windows 那個 play 要透過 hostvars['localhost'] 讀到這幾個值，必須先在這裡用 set_fact 提升成真正附著在 localhost 身上的 fact，不然會噴 AnsibleUndefinedVariable：has no attribute）"
+      ansible.builtin.set_fact:
+        vm_user: "{{ vm_user }}"
+        vm_ssh_port: "{{ vm_ssh_port }}"
+        wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"
+        wireguard_cluster_listen_port: "{{ wireguard_cluster_listen_port }}"
+        windows_peer_address: "{{ windows_peer_address }}"
+        keys_dir: "{{ keys_dir }}"
+
+    - name: '確認有指定必要的參數（keys_dir/driving_ssh_target/driving_known_hosts_path 由呼叫端——task add-peer 或 task range:add-peer——決定，見本檔開頭的說明）'
+      ansible.builtin.assert:
+        that:
+          - vm_endpoint_ip is defined
+          - vm_endpoint_ip | length > 0
+          - vm_name is defined
+          - vm_name | length > 0
+          - windows_peer_address is defined
+          - windows_peer_address | length > 0
+          - keys_dir is defined
+          - keys_dir | length > 0
+          - driving_ssh_target is defined
+          - driving_ssh_target | length > 0
+          - driving_known_hosts_path is defined
+          - driving_known_hosts_path | length > 0
+        fail_msg: "請用 --extra-vars 指定 vm_endpoint_ip、vm_name、windows_peer_address、keys_dir、driving_ssh_target、driving_known_hosts_path，或直接跑 task add-peer/task range:add-peer 讓它自動帶好這些值"
+
+    - name: '確認 VM 自己的 WireGuard 金鑰已經存在（VM 的身分只歸 control-panel/debian/debian.yml 管，這裡不幫忙產生）'
+      ansible.builtin.stat:
+        path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub"
+      register: wireguard_vm_pubkey_stat
+
+    - name: '擋下「VM 金鑰還不存在」的情況'
+      ansible.builtin.assert:
+        that: wireguard_vm_pubkey_stat.stat.exists
+        fail_msg: "找不到 {{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub，請先跑過一次 task build:debian（或 ansible-playbook playbook/control-panel/debian/debian.yml）"
+
+    - name: '讀取 VM 的 WireGuard 公鑰'
+      ansible.builtin.slurp:
+        src: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub"
+      register: wireguard_vm_public_key_raw
+
+    - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
+      ansible.builtin.stat:
+        path: "{{ ssh_host_key_path }}.pub"
+      register: vm_ssh_host_pubkey_stat
+
+    - name: '擋下「VM host key 還不存在」的情況'
+      ansible.builtin.assert:
+        that: vm_ssh_host_pubkey_stat.stat.exists
+        fail_msg: "找不到 {{ ssh_host_key_path }}.pub，請先跑過一次 task build:debian"
+
+    - name: '讀取 VM 的 SSH host 公鑰'
+      ansible.builtin.slurp:
+        src: "{{ ssh_host_key_path }}.pub"
+      register: vm_ssh_host_pubkey_raw
+
+    # ---------- 動態產生+註冊一組全新的身分，透過 driving_ssh_target SSH 進 VM ----------
+    # 私鑰/PSK 只活在這次 playbook 執行的記憶體裡（registered 變數，no_log: true
+    # 蓋住輸出），從頭到尾不落地任何本機檔案。
+
+    - name: '產生原生 Windows 專用的全新 WireGuard 私鑰'
+      ansible.builtin.command: wg genkey
+      register: windows_peer_private_key_result
+      changed_when: false
+      no_log: true
+
+    - name: '算出對應的公鑰'
+      ansible.builtin.shell: "echo '{{ windows_peer_private_key_result.stdout }}' | wg pubkey"
+      args:
+        executable: /bin/bash
+      register: windows_peer_public_key_result
+      changed_when: false
+      no_log: true
+
+    - name: '產生這組專用的 PresharedKey'
+      ansible.builtin.command: wg genpsk
+      register: windows_peer_psk_result
+      changed_when: false
+      no_log: true
+
+    - name: "查詢 VM 上 wg-cluster 目前的 peer 清單（找出 {{ windows_peer_address }} 這個使用者指定的位址之前有沒有被佔用——重跑 task add-peer、兩次指定同一個位址時，之前留下的舊 Windows peer 如果 VM 沒有重開機、還活著，要先移除才能換成新的一組，不然同一個位址會被兩組身分同時宣稱）"
+      ansible.builtin.command: >
+        ssh -o UserKnownHostsFile={{ driving_known_hosts_path }}
+        -o StrictHostKeyChecking=accept-new
+        -p {{ vm_ssh_port }}
+        -i {{ identity_path }}
+        {{ vm_user }}@{{ driving_ssh_target }}
+        sudo wg show wg-cluster allowed-ips
+      changed_when: false
+      register: wg_cluster_allowed_ips
+
+    - name: "找出目前佔用 {{ windows_peer_address }} 的舊 peer 公鑰（如果有）"
+      ansible.builtin.set_fact:
+        windows_peer_stale_lines: "{{ wg_cluster_allowed_ips.stdout_lines | select('search', windows_peer_address ~ '/32$') | list }}"
+
+    - name: '移除舊的 Windows peer（如果有找到）——不能讓舊、新兩組同時宣稱同一個位址'
+      ansible.builtin.command: >
+        ssh -o UserKnownHostsFile={{ driving_known_hosts_path }}
+        -o StrictHostKeyChecking=accept-new
+        -p {{ vm_ssh_port }}
+        -i {{ identity_path }}
+        {{ vm_user }}@{{ driving_ssh_target }}
+        sudo wg set wg-cluster peer {{ windows_peer_stale_lines[0].split('\t')[0] }} remove
+      when: windows_peer_stale_lines | length > 0
+      changed_when: true
+
+    - name: '透過 driving_ssh_target SSH 進 VM，把這組新身分即時註冊到正在跑的 wg-cluster 介面（wg set，不改 wg-cluster.conf 檔案本身——純 run-time 生效，VM 重開機後會消失，需要的話重跑一次 task add-peer 就好，這是刻意接受的取捨；PresharedKey 用 /dev/stdin 傳，不落地成任何一邊的檔案）'
+      ansible.builtin.shell: >
+        echo '{{ windows_peer_psk_result.stdout }}' | ssh -o UserKnownHostsFile={{ driving_known_hosts_path }}
+        -o StrictHostKeyChecking=accept-new
+        -p {{ vm_ssh_port }}
+        -i {{ identity_path }}
+        {{ vm_user }}@{{ driving_ssh_target }}
+        "sudo wg set wg-cluster peer {{ windows_peer_public_key_result.stdout }} preshared-key /dev/stdin allowed-ips {{ windows_peer_address }}/32"
+      args:
+        executable: /bin/bash
+      no_log: true
+      changed_when: true
+
+    - name: '載入 custom/.env（SSH 連線到原生 Windows 用的密碼備援，見 inventory/group_vars/windows.yml 開頭說明——跟上面幫 Windows 註冊 peer 這件事本身無關，是連到 Windows 這個 play 本來就需要的前提）'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../custom/.env"
+
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg:
+          - "原生 Windows 的新 peer（{{ windows_peer_address }}）已經即時註冊到 VM 上，接下來看 hosts: windows 那個 play 的輸出。"
+
+- name: '把原生 Windows 加進 VM 的 WireGuard 點對點網路（走 SSH，不用 /mnt/c/... 掛載路徑）'
+  hosts: windows
+  gather_facts: false
+
+  vars:
+    vm_user: "{{ hostvars['localhost'].vm_user }}"
+    vm_ssh_port: "{{ hostvars['localhost'].vm_ssh_port }}"
+    wireguard_cluster_vm_address: "{{ hostvars['localhost'].wireguard_cluster_vm_address }}"
+    wireguard_cluster_listen_port: "{{ hostvars['localhost'].wireguard_cluster_listen_port }}"
+    windows_peer_address: "{{ hostvars['localhost'].windows_peer_address }}"
+    keys_dir: "{{ hostvars['localhost'].keys_dir }}"
+
+  tasks:
+    - name: '部署 WireGuard .conf + SSH 金鑰 + known_hosts 到原生 Windows'
+      block:
+        - name: '查詢 Windows 原生的使用者家目錄（取代舊版 WSL2 端用 cmd.exe + wslpath 算 DrvFS 路徑的做法）'
+          ansible.windows.win_shell: echo $env:USERPROFILE
+          register: windows_profile_result
+          changed_when: false
+
+        - name: '算出 Windows 原生路徑（用 \，不是 WSL2 掛載路徑的 /）'
+          ansible.builtin.set_fact:
+            windows_home_path: "{{ windows_profile_result.stdout | trim }}"
+
+        - name: '算出 .conf 的完整路徑'
+          ansible.builtin.set_fact:
+            windows_conf_path: "{{ windows_home_path }}\\.wireguard\\{{ vm_name }}.conf"
+
+        - name: '確保 Windows 那邊的 .wireguard\ 存在'
+          ansible.windows.win_file:
+            path: "{{ windows_home_path }}\\.wireguard"
+            state: directory
+
+        - name: '寫 WireGuard for Windows 可以直接 Import tunnel(s) from file 的 .conf（跟 wg-quick 用的是同一種格式）——每次都是這次 playbook 剛產生的全新身分，直接覆蓋，不問、不保留舊檔：舊的那組已經在上面被從 VM 移除，留著舊 .conf 只會讓人誤用一組已經失效的身分'
+          ansible.windows.win_template:
+            src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg0.conf.j2"
+            dest: "{{ windows_conf_path }}"
+          vars:
+            wireguard_private_key: "{{ hostvars['localhost'].windows_peer_private_key_result.stdout }}"
+            wireguard_agent_address: "{{ windows_peer_address }}"
+            wireguard_peer_public_key: "{{ (hostvars['localhost'].wireguard_vm_public_key_raw.content | b64decode).strip() }}"
+            wireguard_preshared_key: "{{ hostvars['localhost'].windows_peer_psk_result.stdout }}"
+            wireguard_vm_address: "{{ wireguard_cluster_vm_address }}"
+            wireguard_listen_port: "{{ wireguard_cluster_listen_port }}"
+            wireguard_endpoint_ip: "{{ vm_endpoint_ip }}"
+
+        - name: '確保 Windows 那邊的 .ssh\ 存在'
+          ansible.windows.win_file:
+            path: "{{ windows_home_path }}\\.ssh"
+            state: directory
+
+        - name: '算出這次要用的私鑰檔名（純隨機字串，不重複用同一個檔名，也不用 vm_name/vm_user 當識別符——這些資訊金鑰檔案自己的 comment 欄位就有了，檔名不需要重複塞一次）——實測在某台 Windows 機器上遇過「同一個檔名被反覆覆寫後，ssh.exe 讀出來的內容跟檔案實際內容對不上」的詭異現象（md5sum/ssh-keygen -y 確認檔案內容正確，但 ssh.exe 原生讀取卻拿到舊內容），換成每次都用全新檔名寫入從根本避開這個問題，不用繼續猜是不是防毒/EDR 軟體在對「一直被覆寫的私鑰檔案」做什麼特殊處理。舊檔案不自動清，單純留著（不影響使用，要清自己手動清）。用 ansible.builtin.password 搭配 /dev/null 產生隨機字串，不用額外裝 collection'
+          ansible.builtin.set_fact:
+            windows_key_filename: "{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars='ascii_lowercase,digits') }}"
+
+        - name: '複製 charlie 的 client 私鑰（SSH 認證只需要私鑰，公鑰只有 VM 的 authorized_keys 跟本機 custom/generated/keys/ 需要留底，client 端不需要再放一份；這把跟 WSL2 自己用的是同一把——SSH 身分跟 WireGuard 身分是兩件獨立的事，SSH 可以共用、WireGuard 不能）'
+          ansible.windows.win_copy:
+            src: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519"
+            dest: "{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}"
+
+        - name: '把 VM 的 host key fingerprint 加進/更新 Windows 原生環境真正的 known_hosts（不是複製一份獨立檔案，是直接處理這一行；用 regexp 比對同一個 [IP]:port 開頭的舊行、整行換掉，不是單純比對整行文字完全一樣——VM 重新 build 會換一把新的 host key，沒有 regexp 的話 win_lineinfile 只能判斷「這行文字存不存在」，舊行文字跟新行不一樣，只會一直往後 append、不會清掉舊行，同一個 host 會累積出好幾把不同的 fingerprint，之後 ssh 連線會被「REMOTE HOST IDENTIFICATION HAS CHANGED」卡住，也不會動到裡面其他主機原本的紀錄）'
+          community.windows.win_lineinfile:
+            path: "{{ windows_home_path }}\\.ssh\\known_hosts"
+            regexp: '^\[{{ wireguard_cluster_vm_address | regex_escape }}\]:{{ vm_ssh_port }} '
+            line: "[{{ wireguard_cluster_vm_address }}]:{{ vm_ssh_port }} {{ (hostvars['localhost'].vm_ssh_host_pubkey_raw.content | b64decode).strip() }}"
+            create: true
+
+        - name: '印出 Windows 那邊還要做的事'
+          ansible.builtin.debug:
+            msg:
+              - "原生 Windows 這次拿到的新 peer 位址是 {{ windows_peer_address }}（已經即時註冊到 VM 上）。"
+              - "WireGuard 設定檔：{{ windows_conf_path }}——打開 WireGuard for Windows，Import tunnel(s) from file 選這個檔案，按 Activate 就接通了。"
+              - "SSH 私鑰：{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}"
+              - "VM 的 fingerprint 已經加進 {{ windows_home_path }}\\.ssh\\known_hosts（原本裡面其他主機的紀錄沒有被動到）"

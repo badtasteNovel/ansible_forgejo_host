@@ -94,19 +94,14 @@ tasks:
           exit 1
         fi
 
-        # 這台 VM 一定會被設成 WireGuard server，這不是選用功能——這裡只問
-        # 要新增幾個匿名的 peer 位置（金鑰先產生好，還沒被任何機器用）。
-        # 「把目前這台機器認領成 peer」刻意不在這裡問、也不在這裡做——認領
-        # 需要填 VM 的 Endpoint（真實 IP），但這個當下 VM 根本還沒開機，
-        # 不可能知道 IP。等 VM 建好、開機、查到 IP 之後，另外跑 task add-peer。
-        peer_slot_count=$(gum input --header '請輸入有幾個wireguard peer 位置')
-        if [ -z "$peer_slot_count" ]; then
-          peer_slot_count=0
-        fi
-        if ! [[ "$peer_slot_count" =~ ^[0-9]+$ ]]; then
-          echo "錯誤：peer 數量必須是非負整數" >&2
-          exit 1
-        fi
+        # 這台 VM 一定會被設成 WireGuard server，這不是選用功能——debian.yml
+        # 會無條件固定產生一組「WSL2 專用」的身分（見 wireguard_keys/
+        # wsl_peer.yml），這裡不需要再問要生成幾個匿名 peer 位置：之後任何
+        # 其他機器都是透過 WSL2 接通的隧道動態加入（見 playbook/wsl/
+        # add-peer.yml），不是 build 時就要決定好的數字。「把目前這台機器
+        # 認領成 peer」刻意不在這裡問、也不在這裡做——這個動作需要填 VM 的
+        # Endpoint（真實 IP），但這個當下 VM 根本還沒開機，不可能知道 IP。
+        # 等 VM 建好、開機、查到 IP 之後，另外跑 task add-peer。
 
         # 硬體規格（CPU/記憶體/磁碟）拆成 dev/production 兩份檔案（見
         # playbook/control-panel/debian/var/hardware/ 底下兩份檔案開頭
@@ -156,7 +151,6 @@ tasks:
         # lookup('env', ...) 讀，跟 hypervisor_password 的做法一致。
         ansible-playbook "$build_path" \
           --extra-vars "iso_path=${iso_path}" \
-          --extra-vars "peer_slot_count=${peer_slot_count}" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "hardware_profile=${hardware_profile}" \

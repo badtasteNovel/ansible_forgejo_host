@@ -1,0 +1,11 @@
+" cat 看 ~/scripts/Taskfile.yaml 正常、vim 看卻亂碼：vim 啟動時用的是當下
+" shell 繼承到的 locale（SSH client 預設會把自己的 LANG/LC_* 轉發過去，見
+" sshd_config 的 AcceptEnv LANG LC_*），不是這台 VM debian-installer/locale
+" 裝好、真的 generate 過的 en_US.UTF-8；client 轉過去的 locale 字串如果這台
+" VM 根本沒 generate（例如不是 en_US.UTF-8），setlocale() 會失敗，vim 的
+" encoding/fileencodings 偵測跟著跑偏，把本來是 UTF-8 的位元組誤判成別的
+" 編碼顯示——cat 不受影響，因為它只是原封不動吐位元組，不靠 locale 判斷
+" 字元編碼。這裡直接寫死 utf-8，不管登入時繼承到哪個 locale 都一致。
+" /etc/vim/vimrc（Debian 套件自帶，不要改那份）本身就會 source 這個檔案。
+set encoding=utf-8
+set fileencodings=utf-8,latin1

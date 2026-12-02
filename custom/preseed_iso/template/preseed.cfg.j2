@@ -126,7 +126,7 @@ tasksel tasksel/first multiselect standard
 ### 的 bucket 資料夾（forgejo_db_data 那半用 pg_dump，不需要 rsync）——
 ### 同樣是主機本身常駐執行的排程，不是透過 EE 容器跑，跟 rclone 同一個
 ### 理由裝在這裡，不是裝進 Containerfile。
-d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl rclone rsync{{ ' hyperv-daemons' if is_dev else '' }}
+d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim htop uidmap network-manager acl rclone rsync{{ ' hyperv-daemons' if is_dev else '' }}
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
@@ -243,6 +243,15 @@ d-i preseed/late_command string \
   cp -r /cdrom/home/scripts /target/home/{{ vm_user }}/scripts; \
   chmod -R 700 /target/home/{{ vm_user }}/scripts; \
   in-target chown -R {{ vm_user }}:{{ vm_user }} /home/{{ vm_user }}/scripts; \
+### cp -r /cdrom/etc/. /target/etc/ 只會新增/覆蓋 cdrom/etc 底下存在的那些
+### 路徑（目前只有 vim/vimrc.local），不會動到 /target/etc 底下其他既有
+### 檔案——修的是「cat 看 Taskfile.yaml 正常、vim 看卻亂碼」：vim 用繼承
+### 到的 locale（SSH client 轉發過來的 LANG/LC_*）決定 encoding，不是這台
+### VM 自己 generate 的 en_US.UTF-8，轉發過去的 locale 若沒 generate 過，
+### setlocale() 失敗、vim 的編碼偵測跟著跑偏；cat 不受影響，因為它不靠
+### locale 判斷編碼。完整說明見 custom/preseed_iso/etc/vim/vimrc.local。
+  cp -r /cdrom/etc/. /target/etc/; \
+  chmod 644 /target/etc/vim/vimrc.local; \
   sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /target/etc/ssh/sshd_config; \
   sed -i '/^Port /d' /target/etc/ssh/sshd_config; \
   echo 'Port {{ ssh_port }}' >> /target/etc/ssh/sshd_config; \

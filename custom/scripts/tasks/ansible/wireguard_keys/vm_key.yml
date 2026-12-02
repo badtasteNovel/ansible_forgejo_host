@@ -1,10 +1,11 @@
 ---
 # 只產生 VM 自己的 WireGuard 金鑰對，跟 peer 金鑰完全分開——VM 一定需要自己
-# 的身分，不管現在有沒有任何 peer 存在；peer 金鑰的產生/數量是完全獨立的事，
-# 見 generate_one_peer_slot.yml/claim_peer.yml。playbook/control-panel/debian/debian.yml
-# 跟 playbook/wsl/add-peer.yml 都會呼叫這個檔案（add-peer.yml 需要先知道 VM
-# 的公鑰才能組出自己的 wg0.conf，即使 control-panel 還沒跑過也一樣）——
-# idempotent，不管哪邊先跑都行。
+# 的身分，不管現在有沒有任何 peer 存在；peer 金鑰的產生是完全獨立的事，
+# 見 wsl_peer.yml。只有 playbook/control-panel/debian/debian.yml 會
+# include_tasks 呼叫這個檔案（build 時產生）——idempotent，靠 creates:
+# 擋掉重複產生。playbook/wsl/connect.yml、playbook/windows/add-peer.yml
+# 都只是讀這裡產生出來的公鑰檔案（slurp），不會呼叫這個檔案本身，不需要
+# 自己再生一份。
 #
 # VM 現在有兩套獨立的 WireGuard 身分（cluster 跟 basic，見
 # playbook/control-panel/debian/debian.yml 開頭的說明），這個檔案被呼叫兩次，各給

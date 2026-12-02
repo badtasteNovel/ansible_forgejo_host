@@ -9,10 +9,12 @@
 # 都要共用」的基礎設施用（目前只有 Harbor——一個 Harbor 要給多個 k3s
 # cluster 當 pull-through cache，如果 Harbor 只能透過 cluster 自己的
 # WireGuard 網段存取，其他 cluster 的節點就連不到，這正是這套獨立網段
-# 存在的理由）。兩套的 peer 認領方式也不一樣：cluster 沿用既有的「build
-# 時預先生成匿名 peer slot，事後用 playbook/wsl/add-peer.yml 認領」機制
-# （管理面存取，數量/身分在 build 時就該決定好）；basic 沒有對應的
-# Ansible 自動化，是用 /srv/network/basic/ 底下的 shell script 在 VM 上
+# 存在的理由）。兩套的 peer 加入方式也不一樣：cluster 只在 build 時固定
+# 生成一組「WSL2 專用」的身分（見 wireguard_keys/wsl_peer.yml）——這是
+# 唯一需要在 build 時就決定好的 peer，之後任何其他機器都是透過 WSL2
+# 接通的隧道，在 playbook/windows/add-peer.yml 裡用 SSH + wg set 即時動態
+# 加入，不需要 build 時預先知道/決定「總共會有幾台機器」；basic 沒有對應
+# 的 Ansible 自動化，是用 /srv/network/basic/ 底下的 shell script 在 VM 上
 # 現場產生/加入 peer（見該目錄下腳本自己的說明）——兩套機制並存，彼此
 # 不取代。
 
@@ -58,4 +60,3 @@ is_basic_host: false
 # false，正式建置完全不受影響。
 is_dev: false
 lan_subnet: "192.168.0.0/24" # 實體 LAN 網段（ESXi host、控制端本機都在這個網段，見 custom/.env.example 的 HYPERVISOR_HOSTNAME=192.168.1.10）——ufw 拿這個限制 WireGuard 監聽埠本身只接受內網來源的 handshake，不開放給整個網際網路
-peer_slot_count: 0 # 要新增幾個匿名的 cluster peer 位置，由 build:debian 的 gum input 透過 --extra-vars 決定——basic 沒有這種 build 時預先生成的機制，見上面的說明

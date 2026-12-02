@@ -97,11 +97,8 @@ tasks:
           fi
         fi
 
-        # peer_slot_count 固定給 0——靶場的 SSH 本來就不鎖 WireGuard（見
-        # is_dev 的說明），不需要預先生成匿名 cluster peer 位置。
         ansible-playbook "$build_path" \
           --extra-vars "iso_path=${iso_path}" \
-          --extra-vars "peer_slot_count=0" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "is_dev=true" \
@@ -217,6 +214,69 @@ tasks:
 
         ansible-playbook playbook/wsl/sync-range.yml \
           --extra-vars "vm_ip=${vm_ip}"
+
+  add-peer:
+    desc: "把目前這台機器加進靶場 VM 的 WireGuard 點對點網路（VM 要先 task range:up 開機、知道它的 IP 才能跑這個）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        # 跟根目錄 task add-peer 幾乎一樣的邏輯（windows:test 連線檢查、問
+        # VM IP、選 vm_name、呼叫同一支 playbook/windows/add-peer.yml——
+        # 逐字相同的檔案，它完全不知道 is_dev 是什麼，見該檔案開頭的說明），
+        # 差別只在：掃的是 custom/range/generated/iso/（不是
+        # custom/generated/iso/）；靶場的 sshd 本來就開放 lan_subnet（見
+        # preseed.cfg.j2 的 is_dev 分支），不需要先跑 playbook/wsl/connect.yml
+        # 接通任何隧道，直接把 vm_ip 當 driving_ssh_target 傳給
+        # add-peer.yml——也因為完全不碰本機的 become，這裡不需要 sudo -v；
+        # keys_dir 指到 custom/range/generated/keys/；
+        # driving_known_hosts_path 傳 /dev/null（靶場 VM 拋棄式、host key
+        # 常換，現場 accept-new，不持久化，跟 task ssh:range 的作法一致）；
+        # 錯誤訊息提示重跑 task range:build 而不是 task build:debian。
+        # 故意複製一份而不是把兩支 task 合併成一支帶 if 分流——跟這個檔案
+        # 開頭、build-vm.yaml 分成獨立檔案同一個理由，兩邊各自的錯誤訊息/
+        # 檢查對象本來就不一樣，硬共用只會讓單支 task 更難讀。
+        if ! task windows:test; then
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
+          exit 1
+        fi
+
+        # 跟 task add-peer 同一個理由：VM 的 IP 是 DHCP 配的（External
+        # switch，見 debian.pkr.hcl 的 switch_name 說明），range:build 跑的
+        # 當下 VM 根本還沒被建立，不可能知道 IP，所以這裡現場問。
+        vm_ip=$(gum input --header '請輸入靶場 virtual machine ip')
+        if [ -z "$vm_ip" ]; then
+          echo "錯誤：VM 的 IP 不能是空的" >&2
+          exit 1
+        fi
+
+        vm_names=$(find custom/range/generated/iso -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2>/dev/null || true)
+        if [ -z "$vm_names" ]; then
+          echo "錯誤：custom/range/generated/iso/ 底下沒有任何已經 build 過的靶場 VM，請先跑 task range:build" >&2
+          exit 1
+        fi
+        vm_name=$(echo "$vm_names" | gum choose --header "要幫哪一台靶場 VM 加 peer？")
+        if [ -z "$vm_name" ]; then
+          echo "錯誤：沒有選擇 VM" >&2
+          exit 1
+        fi
+
+        # 跟根目錄 task add-peer 同一個理由：現場問,不寫死——見該 task
+        # 的說明。
+        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value '10.105.0.3')
+        if [ -z "$windows_peer_address" ]; then
+          echo "錯誤：WireGuard 內部位址不能是空的" >&2
+          exit 1
+        fi
+
+        ansible-playbook playbook/windows/add-peer.yml \
+          -i inventory/windows.ini \
+          --extra-vars "vm_endpoint_ip=${vm_ip}" \
+          --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "windows_peer_address=${windows_peer_address}" \
+          --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \
+          --extra-vars "driving_ssh_target=${vm_ip}" \
+          --extra-vars "driving_known_hosts_path=/dev/null"
 
   clean:
     desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"

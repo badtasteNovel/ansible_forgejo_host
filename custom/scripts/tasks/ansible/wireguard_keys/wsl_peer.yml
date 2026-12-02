@@ -1,0 +1,50 @@
+---
+# 產生「WSL2 第一次接通 wg-cluster 隧道」要用的那一組固定 WireGuard 身分。
+# 取代原本的 generate_one_peer_slot.yml/claim_peer.yml/mark_peer_claimed.yml
+# 整套「build 時先批量生成 N 個匿名 slot、事後用 playbook/windows/add-peer.yml
+# 的 glob 認領一個」機制——拿掉的理由：WSL2 的隧道一旦接通，之後任何其他
+# 機器（例如原生 Windows）都直接透過這條已經通的隧道 SSH 進 VM、用
+# wg set 即時註冊成新 peer（見 add-peer.yml），完全不需要 build 時就知道
+# 「總共會有幾台機器」這個數字；唯一真正需要在 build 時就固定好身分的，
+# 只有 WSL2 自己這一組——它是第一個要接通隧道的，沒有它就沒有起點，之後
+# 的機器才能透過它動態加入。
+#
+# 固定用 "wsl" 當目錄名稱（不再是 peer1/peer2 這種匿名編號），固定配
+# 10.105.0.2（VM 自己是 .1）——只有這一組，不需要用編號推算位址。
+#
+# 全部靠 creates:/force: false 做 idempotent，重複跑 build:debian 不會
+# 重新產生、不會換掉現有的 WSL2 身分（換掉的話，本機已經在用的 wg0.conf
+# 會跟 VM 上即將重新渲染的 wg-cluster.conf 對不起來）。
+#
+# 呼叫前要先 set 好 wireguard_peers_dir。
+
+- name: "確保 {{ wireguard_peers_dir }}/wsl 存在"
+  ansible.builtin.file:
+    path: "{{ wireguard_peers_dir }}/wsl"
+    state: directory
+    mode: "0700"
+
+- name: '寫入固定配給 WSL2 的位址（10.105.0.2）'
+  ansible.builtin.copy:
+    content: "10.105.0.2"
+    dest: "{{ wireguard_peers_dir }}/wsl/address"
+    mode: "0600"
+    force: false
+
+- name: '產生 WSL2 的 WireGuard 金鑰對（若已存在則不重建）'
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    wg genkey | tee {{ wireguard_peers_dir }}/wsl/private | wg pubkey > {{ wireguard_peers_dir }}/wsl/public
+  args:
+    executable: /bin/bash # /bin/sh（dash）不支援 pipefail，這裡用到 wg genkey | tee | wg pubkey 的管線，一定要 bash
+    creates: "{{ wireguard_peers_dir }}/wsl/private"
+
+- name: '產生 WSL2 專用的 PresharedKey（若已存在則不重建）'
+  ansible.builtin.shell: |
+    set -euo pipefail
+    umask 077
+    wg genpsk > {{ wireguard_peers_dir }}/wsl/psk
+  args:
+    executable: /bin/bash
+    creates: "{{ wireguard_peers_dir }}/wsl/psk"

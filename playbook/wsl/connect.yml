@@ -1,0 +1,173 @@
+---
+# 只做一件事：接通 WSL2 這台機器自己到某台 VM 的 WireGuard 隧道（cluster 網段），
+# 用的是 build 時（control-panel/debian/debian.yml）就已經固定產生好的那組「wsl」
+# 身分（見 custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml）。
+#
+# 這支 playbook 只有正式環境需要跑——靶場（is_dev=true）的 sshd 本來就開放
+# lan_subnet，WSL2 不需要先接通任何隧道就能直接 SSH 進 VM（見
+# playbook/windows/add-peer.yml 開頭的完整說明），所以這支檔案完全不處理 is_dev，
+# keys_dir 直接寫死指到 custom/generated/keys/，不是給靶場用的。
+#
+# 刻意從 playbook/windows/add-peer.yml 拆出來成獨立檔案：「接通 WSL2 自己的隧道」
+# 跟「幫原生 Windows 動態註冊一個新 peer」是兩件完全獨立的事——前者是一次性的
+# （VM 重開機、金鑰沒變的話，重跑也只是 idempotent 地確認隧道還通），後者每次都
+# 可能要再做一次（例如 Windows 那把 WireGuard key 要重新產生）。混在同一支
+# playbook 裡、靠 is_dev 的 when: 條件切換，會讓同一份「幫 Windows 註冊」的邏輯
+# 在兩個環境裡長得不一樣；拆開之後 playbook/windows/add-peer.yml 不再需要知道
+# is_dev 是什麼，兩邊呼叫的是逐字相同的檔案，只是 Taskfile 層面決定要不要先跑
+# 這支 connect.yml、以及要傳哪個 driving_ssh_target 進去。
+#
+# 需要用 --extra-vars "vm_endpoint_ip=<VM的IP>" "vm_name=<vm_name>" 指定——理由
+# 跟 add-peer.yml 一樣，VM 的 IP 是開機後才知道的，不可能在 build 時就填。
+#
+# 這是目前整個專案裡唯一一支會動到「執行 Ansible 這台機器自己」系統設定的
+# playbook（寫 /etc/wireguard/wg0.conf、wg-quick up），所以需要 sudo。
+
+- name: '把 WSL2 這台機器自己接通到某台 VM 的 WireGuard 隧道'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    vm_ssh_port: 52222
+    keys_dir: "{{ playbook_dir }}/../../custom/generated/keys" # 只給正式環境用，不是 is_dev 分流的——見本檔開頭說明
+    wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
+    wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
+    wireguard_cluster_vm_address: "10.105.0.1"
+    wireguard_cluster_listen_port: 51820
+    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
+    known_hosts_path: "{{ keys_dir }}/known-hosts/known_hosts"
+
+  tasks:
+    - name: '確認有指定 vm_endpoint_ip、vm_name'
+      ansible.builtin.assert:
+        that:
+          - vm_endpoint_ip is defined
+          - vm_endpoint_ip | length > 0
+          - vm_name is defined
+          - vm_name | length > 0
+        fail_msg: "請用 --extra-vars 'vm_endpoint_ip=<VM的IP>' 'vm_name=<vm_name>' 指定這兩個值，或直接跑 task add-peer 讓它用 gum input 問你"
+
+    - name: '確認 VM 自己的 WireGuard 金鑰已經存在（VM 的身分只歸 control-panel/debian/debian.yml 管，這裡不幫忙產生）'
+      ansible.builtin.stat:
+        path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub"
+      register: wireguard_vm_pubkey_stat
+
+    - name: '擋下「VM 金鑰還不存在」的情況'
+      ansible.builtin.assert:
+        that: wireguard_vm_pubkey_stat.stat.exists
+        fail_msg: "找不到 {{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub，請先跑過一次 task build:debian（或 ansible-playbook playbook/control-panel/debian/debian.yml）"
+
+    - name: '讀取 VM 的 WireGuard 公鑰'
+      ansible.builtin.slurp:
+        src: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub"
+      register: wireguard_vm_public_key_raw
+
+    - name: '確認 build:debian 已經產生 WSL2 專用的 WireGuard 身分（固定路徑，不是認領的匿名 slot，見 wsl_peer.yml）'
+      ansible.builtin.stat:
+        path: "{{ wireguard_peers_dir }}/wsl/private"
+      register: wsl_peer_private_stat
+
+    - name: '擋下「WSL2 的 WireGuard 身分還不存在」的情況'
+      ansible.builtin.assert:
+        that: wsl_peer_private_stat.stat.exists
+        fail_msg: "找不到 {{ wireguard_peers_dir }}/wsl/private，請先跑過一次 task build:debian——WSL2 第一次接通隧道要用的身分是 build 時產生的"
+
+    - name: '讀取 WSL2 的 peer 私鑰'
+      ansible.builtin.slurp:
+        src: "{{ wireguard_peers_dir }}/wsl/private"
+      register: wsl_peer_private_key_raw
+
+    - name: '讀取 WSL2 的 peer 配到的 IP'
+      ansible.builtin.slurp:
+        src: "{{ wireguard_peers_dir }}/wsl/address"
+      register: wsl_peer_address_raw
+
+    - name: '讀取 WSL2 的 peer 專用 PresharedKey'
+      ansible.builtin.slurp:
+        src: "{{ wireguard_peers_dir }}/wsl/psk"
+      register: wsl_peer_psk_raw
+
+    - name: '確保 /etc/wireguard/ 存在'
+      become: true
+      ansible.builtin.file:
+        path: /etc/wireguard
+        state: directory
+        mode: "0700"
+
+    - name: '渲染 WSL2 自己的 wg0.conf（Endpoint 直接填實際 IP，不再留空）'
+      become: true
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg0.conf.j2"
+        dest: /etc/wireguard/wg0.conf
+        mode: "0600"
+      vars:
+        wireguard_private_key: "{{ (wsl_peer_private_key_raw.content | b64decode).strip() }}"
+        wireguard_agent_address: "{{ (wsl_peer_address_raw.content | b64decode).strip() }}"
+        wireguard_peer_public_key: "{{ (wireguard_vm_public_key_raw.content | b64decode).strip() }}"
+        wireguard_preshared_key: "{{ (wsl_peer_psk_raw.content | b64decode).strip() }}"
+        wireguard_vm_address: "{{ wireguard_cluster_vm_address }}"
+        wireguard_listen_port: "{{ wireguard_cluster_listen_port }}"
+        wireguard_endpoint_ip: "{{ vm_endpoint_ip }}"
+
+    - name: '如果隧道之前已經是 up 的狀態，先關掉，等一下用新設定重新接通（第一次執行時這步本來就會失敗，忽略即可）'
+      become: true
+      ansible.builtin.command: wg-quick down wg0
+      changed_when: true
+      failed_when: false
+
+    - name: '接通 WSL2 的 WireGuard 隧道（wg-quick up wg0）'
+      become: true
+      ansible.builtin.command: wg-quick up wg0
+      changed_when: true
+
+    - name: '送一個封包主動觸發 handshake（wg-quick up 剛建好介面時不會主動送封包，要等 wg0.conf.j2 裡 PersistentKeepalive 的間隔時間到了才會送出第一次——這裡故意送一個 ping 讓它立刻動起來，ping 本身成不成功不重要，重點只是讓 wg0 有封包要送，才會觸發 WireGuard 協定層的 handshake）'
+      become: true
+      ansible.builtin.command: "ping -c 1 -W 2 {{ wireguard_cluster_vm_address }}"
+      changed_when: false
+      failed_when: false
+
+    - name: '反覆查 wg show，直到跟 VM 真的發生過一次 handshake（不能只看 wg-quick up 有沒有報錯——沒報錯只代表本機介面建立成功，不代表 VM 那端真的有回應）'
+      become: true
+      ansible.builtin.shell: wg show wg0 latest-handshakes | awk '{print $2}'
+      args:
+        executable: /bin/bash
+      register: wg_handshake_check
+      changed_when: false
+      failed_when: false
+      until: (wg_handshake_check.stdout | trim | int) > 0
+      retries: 10
+      delay: 3
+
+    - name: '擋下「重試完還是沒有 handshake」的情況'
+      ansible.builtin.assert:
+        that: (wg_handshake_check.stdout | trim | int) > 0
+        fail_msg: "重試 10 次（每次間隔 3 秒，共約 30 秒）後，wg0 仍然沒有跟 VM 的 WireGuard 發生過 handshake，隧道可能沒有真的接通。請確認：VM 已經開機、VM 上的 wg-cluster.service 已經啟動、{{ vm_endpoint_ip }} 這個 IP 填對、本機防火牆沒有擋 UDP {{ wireguard_cluster_listen_port }}。"
+
+    - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
+      ansible.builtin.stat:
+        path: "{{ ssh_host_key_path }}.pub"
+      register: vm_ssh_host_pubkey_stat
+
+    - name: '擋下「VM host key 還不存在」的情況'
+      ansible.builtin.assert:
+        that: vm_ssh_host_pubkey_stat.stat.exists
+        fail_msg: "找不到 {{ ssh_host_key_path }}.pub，請先跑過一次 task build:debian"
+
+    - name: '讀取 VM 的 SSH host 公鑰'
+      ansible.builtin.slurp:
+        src: "{{ ssh_host_key_path }}.pub"
+      register: vm_ssh_host_pubkey_raw
+
+    - name: "組出 known_hosts（連線位址固定是 WireGuard 的 {{ wireguard_cluster_vm_address }}，不是 DHCP 配的 LAN IP，所以這裡就能直接寫好）——task ssh（root 的 default task）就是靠這個檔案連 VM"
+      ansible.builtin.copy:
+        content: "[{{ wireguard_cluster_vm_address }}]:{{ vm_ssh_port }} {{ (vm_ssh_host_pubkey_raw.content | b64decode).strip() }}\n"
+        dest: "{{ known_hosts_path }}"
+        mode: "0600"
+
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg:
+          - "WSL2 自己的 WireGuard 隧道已經接通（10.105.0.2，VM 的 {{ wireguard_cluster_vm_address }}）。"
+          - "之後 SSH 到 VM 要改連 {{ wireguard_cluster_vm_address }}，不是它的 LAN IP——VM 的 sshd 已經只監聽 WireGuard 這個位址。"
+          - "接下來會呼叫 playbook/windows/add-peer.yml，幫原生 Windows 動態加入另一組獨立的 peer。"

@@ -5,12 +5,14 @@
 #      （host key 預先產生、透過 ISO 塞進去蓋掉 openssh-server 開機時自動生成的那組，
 #      這樣 fingerprint 在裝機前就已經知道，不用等 VM 開機、SSH 起來才去 scan）
 #   2. 產生 VM 自己的 WireGuard 金鑰，這台 VM 一定會被設成 WireGuard server
-#      （這也是它被叫做 control-panel 的原因）——不是選用功能。另外視 peer_slot_count
-#      新增對應數量的「匿名」peer 位置（還沒被任何機器認領，只是先把金鑰/IP 產生好）
-#      ——實際由哪台機器拿去用，是 playbook/wsl/add-peer.yml 用 glob 認領的事，
-#      這裡完全不管。接著掃描 custom/generated/keys/wireguard-keys/wireguard_peers/
-#      底下目前已經存在的每一個 peer（不管是這次新增的還是之前就有的），各自讀出
-#      自己的公鑰/PresharedKey/IP，動態組出 wg-cluster.conf 的 [Peer] 區塊
+#      （這也是它被叫做 control-panel 的原因）——不是選用功能。另外固定產生
+#      一組「WSL2 專用」的身分（見 wireguard_keys/wsl_peer.yml）——這是唯一
+#      需要在 build 時就決定好的 peer，之後任何其他機器（例如原生 Windows）
+#      都是透過 WSL2 接通的隧道，在 playbook/windows/add-peer.yml 裡用 SSH + wg set
+#      即時動態加入，不需要 build 時預先知道/決定「總共會有幾台機器」。接著
+#      掃描 custom/generated/keys/wireguard-keys/wireguard_peers/ 底下目前存在
+#      的 peer（現在永遠只有 "wsl" 這一個），讀出公鑰/PresharedKey/IP，動態
+#      組出 wg-cluster.conf 的 [Peer] 區塊
 #   3. 渲染 preseed.cfg、重新封裝 ISO（跟之前一樣，remaster-iso.sh 完全沒變邏輯）
 #   4. 渲染 .vmx
 #   5. SSH 進 hypervisor：建資料夾、scp 傳 ISO、scp 傳 .vmx、用 vmkfstools 建兩顆虛擬磁碟
@@ -56,7 +58,7 @@
     # custom/scripts/vm-form/debian/main.go（用 huh 寫的互動表單，go run
     # 現場跑）現場問使用者，再用 --extra-vars 傳進來。刻意不放預設值：
     # 之前到處各自寫死 "debian-vm" 字串（這裡、Taskfile、
-    # playbook/wsl/add-peer.yml、custom/scripts/tasks/ansible/wireguard_keys/vm_key.yml……），
+    # playbook/windows/add-peer.yml、custom/scripts/tasks/ansible/wireguard_keys/vm_key.yml……），
     # 哪天要加第二台 VM、只改掉其中幾個地方，就會悄悄兜不起來——還真的抓到
     # 好幾處漏改的。
     vm_user: charlie
@@ -70,7 +72,7 @@
 
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys" # is_dev（本機 Vagrant/Hyper-V 靶場）跟正式 build:debian 分開放金鑰目錄——拋棄式測試環境跟正式環境本來就不該共用同一把 charlie/host/ansible-runner 私鑰，之前兩邊都落在 custom/generated/keys/ 底下（因為這裡只用 vm_user 這個固定常數當檔名，不是用 vm_name），是真的共用了同一把私鑰，才拆開；is_dev 本身一定有值（var/wireguard.yaml 預設 false），這裡才能安心引用
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys" # custom/generated/keys/ 底下按用途分的子資料夾之一
-    wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers" # 每個 peer 一個子目錄，見 custom/scripts/tasks/ansible/wireguard_keys/generate_one_peer_slot.yml、claim_peer.yml
+    wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers" # 每個 peer 一個子目錄，現在固定只有 "wsl" 這一個，見 custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml
     ssh_key_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519" # VM 上 charlie 登入用的 client 金鑰
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # VM 自己的 host key——放在 known-hosts/ 底下，因為這把金鑰的用途就是 known_hosts 驗證
     # VM 自己 SSH 回自己 127.0.0.1 用的金鑰——ansible-navigator 的 EE 容器
@@ -82,13 +84,16 @@
     hypervisor_known_hosts_path: "{{ keys_dir }}/known-hosts/hypervisor_known_hosts"
     # 沒有 known_hosts_path 這個變數——這支 playbook 只負責產生原始金鑰材料，
     # 不組「可以直接拿來連線用」的 known_hosts 檔案，那是 SSH client 端的設定，
-    # 歸 playbook/wsl/add-peer.yml 管（見該檔案開頭說明）。
+    # 歸 playbook/wsl/connect.yml 管（正式環境 WSL2 自己那份)/
+    # playbook/windows/add-peer.yml 管（原生 Windows 那份)，見兩份檔案
+    # 開頭的說明。
 
     generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}" # 跟 keys_dir 同一個理由：is_dev（靶場）的 ISO/preseed 輸出不要跟正式環境的混在一起，落在 custom/range/generated/ 底下，不是 custom/generated/
     preseed_output_dir: "{{ generated_dir }}/preseed/{{ vm_name }}" # 存放要塞進 ISO 的所有檔案（preseed.cfg + host key）
     preseed_srv_output_dir: "{{ preseed_output_dir }}/srv" # preseed_output_dir 底下專門放「裝完機最終會進 VM /srv 底下」那些檔案的子目錄，目錄結構直接對齊最終的 /srv 結構（srv/ansible/、srv/harbor/、srv/caddy/...），late_command 才能用一行 cp -r 整個搬過去，不用每個檔案各寫一行 mkdir/cp/chmod
     preseed_bootstrap_output_dir: "{{ preseed_output_dir }}/bootstrap" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }}/bootstrap 底下的那些一次性檔案（bootstrap-sudo/bootstrap-services/services/——防火牆相關的腳本已經搬到 srv/init/，見 preseed_srv_output_dir）
     preseed_home_output_dir: "{{ preseed_output_dir }}/home" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }} 底下、但不是一次性的那些檔案（目前只有 scripts/——~/scripts/wireguard/ 的 Taskfile，task/gum 本身已經改成系統全域裝進 /usr/local/bin，見 srv/init/software-install.sh，不在這裡），跟 bootstrap/ 不一樣：bootstrap/ 整組是一次性、跑完會自我刪除，這裡的東西是打算長期留著用的，所以不能也不該放進 bootstrap/
+    preseed_etc_output_dir: "{{ preseed_output_dir }}/etc" # 同一個道理，裝完機最終會進 VM /etc 底下的靜態系統設定檔（目前只有 vim/vimrc.local，修 SSH client 轉發過來的 LANG/LC_* 若這台 VM 沒 generate 過、vim 顯示 UTF-8 內容會亂碼但 cat 不受影響的問題，見該檔案開頭說明）
     iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}"
     preseed_output_iso: "{{ iso_output_dir }}/{{ vm_name }}-preseed.iso"
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
@@ -269,13 +274,9 @@
         wireguard_key_name: basic
       when: is_basic_host | bool
 
-    - name: "新增 {{ peer_slot_count }} 個匿名的 cluster WireGuard peer 位置（還沒被任何機器認領，數量由 custom/scripts/tasks/go-task/build-vm.yaml 的 gum input 決定；basic 沒有這種機制，見上面的說明）"
+    - name: '產生 WSL2 第一次接通 wg-cluster 隧道要用的那組固定 WireGuard 身分（不再是數量可變的匿名 slot，見 wsl_peer.yml 開頭說明；basic 沒有這種機制，見上面的說明）'
       ansible.builtin.include_tasks:
-        file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/generate_one_peer_slot.yml"
-      loop: "{{ range(0, peer_slot_count | int) | list }}"
-      loop_control:
-        label: "第 {{ item + 1 }} 個"
-      when: (peer_slot_count | int) > 0
+        file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml"
 
     - name: '讀取 VM 自己的 cluster WireGuard 私鑰'
       ansible.builtin.slurp:
@@ -498,6 +499,12 @@
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/home/"
         dest: "{{ preseed_home_output_dir }}/"
+        mode: "0700"
+
+    - name: "把 custom/preseed_iso/etc/ 整個資料夾放進 ISO 注入資料夾——工作目錄結構直接對齊最終 /etc 底下的結構（目前只有 vim/vimrc.local，見上面 preseed_etc_output_dir 的說明），late_command 用 cp -r 合併進 /target/etc，不會動到 /target/etc 底下其他既有檔案"
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/etc/"
+        dest: "{{ preseed_etc_output_dir }}/"
         mode: "0700"
 
     - name: '渲染 preseed.cfg'
