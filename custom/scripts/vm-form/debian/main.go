@@ -35,6 +35,17 @@ func main() {
 	var useNas bool
 	var nasPath string
 
+	// NAS_PATH 選填：custom/.env 裡有填（非空字串）就直接用這個值，跳過
+	// 下面那一題互動輸入——跟 nas_host/nas_username/nas_password 三個值
+	// 本來就只能從 .env 讀、從來不問表單的待遇一致（見
+	// playbook/control-panel/debian/var/rustfs.yaml 的說明），理由是同一個：
+	// 每次 build 都要重新手動輸入同一個值，純粹增加打錯字的機會（實機剛
+	// 撞過一次，"mesfolder" 打成少一個底線），填進 .env 一次、以後每次
+	// build 都直接沿用，才是真正降低出錯機率的做法。.env 沒填（留空/整行
+	// 註解掉）才照舊問表單那一題——保留「沒有也能跑」的彈性，不是把這題
+	// 改成強制從 .env 來。
+	envNasPath := strings.TrimSpace(os.Getenv("NAS_PATH"))
+
 	form := huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().Title("VM 名稱").Value(&vmName),
@@ -67,9 +78,11 @@ func main() {
 				Value(&useNas),
 		),
 		// 獨立一個 group、用 WithHideFunc 動態隱藏——useNas 選 No 的時候
-		// 這題完全不需要出現，不是「出現但留空」。huh 的 group 在使用者
-		// 導覽到下一個 group 之前才會重新評估 HideFunc，所以上一個 group
-		// 選完 useNas 之後導覽到這裡，判斷結果一定是最新的。
+		// 這題完全不需要出現，不是「出現但留空」；envNasPath 有值的時候
+		// 也跳過，直接用 .env 填的那個值，不要讓使用者多打一次字（見上面
+		// envNasPath 宣告處的說明）。huh 的 group 在使用者導覽到下一個
+		// group 之前才會重新評估 HideFunc，所以上一個 group 選完 useNas
+		// 之後導覽到這裡，判斷結果一定是最新的。
 		huh.NewGroup(
 			huh.NewInput().
 				Title("NAS 路徑（share 名稱/子路徑，結尾必須是 /，例如 backup/rustfs/）").
@@ -81,13 +94,26 @@ func main() {
 					return nil
 				}),
 		).WithHideFunc(func() bool {
-			return !useNas
+			return !useNas || envNasPath != ""
 		}),
 	)
 
 	if err := form.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
 		os.Exit(1)
+	}
+
+	// envNasPath 有值時，上面那一題整題被跳過（nasPath 這個變數維持初始
+	// 空字串），這裡才真的把值接上——驗證規則跟表單裡 Validate 那段故意
+	// 寫成完全一樣（結尾必須是 /），不然 .env 填錯格式會在這裡被放過、
+	// 留到 debian.yml 的 assert 才被擋下來，使用者看到的錯誤訊息會變成
+	// 「表單沒問過的東西突然報錯」，比不上在這裡直接說清楚。
+	if useNas && envNasPath != "" {
+		if !strings.HasSuffix(envNasPath, "/") {
+			fmt.Fprintf(os.Stderr, "錯誤：custom/.env 的 NAS_PATH（目前是 %q）必須以 / 結尾\n", envNasPath)
+			os.Exit(1)
+		}
+		nasPath = envNasPath
 	}
 
 	answers := map[string]any{

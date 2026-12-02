@@ -186,6 +186,73 @@
           task build:debian/range:build 跑就不用自己管這個
       when: use_nas | bool
 
+    # 上面那個 assert 只擋格式（空值、結尾要不要有 /），擋不住「nas_path
+    # 開頭那段 share 名稱打錯字」這類錯誤——這種錯誤以前要等 VM 真的裝完、
+    # rclone-backup.service 第一次觸發才會被發現，看到的是 rclone 自己的
+    # SMB 協定層錯誤訊息（例如 "Network Name Not Found"），不會直接告訴
+    # 你是 nas_path 打錯，要先 ssh 進 VM 自己排查。改成在 build time 直接
+    # 用 rclone 真的連一次 NAS，驗證邏輯跟下面 harbor_local_account/
+    # harbor_local_password 那個 assert 同一個精神：能在 build time 擋掉
+    # 的設定錯誤，不要留到 VM 裝完才讓使用者自己猜。
+    #
+    # 用一個跑完就刪的暫存 rclone config（ansible.builtin.tempfile），不
+    # 動 custom/.env 或任何持久檔案；密碼跟 rclone-setup.sh.j2 寫進 VM 的
+    # /etc/rclone/rclone.conf 用同一個函式先過 rclone obscure——rclone 的
+    # config 格式本來就要求密碼欄位是 obscure 過的值，直接塞明文會被當成
+    # 「不是合法的 obscured 字串」喊錯，不是真的因為密碼不對。block/always
+    # 整段都掛 no_log，避免 obscure 過程中密碼相關的指令列/輸出被印出來；
+    # 真正要給使用者看的失敗訊息（rclone 自己回報的錯誤文字）在 block 外面
+    # 一個獨立的 fail task 印，那個 task 沒有 no_log，訊息才會真的顯示
+    # 出來。
+    - name: 'use_nas=true 時，build time 先用 rclone 真的連一次 NAS，驗證 nas_path 的 share 名稱／連線資訊是對的'
+      when: use_nas | bool
+      no_log: true
+      block:
+        - name: '建一個跑完就刪的暫存 rclone config'
+          ansible.builtin.tempfile:
+            state: file
+            suffix: _rclone_nas_probe
+          register: nas_probe_config
+
+        - name: '密碼過 rclone obscure（跟 rclone-setup.sh.j2 寫進 VM 的做法一樣）'
+          ansible.builtin.command: rclone obscure {{ nas_password }}
+          register: nas_probe_obscured_password
+          changed_when: false
+
+        - name: '寫這個暫存 config（內容格式跟 rclone-setup.sh.j2 渲染進 VM 的一樣，只是放在本機、用完即丟）'
+          ansible.builtin.copy:
+            dest: "{{ nas_probe_config.path }}"
+            mode: "0600"
+            content: |
+              [backup]
+              type = smb
+              host = {{ nas_host }}
+              user = {{ nas_username }}
+              pass = {{ nas_probe_obscured_password.stdout }}
+
+        - name: '真的連一次 NAS，確認 nas_path 開頭那段 share 存在、連線資訊正確'
+          ansible.builtin.command: rclone lsd backup:{{ nas_path }} --config {{ nas_probe_config.path }}
+          register: nas_probe_result
+          changed_when: false
+          failed_when: false
+      always:
+        - name: '刪掉剛剛那個暫存 config，不留在本機磁碟'
+          ansible.builtin.file:
+            path: "{{ nas_probe_config.path }}"
+            state: absent
+          when: nas_probe_config is defined and nas_probe_config.path is defined
+
+    - name: '依照上面 rclone 探測的結果決定要不要擋下這次 build（這個 task 本身沒有 no_log：訊息裡只會出現 host/nas_path/rclone 自己的錯誤文字，密碼不會出現在這裡）'
+      ansible.builtin.fail:
+        msg: >-
+          nas_path（目前填的是 "{{ nas_path }}"）或 NAS（{{ nas_host }}）的
+          連線資訊看起來不對，build 前用 rclone 連一次 NAS 驗證失敗：
+          {{ nas_probe_result.stderr | default('(沒有 stderr 輸出)') }}
+          最常見的原因是 nas_path 開頭那一段 share 名稱打錯字（例如打成
+          "mesfolder" 但 NAS 上真正的 share 叫 "mes_folder"）——先確認
+          NAS 上實際存在的 share 名稱，改好 nas_path 再重新 build。
+      when: use_nas | bool and nas_probe_result is defined and nas_probe_result.rc != 0
+
     - name: '確認 custom/.env 的 PUSH_ACCOUNT/PUSH_PASSWORD 符合 Harbor 自己的格式要求——Harbor 的 robot CreateRobot API 在呼叫當下才驗證這兩個值（name 用 ^[a-z0-9]+(?:[._-][a-z0-9]+)*$ 這條 regex，不合法直接 400；secret 的 8-128 字元/大小寫字母各一個/數字一個這條規則只在「改密碼」那個 PUT API 上強制驗證，CreateRobot 本身不驗證，但既然這組密碼是人填的固定值、不是 Harbor 自動生成，這裡仍然先擋掉格式錯誤，不要等開機跑 harbor-install.yml 才在 VM 上被 Harbor 拒絕——harbor_local_account/harbor_local_password 的 regex 跟驗證時機是直接讀 Harbor 原始碼 src/server/v2.0/handler/robot.go 的 validateName()/IsValidSec() 確認過的，不是猜的）'
       ansible.builtin.assert:
         that:
