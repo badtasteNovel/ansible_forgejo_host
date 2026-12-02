@@ -1,0 +1,33 @@
+# force-https：接住 caddy_proxy_internal_http_port（8080，見
+# var/caddy-proxy.yaml 開頭的完整說明）上的所有明文 HTTP 連線，統一回
+# 308 redirect 導去 https。跟 catch-all.caddy 一樣是純靜態、沒有任何變數，
+# 不用 .j2 樣板——這個檔案裝機前就跟著 ISO 整份複製進去，不需要等任何
+# 表單值。
+#
+# 這不是把封包轉送到 caddy_proxy_internal_port（8443）那個 TLS site——
+# 8443 上的 Caddy listener 已經設定成只收 TLS handshake，明文 HTTP 請求
+# 打進同一個 socket 會被當成畸形 TLS record 直接斷線，不會變成 redirect
+# （兩個協定不能共用同一個 port，這是逼出這個獨立檔案/獨立埠存在的根本
+# 原因，不是圖方便多開一個檔案）。這裡是「回一句話叫瀏覽器自己重打」：
+# Caddy 在 8080 收到明文 HTTP 請求後，回 308 + Location: https://<同一個
+# Host>/<同一個 path>，瀏覽器收到後另外發起一條全新的連線打 443——那條
+# 連線完全沿用既有的 443→8443 NAT pipeline（firewall.sh.j2），跟這個
+# 檔案、跟 8080 這個埠無關。
+#
+# 不分 hostname，一個 block 接住所有 site（harbor/forgejo/rustfs 共用，
+# 以後新增服務也不用回來改這個檔案）——{host} 是 Caddy 的 placeholder，
+# 代入請求的 Host header（不含埠號），{uri} 代入完整 path+query，
+# 没帶埠號的 https:// URL 讓瀏覽器照標準埠 443 連，跟 client 端實際連線
+# 用的埠一致（不是 caddy_proxy_internal_port 這個內部埠，那個值外部
+# client 不應該直接看到）。打錯字、吻合不到任何真正 site 的 hostname
+# 一樣會被導去 https，再由 catch-all.caddy 的 400 回應提示「用錯了」——
+# 跟現在 8443 側本來就有的行為一致，不需要在這裡另外處理。
+#
+# permanent（308）而不是 302/307：客戶端快取這個 redirect 之後，之後
+# 同一個 hostname 的請求可以直接跳過明文 HTTP 這一步，不用每次都先繞
+# 一趟 8080 才重打——這是標準的 force-https 慣例做法，308 保留原始
+# method/body（跟 301 不一樣），這裡全部是瀏覽器導覽用的 GET，差異
+# 不大，但選語意正確的那個。
+:8080 {
+	redir https://{host}{uri} permanent
+}

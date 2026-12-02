@@ -90,6 +90,18 @@ ufw allow from {{ wireguard_basic_peer_subnet }} to any port {{ caddy_proxy_inte
 {% endif %}
 ufw allow from {{ lan_subnet }} to any port {{ caddy_proxy_internal_port }} proto tcp
 
+# force-https：80 的封包會被下面的 nat REDIRECT 改寫成
+# {{ caddy_proxy_internal_http_port }}，這裡要放行的一樣是改寫*之後* INPUT
+# chain 真正看到的那個埠（跟上面 443→{{ caddy_proxy_internal_port }} 同一個
+# 道理）。Caddy 在這個埠上只跑一個純 HTTP 的 redirect site（sites.d/
+# force-https.caddy），不是 443 那個 TLS site 的替代品——完整理由見
+# var/caddy-proxy.yaml 的 caddy_proxy_internal_http_port 說明。
+ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ caddy_proxy_internal_http_port }} proto tcp
+{% if is_basic_host %}
+ufw allow from {{ wireguard_basic_peer_subnet }} to any port {{ caddy_proxy_internal_http_port }} proto tcp
+{% endif %}
+ufw allow from {{ lan_subnet }} to any port {{ caddy_proxy_internal_http_port }} proto tcp
+
 # ansible-builder-network（10.90.0.0/24，ansible-navigator 執行 playbook
 # 時的 EE 容器用，見 ansible-navigator.yml container-options，取代原本的
 # --network=host）開放連到 caddy-proxy 實際監聽的那個 port——目前唯一的
@@ -182,9 +194,13 @@ if ! grep -q '^\*nat$' /etc/ufw/before.rules; then
 :OUTPUT ACCEPT [0:0]
 -A PREROUTING -i wg-cluster -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
 -A OUTPUT -d {{ wireguard_cluster_vm_address }} -p tcp --dport 443 -j DNAT --to-destination {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}
+-A PREROUTING -i wg-cluster -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
+-A OUTPUT -d {{ wireguard_cluster_vm_address }} -p tcp --dport 80 -j DNAT --to-destination {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_http_port }}
 {% if is_basic_host %}
 -A PREROUTING -i wg-basic -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
 -A OUTPUT -d {{ wireguard_basic_vm_address }} -p tcp --dport 443 -j DNAT --to-destination {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_port }}
+-A PREROUTING -i wg-basic -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
+-A OUTPUT -d {{ wireguard_basic_vm_address }} -p tcp --dport 80 -j DNAT --to-destination {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_http_port }}
 {% endif %}
 COMMIT
 EOF
