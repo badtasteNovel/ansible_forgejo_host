@@ -1,0 +1,60 @@
+#!/bin/bash
+set -euo pipefail
+
+# late_command 裝機當下直接呼叫（見 preseed.cfg.j2），不是等 VM 真正開機
+# 才跑的 systemd 服務——跟 setup-rootless-users.sh 同一個理由：這裡只是
+# 單純寫檔案/呼叫 rclone 這個已經裝好的本機 binary，不像 firewall.sh.j2
+# 那樣會撞到 d-i chroot 對 ufw 的已知 bug，直接在 late_command 裡跑就夠。
+# rclone 這個指令本身是 d-i pkgsel/include 裝的（見 preseed.cfg.j2），
+# pkgsel 的套件安裝一定先於 late_command 執行，所以這裡呼叫 rclone 時
+# 一定已經存在，不需要等 software-install.service 那條鏈。
+#
+# 這支樣板本身是 Jinja 樣板（ansible.builtin.template 渲染），不是直接
+# 用 late_command 的 echo 一行一行拼——host/username/password 這些值
+# 如果用 late_command 那種「先被包進一層 shell 字串、又被包進外層 preseed
+# late_command 字串」的 echo 寫法，遇到密碼裡有單引號/反引號這類特殊字元
+# 就會變成三層引號互相打架（跟 setup-rootless-users.sh 開頭說明的理由
+# 一樣）。用真正的 Ansible 樣板渲染，Jinja 直接把值當成樣板裡的一般文字
+# 替換進去，不需要經過任何 shell 轉義層——下面 nas_password 那一行是
+# 唯一真正需要 shell 轉義的地方（因為它要被當成 bash 指令列上的一個
+# 參數餵給 rclone obscure），用 Ansible 內建的 quote filter（等同
+# shlex.quote）處理，其他值（host/username）都是整段文字直接貼進
+# heredoc，heredoc 分隔符號故意用單引號（<<'RCLONE_CONF_EOF'）包起來，
+# 讓 bash 完全不嘗試解讀內容裡的 $/反引號，不管這些值裡實際出現什麼字元
+# 都不會被 bash 誤當成變數展開/指令替換。這段說明本身故意不直接寫出
+# {{ "'{{ nas_password }}'" }} 這種會被 Jinja 展開的寫法——不能讓明文密碼
+# 多一個出現在註解裡的副本。
+mkdir -p /etc/rclone
+
+{% if use_nas %}
+# use_nas=true：備份目的地是 NAS（SMB），帳密/位址來自 custom/.env 的
+# NAS_HOST/NAS_USERNAME/NAS_PASSWORD（見 var/rustfs.yaml 的說明）。密碼
+# 一定要用 rclone obscure 處理過才能寫進 rclone.conf 的 pass 欄位——rclone
+# 載入設定檔時會對標記成密碼欄位的值呼叫反向的 reveal，不是單純的明文
+# 字串比對，直接寫明文密碼會在真正跑 rclone sync 時認證失敗。
+NAS_PASS_OBS=$(rclone obscure {{ nas_password | quote }})
+
+cat > /etc/rclone/rclone.conf <<'RCLONE_CONF_EOF'
+[backup]
+type = smb
+host = {{ nas_host }}
+user = {{ nas_username }}
+RCLONE_CONF_EOF
+echo "pass = $NAS_PASS_OBS" >> /etc/rclone/rclone.conf
+{% else %}
+# use_nas=false：不接任何 NAS，rclone-backup.service 的 ExecStart 改成把
+# {{ vm_rustfs_storage_mount_path }} 同步到本機的
+# {{ vm_rustfs_endpoint_mount_path }}（見 preseed.cfg.j2 裡這個 unit 的
+# 定義）。rclone 的 local backend 不需要 host/user/pass 這些欄位，只要
+# type = local 就能用 backup:<絕對路徑> 這種寫法當成一般檔案系統路徑用，
+# 跟直接打 /var/backups/rustfs 效果一樣——這裡仍然寫一個 [backup] remote
+# 只是為了讓 rclone-backup.service 的 ExecStart 不管 use_nas 是不是 true
+# 都能用同一個 backup: 前綴，不需要為 local/NAS 兩種情況各寫一行不同的
+# ExecStart。
+cat > /etc/rclone/rclone.conf <<'RCLONE_CONF_EOF'
+[backup]
+type = local
+RCLONE_CONF_EOF
+{% endif %}
+
+chmod 600 /etc/rclone/rclone.conf

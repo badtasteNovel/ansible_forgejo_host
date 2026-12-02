@@ -46,6 +46,8 @@ tasks:
           exit 1
         fi
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
+        use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
+        nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
         preseed_iso_path="$(pwd)/custom/generated/iso/${vm_name}/${vm_name}-preseed.iso"
 
         # Harbor 的 admin/db 密碼是使用者自己在 .env 裡決定的值（不是自動產生的
@@ -79,6 +81,16 @@ tasks:
         # 撞到 rate limit（實機撞過）。
         if [ -z "${DOCKER_ACCOUNT:-}" ] || [ -z "${DOCKER_PAT:-}" ]; then
           echo "錯誤：custom/.env 要先填好 DOCKER_ACCOUNT / DOCKER_PAT（見 custom/.env.example）——docker-hub 這個 proxy registry endpoint 無條件建立，每次 build 都要先填好，不然 Harbor 只能匿名拉 Docker Hub" >&2
+          exit 1
+        fi
+
+        # 跟上面幾組不一樣——NAS_HOST/NAS_USERNAME/NAS_PASSWORD 是不是必填
+        # 取決於表單剛剛問的 use_nas（「RustFS 的備份要同步到 NAS 嗎？」）：
+        # 選 No 的話 rclone.conf 會改寫成同步到本機 /var/backups/rustfs，
+        # 這三個值完全不會被讀到，不需要擋；選 Yes 才要求先填好（見
+        # var/rustfs.yaml 裡 nas_host/nas_username/nas_password 的說明）。
+        if [ "$use_nas" = "true" ] && { [ -z "${NAS_HOST:-}" ] || [ -z "${NAS_USERNAME:-}" ] || [ -z "${NAS_PASSWORD:-}" ]; }; then
+          echo "錯誤：custom/.env 要先填好 NAS_HOST / NAS_USERNAME / NAS_PASSWORD（見 custom/.env.example）——剛剛表單選了要把 RustFS 備份同步到 NAS" >&2
           exit 1
         fi
 
@@ -147,7 +159,9 @@ tasks:
           --extra-vars "peer_slot_count=${peer_slot_count}" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
-          --extra-vars "hardware_profile=${hardware_profile}"
+          --extra-vars "hardware_profile=${hardware_profile}" \
+          --extra-vars "use_nas=${use_nas}" \
+          --extra-vars "nas_path=${nas_path}"
 
         echo "" >&2
         echo "VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要不要在本機裝 Harbor（還是接一個已經存在的外部 Harbor）已經由剛剛那題「要不要當 Harbor 伺服器」決定了，這支程式只會自動偵測，不會再問一次；裝好/接上之後才會接著裝 nginx-proxy。" >&2

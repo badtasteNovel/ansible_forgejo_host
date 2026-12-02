@@ -114,11 +114,13 @@ tasksel tasksel/first multiselect standard
 ### ANSIBLE_ALLOW_WORLD_READABLE_TMPFILES=true，但那會讓 harbor 的暫存
 ### 檔案對 caddy-proxy（以及任何其他本機帳號）可讀，違背這兩個 rootless
 ### 使用者刻意互相隔離的設計。
-### rclone：裝給之後「把 {{ vm_rustfs_storage_mount_path }} 整包同步到
-### {{ vm_rustfs_endpoint_mount_path }}」這個排程用（還沒實作，這一輪只先
-### 把二進位檔裝好）。跟 podman/uidmap 同一個理由裝在 pkgsel——這會是主機
-### 本身常駐執行的排程（systemd timer），不是透過 ansible-navigator 的 EE
-### 容器跑，裝進 Containerfile 救不到它。
+### rclone：裝給 rclone-backup.timer（見下面 late_command 結尾那段）用，
+### 每天把 {{ vm_rustfs_storage_mount_path }} 同步到 NAS 或本機
+### {{ vm_rustfs_endpoint_mount_path }}（取決於 use_nas，見 rclone-setup.sh.j2
+### 的說明）。跟 podman/uidmap 同一個理由裝在 pkgsel——這是主機本身常駐
+### 執行的排程（systemd timer），不是透過 ansible-navigator 的 EE 容器跑，
+### 裝進 Containerfile 救不到它。late_command 呼叫 rclone-setup.sh 時會
+### 直接用這裡裝好的 rclone 執行檔算 obscure 密碼，見該腳本自己的說明。
 d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl rclone{{ ' hyperv-daemons' if is_dev else '' }}
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
@@ -382,6 +384,14 @@ d-i preseed/late_command string \
   in-target chown {{ vm_user }}:{{ vm_user }} /srv/init/software-install.sh; \
   in-target chgrp {{ vm_user }} /srv/init; \
   in-target chmod 710 /srv/init; \
+### rclone-setup.sh（上面 ansible.builtin.template 渲染，不是原始樣板）
+### 這裡直接呼叫，寫出 /etc/rclone/rclone.conf——rclone 這個指令本身是
+### pkgsel/include 裝的套件，pkgsel 一定先於 late_command 跑完，這裡呼叫
+### 時已經存在，不用等 software-install.service 那條鏈。跟 ufw（firewall.sh）
+### 不一樣，這裡沒有已知的 d-i chroot 相容性問題，直接同步跑、不用拖到
+### VM 真正開機才處理。腳本本身的生命週期跟其他三支 /srv/init 腳本一致，
+### 會在 finalizer.sh 的 rm -rf /srv/init 時一起清掉，不需要在這裡額外刪除。
+  in-target bash /srv/init/rclone-setup.sh; \
 ### /srv 本身跟 /srv/podman-svc 這兩層，各自補一次「只開 x、不開 r」的
 ### 群組 traverse 權限（跟 /srv/init 的 o+x 同一個道理，見那行自己的
 ### 說明：每一層目錄都要有 x 權限才能繼續往下走，少任何一層都不行）——
@@ -438,6 +448,7 @@ d-i preseed/late_command string \
   echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/gum /usr/local/bin/gum' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/yq /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/chmod +x /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/dpkg -i ${RUNTIME_DIRECTORY}/rustfs-cli.deb' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/pipx install --global ansible-navigator' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/bin/rm -rf ${RUNTIME_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/touch /srv/done/software-installed.done' >> /target/etc/systemd/system/software-install.service; \
@@ -457,6 +468,29 @@ d-i preseed/late_command string \
   echo '[Install]' >> /target/etc/systemd/system/finalizer.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/finalizer.service; \
   in-target systemctl enable finalizer.service; \
+### RustFS 備份排程：每天把 {{ vm_rustfs_storage_mount_path }} rclone sync
+### 出去，目的地（NAS 還是本機 {{ vm_rustfs_endpoint_mount_path }}）由
+### rclone-setup.sh 寫好的 /etc/rclone/rclone.conf 的 [backup] remote 決定
+### （見該樣板開頭說明）——這裡的 ExecStart 不管 use_nas 是不是 true 都
+### 固定用 backup: 這個前綴，不需要分兩種 unit。跟 wg-cluster.service 一樣
+### 是獨立常駐的 systemd unit，不屬於 podman-network/firewall/
+### software-install/finalizer 那條一次性的開機鏈，不需要
+### ConditionPathExists/.done 標記。
+  echo '[Unit]' > /target/etc/systemd/system/rclone-backup.service; \
+  echo 'Description=RustFS backup：rclone sync {{ vm_rustfs_storage_mount_path }} 到 backup:（NAS 或本機，見 /etc/rclone/rclone.conf）' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo 'After=network-online.target' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo 'Wants=network-online.target' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo '[Service]' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo 'ExecStart=/usr/bin/rclone sync {{ vm_rustfs_storage_mount_path }} backup:{{ nas_path if use_nas else vm_rustfs_endpoint_mount_path }} --config /etc/rclone/rclone.conf' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo '[Unit]' > /target/etc/systemd/system/rclone-backup.timer; \
+  echo 'Description=每天 03:00 觸發 rclone-backup.service' >> /target/etc/systemd/system/rclone-backup.timer; \
+  echo '[Timer]' >> /target/etc/systemd/system/rclone-backup.timer; \
+  echo 'OnCalendar=*-*-* 03:00:00' >> /target/etc/systemd/system/rclone-backup.timer; \
+  echo 'Persistent=true' >> /target/etc/systemd/system/rclone-backup.timer; \
+  echo '[Install]' >> /target/etc/systemd/system/rclone-backup.timer; \
+  echo 'WantedBy=timers.target' >> /target/etc/systemd/system/rclone-backup.timer; \
+  in-target systemctl enable rclone-backup.timer; \
 {% if is_dev %}
   echo '[Unit]' > /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box。開機先把自己 disable 掉再 poweroff（兩個 ExecStart=，不是塞一行 systemctl disable ...; poweroff——ExecStart 直接 exec 不經過 shell，分號不會被當兩個指令），不然 finalizer.service 的 ConditionPathExists 在 /srv/done/finalizer.done 建立後永遠判定失敗、被跳過但仍算成功，Requires=finalizer.service 照樣滿足，這個 unit 會在 box 的每一次 vagrant up clone 開機都再跑一次、立刻把機器關掉，實機測試撞到 Vagrant::Errors::VMBootBadState 才抓出來' >> /target/etc/systemd/system/dev-range-poweroff.service; \

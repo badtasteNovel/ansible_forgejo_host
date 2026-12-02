@@ -66,6 +66,16 @@ tasks:
           exit 1
         fi
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
+        use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
+        nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
+
+        # 跟 build-vm.yaml 同一個理由——NAS_HOST/NAS_USERNAME/NAS_PASSWORD
+        # 是不是必填取決於表單剛剛問的 use_nas，不是無條件要求（見
+        # control-panel/debian/var/rustfs.yaml 的說明）。
+        if [ "$use_nas" = "true" ] && { [ -z "${NAS_HOST:-}" ] || [ -z "${NAS_USERNAME:-}" ] || [ -z "${NAS_PASSWORD:-}" ]; }; then
+          echo "錯誤：custom/.env 要先填好 NAS_HOST / NAS_USERNAME / NAS_PASSWORD（見 custom/.env.example）——剛剛表單選了要把 RustFS 備份同步到 NAS" >&2
+          exit 1
+        fi
 
         # 把這次問出來的 vm_name 記到 /tmp，讓 range:pack 不用再把整支表單
         # （包含完全用不到的「要不要當 Harbor 伺服器」那題）問一次——純粹
@@ -94,7 +104,9 @@ tasks:
           --extra-vars "peer_slot_count=0" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
-          --extra-vars "is_dev=true"
+          --extra-vars "is_dev=true" \
+          --extra-vars "use_nas=${use_nas}" \
+          --extra-vars "nas_path=${nas_path}"
 
         echo "" >&2
         echo "靶場用 ISO 已經產好：${preseed_iso_path}" >&2

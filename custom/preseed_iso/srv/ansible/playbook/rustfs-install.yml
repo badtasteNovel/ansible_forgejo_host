@@ -17,7 +17,7 @@
 # 的後續決定，見 rustfs.caddy.j2 自己的說明。
 #
 # RustFS 是 S3 相容的物件儲存（Rust 寫的，MinIO 的替代品）。資料目錄直接
-# 用 {{ vm_rustfs_storage_mount_path }}（/srv/rustfs/storage）——preseed
+# 用 {{ vm_rustfs_storage_mount_path }}（/var/lib/rustfs）——preseed
 # late_command 裝機時已經把這顆專用分割區格式化、chown 給 rustfs 這個
 # rootless 使用者，而且已經在底下建好 vm_rustfs_bucket_names 清單裡每個
 # bucket 對應的資料夾（見 var/hardware/debian-{dev,production}.yml 的

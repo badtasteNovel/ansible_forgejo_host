@@ -15,22 +15,35 @@
 # 定義現在集中宣告在 var/hardware/debian-{dev,production}.yml 的
 # vm_extra_disks 清單裡（使用者明確要求所有磁碟定義集中一個地方），這份
 # 檔案只負責宣告路徑/使用者/bucket 名稱這幾個會被那份清單引用的值：
-#   - {{ vm_rustfs_storage_mount_path }}（/srv/rustfs/storage）：RustFS 真正
+#   - {{ vm_rustfs_storage_mount_path }}（/var/lib/rustfs）：RustFS 真正
 #     寫入的 bucket 資料本體。每個 bucket 對應底下一個同名資料夾——RustFS
 #     單機單碟部署時，資料根目錄底下的第一層資料夾就是 bucket，不需要另外
 #     呼叫 S3 API 建立，見下面 vm_rustfs_bucket_names 的說明。
-#   - {{ vm_rustfs_endpoint_mount_path }}（/var/lib/rustfs）：rclone 同步的
-#     目的地（「endpoint」）。現在只是一顆乾淨的本地磁碟，preseed 裝機時
-#     只會把它格式化、掛好，不會預先放任何內容——storage 資料夾要怎麼定期
-#     整包 rclone 過來、這個 endpoint 最終是不是要接 NAS，都還沒實作，留給
-#     之後再決定，這一輪只先把磁碟佈局確定下來。
+#   - {{ vm_rustfs_endpoint_mount_path }}（/var/backups/rustfs）：preseed
+#     late_command 裝機時格式化、掛好，不預先放任何內容。rclone-backup.timer
+#     （preseed.cfg.j2，每天一次）真正同步的目的地，不是直接寫死 NAS——
+#     要不要接 NAS 現在是每次 build 表單現場問的 use_nas（跟 vm_name/
+#     is_basic_host 同一支表單，見 custom/scripts/vm-form/debian/main.go）：
+#     選 No 就同步到這個本機分割區；選 Yes 就改同步到下面 nas_host 這組
+#     NAS，這個分割區單純留著不會被用到。
 # 兩個分割區在同一顆碟上平均分配空間（preseed.cfg.j2 的通用磁碟迴圈按
 # partitions 清單長度自動平均分配，不是寫死 50/50）——100GB 的碟是起點
 # 猜測，還沒有任何真實用量資料可以佐證，見 var/hardware/debian-dev.yml
 # 的說明，之後有實際用量再調整那份檔案的 size_gb。
-vm_rustfs_storage_mount_path: "/srv/rustfs/storage" # 分割區一：RustFS 實際寫入的 bucket 資料本體
-vm_rustfs_endpoint_mount_path: "/var/lib/rustfs" # 分割區二：rclone 同步目的地，之後再決定要不要接 NAS
+vm_rustfs_storage_mount_path: "/var/lib/rustfs" # 分割區一：RustFS 實際寫入的 bucket 資料本體
+vm_rustfs_endpoint_mount_path: "/var/backups/rustfs" # 分割區二：rclone 本機備份目的地（use_nas=false 時用這裡）
 rustfs_user: rustfs # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo 彼此隔離
+# NAS 的連線資訊（SMB），rclone-backup.service 在 use_nas=true 時才會
+# 讀到——跟 rustfs_access_key 同一個做法，直接 lookup('env', ...) 讀，不透過
+# --extra-vars 傳（避免密碼攤在 ps aux/讀 /proc/<pid>/cmdline 就看得到的
+# 指令列上）；build-vm.yaml/range.yaml 跑 ansible-playbook 之前已經 source
+# custom/.env 把整份 .env 匯出成真正的環境變數了，這裡才讀得到。use_nas
+# 為 false 的 build 這三個值不會被用到（custom/.env.example 留 changeme
+# 也沒關係），所以必填檢查放在 build-vm.yaml/range.yaml 裡、只在表單答案
+# 是 use_nas=true 時才擋，不是這裡無條件要求。
+nas_host: "{{ lookup('env', 'NAS_HOST') }}"
+nas_username: "{{ lookup('env', 'NAS_USERNAME') }}"
+nas_password: "{{ lookup('env', 'NAS_PASSWORD') }}"
 # RustFS 容器的 root 帳密（S3 API + web 主控台共用同一組，MinIO 的
 # MINIO_ROOT_USER/MINIO_ROOT_PASSWORD 同款設計）——跟 harbor_admin_password
 # 同一個做法，直接 lookup('env', ...) 讀，不透過 --extra-vars 傳（避免密碼

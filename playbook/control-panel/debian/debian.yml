@@ -167,6 +167,36 @@
           跑就不用自己管這個，Taskfile 會自動 source .env
       when: not is_dev
 
+    - name: '確認 use_nas=true 時 NAS 連線資訊/路徑都有值——use_nas=false 的 build 完全不會讀到 nas_host/nas_username/nas_password/nas_path（見 var/rustfs.yaml、rclone-setup.sh.j2 的說明），不需要檢查'
+      ansible.builtin.assert:
+        that:
+          - nas_host | length > 0
+          - nas_username | length > 0
+          - nas_password | length > 0
+          - nas_path | length > 0
+          - nas_path.endswith('/')
+        fail_msg: >-
+          use_nas=true 時，custom/.env 要先填好 NAS_HOST/NAS_USERNAME/
+          NAS_PASSWORD，且表單問的 nas_path 要以 / 結尾——正常透過
+          task build:debian/range:build 跑就不用自己管這個
+      when: use_nas | bool
+
+    - name: '確認 custom/.env 的 PUSH_ACCOUNT/PUSH_PASSWORD 符合 Harbor 自己的格式要求——Harbor 的 robot CreateRobot API 在呼叫當下才驗證這兩個值（name 用 ^[a-z0-9]+(?:[._-][a-z0-9]+)*$ 這條 regex，不合法直接 400；secret 的 8-128 字元/大小寫字母各一個/數字一個這條規則只在「改密碼」那個 PUT API 上強制驗證，CreateRobot 本身不驗證，但既然這組密碼是人填的固定值、不是 Harbor 自動生成，這裡仍然先擋掉格式錯誤，不要等開機跑 harbor-install.yml 才在 VM 上被 Harbor 拒絕——harbor_local_account/harbor_local_password 的 regex 跟驗證時機是直接讀 Harbor 原始碼 src/server/v2.0/handler/robot.go 的 validateName()/IsValidSec() 確認過的，不是猜的）'
+      ansible.builtin.assert:
+        that:
+          - harbor_local_account is regex('^[a-z0-9]+([._-][a-z0-9]+)*$')
+          - harbor_local_password | length >= 8
+          - harbor_local_password | length <= 128
+          - harbor_local_password is regex('[A-Z]')
+          - harbor_local_password is regex('[a-z]')
+          - harbor_local_password is regex('[0-9]')
+        fail_msg: >-
+          custom/.env 的 PUSH_ACCOUNT 必須全小寫，只能用 a-z0-9，中間可以用單個
+          . _ - 當分隔符（不能開頭/結尾/連續兩個）；PUSH_PASSWORD 必須是
+          8-128 字元，且至少各含一個大寫字母、小寫字母、數字——這是 Harbor
+          robot 帳號 API 自己的格式要求，不符合會在開機跑 harbor-install.yml
+          時被 Harbor 拒絕（HTTP 400），而不是在這裡先失敗
+
     - name: '確保 custom/generated/keys/、custom/generated/preseed/、custom/generated/iso/ 目錄存在'
       ansible.builtin.file:
         path: "{{ item }}"
@@ -424,6 +454,12 @@
         dest: "{{ preseed_srv_output_dir }}/ansible/playbook/rustfs_runtime_vars.yml"
         mode: "0600"
 
+    - name: '渲染 rclone-setup.sh（late_command 直接呼叫，裝機當下把 /etc/rclone/rclone.conf 寫好——跟 firewall.sh.j2 一樣需要 vars，不能只靠上面「整個 srv/ 資料夾」那個 copy task。use_nas 為 true 用 nas_host/nas_username/nas_password 寫 NAS 的 SMB 設定、密碼用 rclone obscure 處理過才寫進去；為 false 寫本機 local backend，改同步到 vm_rustfs_endpoint_mount_path——見該樣板開頭的完整說明）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/rclone-setup.sh.j2"
+        dest: "{{ preseed_srv_output_dir }}/init/rclone-setup.sh"
+        mode: "0700"
+
     - name: '清掉 srv/ 底下還留著 .j2 副檔名的原始樣板（上面「把整個 srv/ 資料夾放進 ISO 注入資料夾」那個 task 連這幾支樣板原始檔也一起搬過來了，這裡已經各自渲染出同名、無 .j2 的正式檔案，原始樣板留著沒用、還可能被誤會成還在生效的設定檔）——harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2、caddy/sites.d/forgejo.caddy.j2 這三個故意不在這份清單裡：它們要留著 .j2，等 harbor-install.yml/forgejo-install.yml 在 VM 上才會真正渲染、也才會自己刪掉原始樣板（見各自檔案開頭的說明），這裡提早刪掉的話那兩支 playbook 會直接找不到樣板可以渲染'
       ansible.builtin.file:
         path: "{{ preseed_srv_output_dir }}/{{ item }}"
@@ -434,6 +470,7 @@
         - ansible/playbook/forgejo/forgejo_runtime_vars.yml.j2
         - ansible/playbook/rustfs_runtime_vars.yml.j2
         - init/firewall.sh.j2
+        - init/rclone-setup.sh.j2
 
     - name: "編譯 bootstrap-services（VM 開機後使用者自己手動執行的互動表單，見 custom/scripts/bootstrap-services/main.go 開頭說明；go run 不適用，道理跟 bootstrap-sudo 一樣——這支要跑在 VM 上，VM 不會有 Go 工具鏈）——放進 preseed_bootstrap_output_dir，直接對齊最終 ~{{ vm_user }}/bootstrap/ 的結構"
       ansible.builtin.command:

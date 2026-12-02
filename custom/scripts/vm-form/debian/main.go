@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/charmbracelet/huh"
 )
@@ -31,6 +32,8 @@ import (
 func main() {
 	var vmName string
 	var isBasicHost bool
+	var useNas bool
+	var nasPath string
 
 	form := huh.NewForm(
 		huh.NewGroup(
@@ -49,7 +52,37 @@ func main() {
 					huh.NewOption("No", false),
 				).
 				Value(&isBasicHost),
+			// RustFS 的 rclone 備份排程要同步去哪裡——選 Yes 用 custom/.env
+			// 裡 NAS_HOST/NAS_USERNAME/NAS_PASSWORD 這組連線資訊（SMB），
+			// 下面那個 group 會多問一題 nas_path；選 No 的話 rclone.conf
+			// 改寫成 type = local，排程改成同步到本機的
+			// vm_rustfs_endpoint_mount_path（/var/backups/rustfs）。
+			huh.NewSelect[bool]().
+				Title("RustFS 的備份要同步到 NAS 嗎？").
+				Description("選 Yes：rclone.conf 填 custom/.env 裡的 NAS_HOST/NAS_USERNAME/NAS_PASSWORD（SMB），下一題再問要寫到 NAS 上哪個路徑。選 No：改成同步到本機的 /var/backups/rustfs 分割區，不連任何 NAS。").
+				Options(
+					huh.NewOption("Yes", true),
+					huh.NewOption("No", false),
+				).
+				Value(&useNas),
 		),
+		// 獨立一個 group、用 WithHideFunc 動態隱藏——useNas 選 No 的時候
+		// 這題完全不需要出現，不是「出現但留空」。huh 的 group 在使用者
+		// 導覽到下一個 group 之前才會重新評估 HideFunc，所以上一個 group
+		// 選完 useNas 之後導覽到這裡，判斷結果一定是最新的。
+		huh.NewGroup(
+			huh.NewInput().
+				Title("NAS 路徑（share 名稱/子路徑，結尾必須是 /，例如 backup/rustfs/）").
+				Value(&nasPath).
+				Validate(func(s string) error {
+					if !strings.HasSuffix(s, "/") {
+						return fmt.Errorf("必須以 / 結尾")
+					}
+					return nil
+				}),
+		).WithHideFunc(func() bool {
+			return !useNas
+		}),
 	)
 
 	if err := form.Run(); err != nil {
@@ -60,6 +93,8 @@ func main() {
 	answers := map[string]any{
 		"vm_name":       vmName,
 		"is_basic_host": isBasicHost,
+		"use_nas":       useNas,
+		"nas_path":      nasPath,
 	}
 
 	out, err := json.Marshal(answers)

@@ -91,4 +91,17 @@ if ! command -v yq >/dev/null 2>&1; then
   echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  $STAGE_DIR/yq" | sha256sum -c -
 fi
 
-echo "software-install.sh（rootless 階段）完成：task/gum/yq 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv 進 /usr/local/bin"
+# rc（RustFS 官方 CLI client，github.com/rustfs/cli，v0.1.38）——跟
+# task/gum/yq 不一樣，這個專案直接用官方發布的 .deb（statically linked，
+# dpkg -I 確認過沒有額外相依套件），不是裸執行檔 tarball：下載/驗證還是
+# 在這支腳本的 rootless 階段做，真正的 dpkg -i（會動到 /usr/bin，需要
+# root）留給 unit 裡後續帶 + 號的 ExecStart，跟 yq 的 mv/chmod 同一個
+# 道理。不用解壓這一步（.deb 本身就是最終要交給 dpkg 的檔案）。
+if ! command -v rc >/dev/null 2>&1; then
+  echo "==> 裝 rc（RustFS CLI，v0.1.38）..."
+  curl -fsSL --retry 10 --retry-delay 3 --retry-all-errors -o "$STAGE_DIR/rustfs-cli.deb" \
+    https://github.com/rustfs/cli/releases/download/v0.1.38/rustfs-cli_0.1.38_amd64.deb
+  echo "06d5bae1b616fcc6586837d0ea666bb0aba5bd5687098d8e9e8beb29d43b13a7  $STAGE_DIR/rustfs-cli.deb" | sha256sum -c -
+fi
+
+echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"
