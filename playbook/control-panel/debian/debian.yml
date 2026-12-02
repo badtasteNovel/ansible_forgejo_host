@@ -615,4 +615,4 @@
       ansible.builtin.debug:
         msg:
           - "6. VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要在本機裝 Harbor 還是接一個已經存在的外部 Harbor，這支程式會自己檢查 /srv/harbor/offline-installer/ 存不存在來決定，不會再互動問一次（答案就是你剛剛在這次 build 的表單裡選的「要不要當 Harbor 伺服器」）；裝好/接上之後才會接著裝 caddy-proxy（caddy-proxy 本身是強制功能，但要等這支程式把 Harbor 這塊決定完才會真的執行安裝，這樣 caddy-proxy 自己要拉的 image 才吃得到 Harbor 的 pull-through cache）。"
-          - "   本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，只能從 WireGuard 隧道連，admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD）——這個值現在是開機後才決定，裝機前不知道，peer 端自己的 hosts 檔案要先加一行指到 {{ wireguard_cluster_vm_address }}，名字填表單當時選的那個。"
+          - "   本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD）——這個值現在是開機後才決定，裝機前不知道。caddy-proxy 現在同時接 WireGuard 隧道跟同一個 LAN 網段（見 firewall.sh.j2），但兩種情況都沒有自動 DNS：連線端自己的 hosts 檔案要先加一行指到正確的 IP——走 WireGuard 的指到 {{ wireguard_cluster_vm_address }}，純 LAN 直連的指到這台 VM 當下的 LAN IP（DHCP 動態的，開機後才知道），名字都填表單當時選的那個。"

@@ -5,7 +5,10 @@ set -euo pipefail
 #
 # 這個名字從來不是真的 DNS record——其他 WireGuard peer 是自己在本機
 # hosts 檔案把這個名字指到這台 VM（見 playbook/wsl/add-peer.yml 的
-# 說明），但 VM 自己也要能解析這個名字：harbor_finalize（apply.sh 呼叫
+# 說明）；純 LAN 直連（不加入 WireGuard，見 firewall.sh.j2「caddy-proxy
+# 的對外埠」那段）的情況待遇一樣，只是要指到這台 VM 當下的 LAN IP（DHCP
+# 動態的）而不是 wg-cluster/wg-basic 的位址——兩種情況都沒有自動化，純
+# 靠連線端手動維護自己的 hosts。但 VM 自己也要能解析這個名字：harbor_finalize（apply.sh 呼叫
 # harbor.sh 的最後一步）要在 VM 本機跑 podman login <hostname>，這個連線
 # 一樣是走 caddy-proxy（Harbor 自己只在 127.0.0.1 講明文 HTTP，TLS 統一
 # 在 caddy-proxy 終止），VM 本機如果沒有這筆 /etc/hosts 對應，這個

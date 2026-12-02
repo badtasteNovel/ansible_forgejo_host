@@ -203,7 +203,7 @@
     - name: '印出結果（journalctl -u bootstrap-rustfs 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "RustFS 已就緒：https://{{ rustfs_hostname }}:{{ caddy_proxy_https_port }}（web 主控台，只能從 WireGuard 隧道連）"
+          - "RustFS 已就緒：https://{{ rustfs_hostname }}:{{ caddy_proxy_https_port }}（web 主控台，WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
           - "S3 API 目前還只綁 127.0.0.1:{{ rustfs_s3_port }}，沒有接反代——S3 SDK/mc 之類的用戶端要連，現階段得自己開一個 SSH port-forward，這是刻意留給之後的範圍，不是漏掉"
           - "root 帳密就是 custom/.env 的 RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY"
           - "資料存在 {{ vm_rustfs_storage_mount_path }}（bucket 資料夾裝機時就已經建好）"

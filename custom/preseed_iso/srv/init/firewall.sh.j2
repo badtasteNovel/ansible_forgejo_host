@@ -56,16 +56,28 @@ fi
 #       （見 /srv/network/basic/ 底下的認領腳本），ufw/REDIRECT
 #       這層只管埠通不通，管不到 Caddy 裡面是哪個 hostname/site，這是
 #       刻意接受的邊界劃分，不是疏漏。
-#     - {{ lan_subnet }}：這台 VM 以後要當 k3s host 用時，其他 server 通常
-#       會跟它在同一個實體 LAN 網段，不一定會透過 WireGuard 連——目前還沒有
-#       設計 agent-to-agent 或 server mesh 的連線方式，直接放行同網段是現階段
-#       最簡單可行的做法。
+#     - {{ lan_subnet }}：caddy-proxy 反代的那幾個 web 服務（Harbor/
+#       Forgejo/RustFS）故意也要能從同一個實體 LAN 網段直連，不強制每台
+#       要連的機器都先加入 WireGuard——WireGuard peer 加入是個需要互動
+#       （task add-peer）、每台機器各自維護金鑰的動作，要求「每一台想開
+#       瀏覽器看一下 Harbor UI 的機器都先變成 peer」不合理，LAN 本身
+#       已經是這個環境裡有一定信任度的網段（跟 SSH port 的放行邏輯不同——
+#       SSH 是管理權限，刻意只給 WireGuard peer，兩者安全等級不一樣，
+#       不是疏忽忘了統一）。這條規則以前（加 force-https 之前）確實只是
+#       預留、沒有真的打通：caddy-proxy 的 podman -p 只明確綁了兩個
+#       WireGuard 位址，LAN 來源的封包連 NAT REDIRECT 都吻合不到；現在
+#       podman -p 改成不帶 host IP（監聽所有介面，見 caddy-proxy-install.yml
+#       自己的說明），加上下面 nat 區塊多了一條用 -s {{ lan_subnet }}
+#       比對來源（不是 -i 比對介面——LAN 的實體網卡名稱不像 wg-cluster/
+#       wg-basic 那樣是這個專案自己宣告的固定值，用來源網段比對不用猜
+#       介面名稱）的 REDIRECT 規則，這條 ufw allow 才真正用得到。
 #     放行的埠是 {{ caddy_proxy_internal_port }}，不是 client 端實際連的
 #     {{ caddy_proxy_https_port }}——下面那段 nat REDIRECT 規則會把目標埠
 #     443 的封包在到達 filter table 的 INPUT chain 之前，就先改寫成
 #     {{ caddy_proxy_internal_port }}，這裡的 ufw allow 要放行的是改寫*之後*
 #     INPUT chain 真正看到的那個埠，不然規則永遠比對不到、封包會被
-#     default deny incoming 擋掉。
+#     default deny incoming 擋掉。force-https 用的
+#     {{ caddy_proxy_internal_http_port }} 道理相同，見下面那組規則。
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow from {{ lan_subnet }} to any port {{ wireguard_cluster_listen_port }} proto udp
@@ -134,12 +146,18 @@ ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_pr
 # 處理掉的）。
 #
 # REDIRECT 這個 target 的行為是把封包的目的位址改寫成「封包進來那個介面
-# 本身的位址」，不是 127.0.0.1——兩個介面各自的位址不一樣
-# （{{ wireguard_cluster_vm_address }}、{{ wireguard_basic_vm_address }}），
-# 所以要各寫一條 REDIRECT 規則，不能只寫一條。這也代表 caddy-proxy 的
-# podman -p 要同時明確綁這兩個位址（各自搭配
-# {{ caddy_proxy_internal_port }}），不能只寫埠號監聽所有介面，否則改寫後
-# 的目的位址對不上任何監聽中的 socket。
+# 本身的位址」，不是 127.0.0.1——wg-cluster/wg-basic 兩個介面各自的位址
+# 不一樣（{{ wireguard_cluster_vm_address }}、{{ wireguard_basic_vm_address }}），
+# 所以要各寫一條 REDIRECT 規則，不能只寫一條；LAN 來源那條則是用
+# -s {{ lan_subnet }} 比對來源網段，不是 -i 比對介面——VM 的 LAN IP 是
+# DHCP 動態拿的，裝機前不知道，LAN 實體網卡的介面名稱也不是這個專案自己
+# 宣告的固定值（不像 wg-cluster/wg-basic 那樣），用來源網段比對完全不需要
+# 知道介面名稱或實際的 LAN IP 是什麼。這同時也是為什麼 caddy-proxy 的
+# podman -p 現在改成不指定 host IP（監聽所有介面，見 caddy-proxy-install.yml
+# 自己的說明）——以前每個 REDIRECT 規則的改寫目的位址都對應一個 podman -p
+# 明確綁定的位址，LAN 封包改寫後的目的位址是 VM 當下那個動態 LAN IP，
+# 不可能被一個 build-time 寫死的 -p 位址接住，監聽所有介面才能同時接住
+# wg-cluster/wg-basic/LAN 三種改寫結果。
 #
 # 光有 PREROUTING 這兩條還不夠——實機撞過：VM 自己對自己連 443（例如
 # bootstrap-services 的 podman login harbor.internal:443，harbor_hostname
@@ -202,6 +220,8 @@ if ! grep -q '^\*nat$' /etc/ufw/before.rules; then
 -A PREROUTING -i wg-basic -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
 -A OUTPUT -d {{ wireguard_basic_vm_address }} -p tcp --dport 80 -j DNAT --to-destination {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_http_port }}
 {% endif %}
+-A PREROUTING -s {{ lan_subnet }} -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
+-A PREROUTING -s {{ lan_subnet }} -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
 COMMIT
 EOF
 )

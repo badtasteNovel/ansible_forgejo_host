@@ -85,26 +85,32 @@
 # 一致：四份檔案各自寫一份字面值，以後要調整容易漏改一處，集中成一個
 # 源頭只要改一個地方。完整說明見 var/caddy-proxy.yaml 自己開頭的註解。
 #
-# 對外監聽維持不變，還是用明確的 -p 發布（caddy-proxy 現在同時綁在兩個
-# 獨立的 WireGuard interface 上——cluster 跟 basic，見 debian.yml
-# 兩套 WireGuard 身分的說明；目前只有 Harbor 需要透過 basic 被
-# 多個 cluster 共用，其他服務維持走 cluster）——這組 -p 跟 --network 選
-# 哪個驅動完全獨立：podman 的 port publish 本來就不限定網路驅動，上面
-# 那段「曾經改版又改回來」的過程中 --network 換過兩次，這幾行完全沒動過：
-#   {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}
-#   {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_port }}
-#   {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_http_port }}
-#   {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_http_port }}
-# {{ caddy_proxy_internal_port }}/{{ caddy_proxy_internal_http_port }} 都是
-# 高位埠，不是 client 端實際連的 443/80——這兩個特權埠都不碰、也不用放寬
-# 任何 sysctl，見下面「特權埠」那段跟 firewall.sh.j2 自己的說明，不再靠
-# --network=host 隱含共用主機介面——這也讓每個 site 設定不用再寫 bind：
-# 容器自己獨立的 network namespace 裡監聽哪個位址完全無關緊要，外部唯一
-# 能連進來的路徑就是這組 -p 明確指定的那幾個，限制已經在這一層做掉了。
-# {{ caddy_proxy_internal_http_port }} 這個埠只服務 sites.d/force-https.caddy
-# 那個純 HTTP redirect site（80→this，見 firewall.sh.j2 的 nat REDIRECT），
-# 完整理由（為什麼不能讓 80 也轉去 {{ caddy_proxy_internal_port }}）見
-# var/caddy-proxy.yaml 的 caddy_proxy_internal_http_port 說明。
+# 對外監聽：-p 現在故意不帶 host IP（監聽所有介面），不是只綁 WireGuard
+# 位址——這是使用者明確要求的改動：caddy-proxy 反代的那幾個 web 服務
+# （Harbor/Forgejo/RustFS）要能直接從 LAN 連，不強制每台想連的機器都先
+# 加入 WireGuard（見 firewall.sh.j2 開頭「caddy-proxy 的對外埠」那段的
+# 完整理由）。這之前是明確綁兩個 WireGuard 位址
+# （{{ wireguard_cluster_vm_address }}/{{ wireguard_basic_vm_address }}），
+# 靠「明確綁定哪個位址」本身當一層存取控制；現在改成不綁任何特定位址，
+# 存取控制完全交給 ufw（來源子網比對）跟 firewall.sh.j2 的 nat REDIRECT
+# （來源比對決定封包改寫到哪個埠，見該腳本自己的說明）——這個取捨是必要
+# 的，不是圖方便：VM 的 LAN IP 是 DHCP 動態拿的，裝機時（這份樣板渲染
+# 的時間點）根本不知道要綁哪個位址，監聽所有介面是唯一能同時接住
+# wg-cluster/wg-basic/LAN 三種來源、又不用猜 LAN IP 的做法。podman 的
+# port publish 跟 --network 選哪個驅動完全獨立：上面那段「曾經改版又
+# 改回來」的過程中 --network 換過兩次，-p 這兩行的埠號完全沒變，只是
+# 現在不帶 host IP：
+#   {{ caddy_proxy_internal_port }}
+#   {{ caddy_proxy_internal_http_port }}
+# 這兩個都是高位埠，不是 client 端實際連的 443/80——這兩個特權埠都不碰、
+# 也不用放寬任何 sysctl，見下面「特權埠」那段跟 firewall.sh.j2 自己的
+# 說明，不再靠 --network=host 隱含共用主機介面——這也讓每個 site 設定
+# 不用再寫 bind：容器自己獨立的 network namespace 裡監聽哪個位址完全
+# 無關緊要。{{ caddy_proxy_internal_http_port }} 這個埠只服務
+# sites.d/force-https.caddy 那個純 HTTP redirect site（80→this，見
+# firewall.sh.j2 的 nat REDIRECT），完整理由（為什麼不能讓 80 也轉去
+# {{ caddy_proxy_internal_port }}）見 var/caddy-proxy.yaml 的
+# caddy_proxy_internal_http_port 說明。
 
 - name: '在 VM 上把 Caddy 反代架起來（podman，rootless，TLS 集中終止，tls internal 自動簽發/續期）'
   hosts: localhost
@@ -189,11 +195,9 @@
           ExecStartPre=-/usr/bin/podman rm -f caddy-proxy
           ExecStart=/usr/bin/podman run -d --name caddy-proxy \
             --network slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }} \
-            -p {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
-            {% if is_basic_host %}-p {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
-            {% endif %}-p {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }} \
-            {% if is_basic_host %}-p {{ wireguard_basic_vm_address }}:{{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }} \
-            {% endif %}-v {{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro \
+            -p {{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
+            -p {{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }} \
+            -v {{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro \
             -v {{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro \
             -v {{ caddy_proxy_data_dir }}:/data:z,rw \
             {{ caddy_proxy_image }}
@@ -292,6 +296,6 @@
     - name: '印出結果（journalctl -u bootstrap-caddy-proxy 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "Caddy 反代已就緒，監聽 {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_https_port }}（只能從 WireGuard 隧道連）"
+          - "Caddy 反代已就緒，監聽 {{ caddy_proxy_https_port }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2 的 ufw/nat 規則）"
           - "打 http://<hostname> 會被 force-https 導去 https（sites.d/force-https.caddy）"
           - "目前代理的服務數量：{{ caddy_proxy_site_files.files | length }}（每多裝一個服務，這裡會多一個 site 設定，force-https.caddy/catch-all.caddy 這兩個固定存在的也算在內）"

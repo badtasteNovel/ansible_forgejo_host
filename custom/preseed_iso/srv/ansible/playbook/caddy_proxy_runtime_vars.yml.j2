@@ -6,7 +6,5 @@
 caddy_proxy_user: "{{ caddy_proxy_user }}"
 caddy_proxy_home: "{{ caddy_proxy_home }}"
 caddy_proxy_image: "{{ caddy_proxy_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）——原本是直接寫死在 caddy-proxy-install.yml 自己的 vars: 區塊，不是這份檔案渲染的，現在統一改走這條路徑
-wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}"
-wireguard_basic_vm_address: "{{ wireguard_basic_vm_address }}" # 只有 is_basic_host 是 true 才會真的被拿來多綁一個 -p，見下面那個欄位
-is_basic_host: {{ is_basic_host | bool | lower }} # caddy-proxy 要不要多綁 wireguard_basic_vm_address 這個位址，看這台 VM 是不是 basic 的 host（見 debian.yml 兩套 WireGuard 身分的說明），不是每台 VM 都無條件綁兩個位址
+wireguard_cluster_vm_address: "{{ wireguard_cluster_vm_address }}" # caddy-proxy-install.yml 的 wait_for 健康檢查要用這個位址連——容器本身的 podman -p 已經改成不綁特定位址（見該 playbook 自己的說明：LAN/wg-cluster/wg-basic 都要能連，加上 LAN IP 是 DHCP 動態的，裝機前綁不了），wireguard_basic_vm_address/is_basic_host 原本也渲染在這裡，現在這支 playbook 已經不需要，故移除
 caddy_proxy_loopback_cidr: "{{ caddy_proxy_loopback_cidr }}" # 自己這支 podman run 的 slirp4netns:allow_host_loopback=true,cidr=... 要用的值，來自 var/caddy-proxy.yaml（跟 gateway 那個值配對的完整說明見該檔案）

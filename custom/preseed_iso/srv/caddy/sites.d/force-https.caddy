@@ -28,6 +28,24 @@
 # 一趟 8080 才重打——這是標準的 force-https 慣例做法，308 保留原始
 # method/body（跟 301 不一樣），這裡全部是瀏覽器導覽用的 GET，差異
 # 不大，但選語意正確的那個。
-:8080 {
+#
+# **實機撞過（真正阻擋 Caddy 啟動的 bug）**：這個位址原本只寫 `:8080`
+# （沒有 scheme），跟 catch-all.caddy 的 `:8443` 一樣都是「沒有 hostname
+# 的位址」——Caddy adapt Caddyfile 時，沒有 hostname 的位址會被當成
+# 「default/catch-all」自動化政策的候選者，不管這個 site 本身有沒有寫
+# tls。catch-all.caddy 的 `:8443` 明確 `tls internal`，貢獻的是
+# InternalIssuer；這裡原本什麼都沒寫，貢獻的是 nil issuer——兩個都是
+# 「沒有 hostname」，Caddy 沒辦法決定哪個才是真正的 default，直接
+# adapt 失敗、容器啟動就死，連 log 都沒印（錯在 config 組裝階段，
+# Caddy 主程式根本沒跑起來），podman logs 看起來完全空白，只有
+# journalctl 撈得到這行：
+#   "automation policy from site block is also default/catch-all policy
+#   because of key without hostname, and the two are in conflict:
+#   []certmagic.Issuer(nil) != []certmagic.Issuer{(*caddytls.InternalIssuer)...}"
+# 改成明確帶 `http://` scheme 之後，Caddy 確定這個 site 是純 HTTP、
+# 不需要任何 TLS 自動化，整個排除在 default/catch-all 政策的計算之外，
+# 跟 `:8443` 那邊完全不衝突。只改 scheme，不改埠號/行為——這個 site
+# 本來就從頭到尾只回 redirect，從來沒打算用到 TLS。
+http://:8080 {
 	redir https://{host}{uri} permanent
 }
