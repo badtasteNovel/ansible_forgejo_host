@@ -121,7 +121,12 @@ tasksel tasksel/first multiselect standard
 ### 執行的排程（systemd timer），不是透過 ansible-navigator 的 EE 容器跑，
 ### 裝進 Containerfile 救不到它。late_command 呼叫 rclone-setup.sh 時會
 ### 直接用這裡裝好的 rclone 執行檔算 obscure 密碼，見該腳本自己的說明。
-d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl rclone{{ ' hyperv-daemons' if is_dev else '' }}
+### rsync：裝給 forgejo-volume-sync.service（見下面 late_command 結尾那段）
+### 用，把 forgejo_data 這個 podman named volume 的實際內容同步進 RustFS
+### 的 bucket 資料夾（forgejo_db_data 那半用 pg_dump，不需要 rsync）——
+### 同樣是主機本身常駐執行的排程，不是透過 EE 容器跑，跟 rclone 同一個
+### 理由裝在這裡，不是裝進 Containerfile。
+d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim uidmap network-manager acl rclone rsync{{ ' hyperv-daemons' if is_dev else '' }}
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
@@ -468,29 +473,55 @@ d-i preseed/late_command string \
   echo '[Install]' >> /target/etc/systemd/system/finalizer.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/finalizer.service; \
   in-target systemctl enable finalizer.service; \
-### RustFS 備份排程：每天把 {{ vm_rustfs_storage_mount_path }} rclone sync
-### 出去，目的地（NAS 還是本機 {{ vm_rustfs_endpoint_mount_path }}）由
-### rclone-setup.sh 寫好的 /etc/rclone/rclone.conf 的 [backup] remote 決定
-### （見該樣板開頭說明）——這裡的 ExecStart 不管 use_nas 是不是 true 都
-### 固定用 backup: 這個前綴，不需要分兩種 unit。跟 wg-cluster.service 一樣
+### RustFS 備份排程，兩段串成一條鏈，不是各自獨立排程：
+###
+### 1. forgejo-volume-sync.service（新增，見 custom/preseed_iso/srv/scripts/
+###    jobs/backups/forgejo-volume-sync.sh 自己開頭的完整說明——跟
+###    jobs/backups/trigger-rustfs-backup.sh 一樣是純文字腳本，不經過
+###    template 渲染）——先把 Forgejo 兩個 podman named volume 的真實內容
+###    同步進 {{ vm_rustfs_storage_mount_path }} 底下對應的 bucket 資料夾
+###    （這兩個資料夾裝機時就已經建好，只是空殼，見 var/rustfs.yaml 的
+###    vm_rustfs_bucket_names 說明）。以 root 身份跑（systemd system
+###    unit，不是哪個 rootless 使用者的 systemd --user unit）。
+### 2. rclone-backup.service——把 {{ vm_rustfs_storage_mount_path }}
+###    rclone sync 出去，目的地（NAS 還是本機
+###    {{ vm_rustfs_endpoint_mount_path }}）由 rclone-setup.sh 寫好的
+###    /etc/rclone/rclone.conf 的 [backup] remote 決定（見該樣板開頭說明）
+###    ——這裡的 ExecStart 不管 use_nas 是不是 true 都固定用 backup: 這個
+###    前綴，不需要分兩種 unit。
+###
+### 兩段用 OnSuccess= 串起來（forgejo-volume-sync.service 成功才會觸發
+### rclone-backup.service），不是各自掛一個 timer、靠時間差碰運氣——
+### rclone 同步的是「這一刻 bucket 資料夾裡有什麼」，如果 volume 同步還沒
+### 跑完/跑失敗，rclone 不該接著把半套或舊的內容當成正常結果搬走。只有
+### forgejo-volume-sync.timer 真正排程（03:00），rclone-backup.service
+### 沒有自己的 [Install]/timer，只能被這個 OnSuccess= 觸發，不會被
+### systemctl enable 誤當成會自己定期跑的東西。跟 wg-cluster.service 一樣
 ### 是獨立常駐的 systemd unit，不屬於 podman-network/firewall/
 ### software-install/finalizer 那條一次性的開機鏈，不需要
 ### ConditionPathExists/.done 標記。
+  echo '[Unit]' > /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo 'Description=把 Forgejo 的 podman volume 同步進 RustFS bucket 資料夾（給下面 rclone-backup.service 的 OnSuccess= 接著搬）' >> /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo 'After=network.target' >> /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo 'OnSuccess=rclone-backup.service' >> /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo '[Service]' >> /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo 'ExecStart=/srv/scripts/jobs/backups/forgejo-volume-sync.sh' >> /target/etc/systemd/system/forgejo-volume-sync.service; \
+  echo '[Unit]' > /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  echo 'Description=每天 03:00 觸發 forgejo-volume-sync.service（成功後透過 OnSuccess= 接著觸發 rclone-backup.service）' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  echo '[Timer]' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  echo 'OnCalendar=*-*-* 03:00:00' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  echo 'Persistent=true' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  echo '[Install]' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  echo 'WantedBy=timers.target' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
+  in-target systemctl enable forgejo-volume-sync.timer; \
   echo '[Unit]' > /target/etc/systemd/system/rclone-backup.service; \
-  echo 'Description=RustFS backup：rclone sync {{ vm_rustfs_storage_mount_path }} 到 backup:（NAS 或本機，見 /etc/rclone/rclone.conf）' >> /target/etc/systemd/system/rclone-backup.service; \
-  echo 'After=network-online.target' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo 'Description=RustFS backup：rclone sync {{ vm_rustfs_storage_mount_path }} 到 backup:（NAS 或本機，見 /etc/rclone/rclone.conf）——只能被 forgejo-volume-sync.service 的 OnSuccess= 觸發，自己沒有 timer' >> /target/etc/systemd/system/rclone-backup.service; \
+  echo 'After=network-online.target forgejo-volume-sync.service' >> /target/etc/systemd/system/rclone-backup.service; \
   echo 'Wants=network-online.target' >> /target/etc/systemd/system/rclone-backup.service; \
   echo '[Service]' >> /target/etc/systemd/system/rclone-backup.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/rclone-backup.service; \
   echo 'ExecStart=/usr/bin/rclone sync {{ vm_rustfs_storage_mount_path }} backup:{{ nas_path if use_nas else vm_rustfs_endpoint_mount_path }} --config /etc/rclone/rclone.conf' >> /target/etc/systemd/system/rclone-backup.service; \
-  echo '[Unit]' > /target/etc/systemd/system/rclone-backup.timer; \
-  echo 'Description=每天 03:00 觸發 rclone-backup.service' >> /target/etc/systemd/system/rclone-backup.timer; \
-  echo '[Timer]' >> /target/etc/systemd/system/rclone-backup.timer; \
-  echo 'OnCalendar=*-*-* 03:00:00' >> /target/etc/systemd/system/rclone-backup.timer; \
-  echo 'Persistent=true' >> /target/etc/systemd/system/rclone-backup.timer; \
-  echo '[Install]' >> /target/etc/systemd/system/rclone-backup.timer; \
-  echo 'WantedBy=timers.target' >> /target/etc/systemd/system/rclone-backup.timer; \
-  in-target systemctl enable rclone-backup.timer; \
 {% if is_dev %}
   echo '[Unit]' > /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box。開機先把自己 disable 掉再 poweroff（兩個 ExecStart=，不是塞一行 systemctl disable ...; poweroff——ExecStart 直接 exec 不經過 shell，分號不會被當兩個指令），不然 finalizer.service 的 ConditionPathExists 在 /srv/done/finalizer.done 建立後永遠判定失敗、被跳過但仍算成功，Requires=finalizer.service 照樣滿足，這個 unit 會在 box 的每一次 vagrant up clone 開機都再跑一次、立刻把機器關掉，實機測試撞到 Vagrant::Errors::VMBootBadState 才抓出來' >> /target/etc/systemd/system/dev-range-poweroff.service; \
@@ -514,8 +545,20 @@ d-i preseed/late_command string \
 ### 每顆碟按自己的 partitions 清單長度，在碟上平均切割空間（parted 的
 ### mkpart 百分比用整數除法算，最後一個分割區的結尾固定收在 100%，不會
 ### 因為除不整除漏掉尾端空間）——多數碟只有一個分割區（=整顆碟）；目前
-### 唯一的例外是 RustFS（2 個分割區，使用者明確要求 storage/endpoint 掛
-### 同一顆硬碟下，不是分兩顆碟）。
+### 唯一的例外是 RustFS（使用者明確要求 storage/endpoint 掛同一顆硬碟下，
+### 不是分兩顆碟）。
+###
+### RustFS 這顆碟的分割區數量其實是動態的，不是固定 2 個：endpoint 這個
+### 分割區只有 use_nas=false 才需要（本機備份目的地），use_nas=true 時
+### rclone-backup.service 直接 storage→NAS，endpoint 完全不會被用到——
+### 如果還是無條件切兩半，等於白白浪費這顆碟一半容量。下面用
+### effective_partitions 這個動態算出來的清單取代 disk.partitions（只有
+### disk.name == 'rustfs' 且 use_nas 為真時才會真的濾掉 endpoint 那一項，
+### 其他碟/其他情況維持原樣），讓 use_nas=true 時這顆碟變成只有 1 個分割區
+### （storage 吃滿 100%），use_nas=false 時維持原來 50/50 的兩個分割區。
+### parted 的 mkpart/mkfs.ext4/掛載這三段都要一致使用 effective_partitions，
+### 不能只改其中一段——裝置編號（{{ '{{ dev }}{{ loop.index }}' }}）要跟
+### parted 實際切出來的分割區順序對得上，三段用到不同清單會兜不起來。
 ###
 ### 每個分割區一律跑同一套流程：mkfs → 建掛載點 → 寫 fstab → mount →
 ### （如果有 bucket_names）建好對應的 bucket 子資料夾 → chown 給 owner
@@ -526,14 +569,15 @@ d-i preseed/late_command string \
 ### install playbook 才補一次 chown。
 {% for disk in vm_extra_disks %}
 {% set dev = 'sd' + 'bcdefghijklmnopqrstuvwxyz'[loop.index0] %}
-{% set part_count = disk.partitions | length %}
-  parted -s /dev/{{ dev }} mklabel gpt{% for part in disk.partitions %} mkpart primary ext4 {{ (100 * loop.index0 // part_count) }}% {{ 100 if loop.last else (100 * loop.index // part_count) }}%{% endfor %}; \
+{% set effective_partitions = disk.partitions | rejectattr('mount_path', 'equalto', vm_rustfs_endpoint_mount_path) | list if (disk.name == 'rustfs' and use_nas) else disk.partitions %}
+{% set part_count = effective_partitions | length %}
+  parted -s /dev/{{ dev }} mklabel gpt{% for part in effective_partitions %} mkpart primary ext4 {{ (100 * loop.index0 // part_count) }}% {{ 100 if loop.last else (100 * loop.index // part_count) }}%{% endfor %}; \
   partprobe /dev/{{ dev }}; \
   udevadm settle; \
-{% for part in disk.partitions %}
+{% for part in effective_partitions %}
   mkfs.ext4 -F /dev/{{ dev }}{{ loop.index }}; \
 {% endfor %}
-{% for part in disk.partitions %}
+{% for part in effective_partitions %}
   mkdir -p /target{{ part.mount_path }}; \
   echo "UUID=$(blkid -s UUID -o value /dev/{{ dev }}{{ loop.index }}) {{ part.mount_path }} ext4 defaults,nofail 0 2" >> /target/etc/fstab; \
   mount /dev/{{ dev }}{{ loop.index }} /target{{ part.mount_path }}; \

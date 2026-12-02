@@ -18,3 +18,10 @@ tasks:
     cmds:
       - echo "此任務需要管理員權限，請輸入密碼："
       - sudo -v
+
+  ps:
+    desc: "📦 列出 harbor/caddy-proxy/forgejo/rustfs 四個 rootless 使用者各自的 podman 容器狀態"
+    silent: true
+    deps: [require-sudo]
+    cmds:
+      - sudo /srv/scripts/podman/ps.sh

@@ -29,4 +29,4 @@ vm_extra_disks:
       - mount_path: "{{ vm_rustfs_storage_mount_path }}"
         owner: "{{ rustfs_user }}"
         bucket_names: "{{ vm_rustfs_bucket_names }}"
-      - mount_path: "{{ vm_rustfs_endpoint_mount_path }}"
+      - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 本機備份目的地——這一項只在 use_nas=false 時才會真的被切出來（preseed.cfg.j2 的 effective_partitions 動態濾掉，見該段說明），use_nas=true 時這顆碟只有上面 storage 一個分割區、吃滿 100% 容量

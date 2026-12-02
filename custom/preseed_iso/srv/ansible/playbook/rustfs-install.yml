@@ -42,8 +42,33 @@
 # 9001 是 web 主控台（給人用瀏覽器管理）。兩個都只綁 127.0.0.1——跟
 # Harbor 自己的 proxy service 待遇一樣，對外路徑/TLS 之後要接 caddy-proxy
 # 再處理，這支不碰。這兩個埠號、docker-compose 範例的環境變數命名
-# （RUSTFS_*）直接查官方 repo 的 docker-compose.yml 現場確認過，不是猜的，
-# 但沒有對著真正跑起來的 RustFS 驗證過，第一次在真機上跑建議留意。
+# （RUSTFS_*）直接查官方 repo 的 docker-compose.yml 現場確認過，不是猜的。
+#
+# 實機撞過（dev-range VM，真的跑過一次才抓到）：wait_for 量測 9000 port
+# 一路 timeout——podman run -d 本身回報成功（Type=oneshot 的 ExecStart
+# 判定「成功」只看這個指令本身的 exit code，不是容器之後有沒有繼續活著），
+# 但容器其實在幾毫秒內就 crash 了。用 podman logs/journalctl -t rustfs
+# 才挖出真正的錯誤：「[FATAL] Server runtime failed: Io error: Permission
+# denied (os error 13)」。根因是 RustFS 官方 image 內部用一個固定的
+# non-root 使用者（UID:GID 10001:10001，image 自己的 entrypoint.sh 錯誤
+# 訊息裡也直接點名這個號碼）跑，但這裡的 rootless podman 預設行為是
+# container UID 0 才會對應到呼叫端的 host UID（也就是 rustfs 這個系統
+# 帳號），非 0 的 UID（這裡是 10001）會被對應到 rustfs 的 subuid 區段裡
+# 某個跟它完全無關的號碼——{{ vm_rustfs_storage_mount_path }} 這個目錄
+# 在 host 端是 rustfs:rustfs、0751（只有真正的 owner 有寫入權限），容器
+# 內那個被映射過去的陌生 UID 對這個目錄只有 execute，沒有 write，
+# RustFS 自己的二進位檔初始化 /data 時因此直接 Permission denied。
+# 修法是 --userns=keep-id:uid=10001,gid=10001（podman rootless 的
+# keep-id 模式本來就是讓呼叫端的 host 使用者在容器內「看起來像」某個
+# 指定的 UID/GID，這裡指定成跟 image 內建帳號一樣的 10001:10001）——
+# 這樣容器內的程序真的以 10001:10001 的身份跑，而且從容器角度看，
+# bind mount 進來的這個目錄因為是「呼叫端 host 使用者（rustfs）自己
+# 擁有的檔案」，會被 keep-id 原樣對應成「容器內 10001 擁有」，完全不用
+# 動 host 端這個目錄原本的擁有權/權限（仍然是 rustfs:rustfs、0751）。
+# 已經在這台 VM 上用 podman run --userns=keep-id:uid=10001,gid=10001
+# 搭配同一個 bind mount 手動驗證過：容器內 id 顯示 uid=10001(rustfs)、
+# 目錄可以正常寫入。podman 5.4.2 版本確認支援這個語法（--userns=
+# keep-id:uid=,gid= 是 Podman 3.1+ 就有的功能）。
 
 - name: '在 VM 上把 RustFS 架起來（podman，rootless，S3 相容物件儲存）'
   hosts: localhost
@@ -135,6 +160,7 @@
           RemainAfterExit=yes
           ExecStartPre=-/usr/bin/podman rm -f rustfs
           ExecStart=/usr/bin/podman run -d --name rustfs \
+            --userns=keep-id:uid=10001,gid=10001 \
             -p 127.0.0.1:{{ rustfs_s3_port }}:{{ rustfs_s3_port }} \
             -p 127.0.0.1:{{ rustfs_console_port }}:{{ rustfs_console_port }} \
             -v {{ vm_rustfs_storage_mount_path }}:/data:z,rw \

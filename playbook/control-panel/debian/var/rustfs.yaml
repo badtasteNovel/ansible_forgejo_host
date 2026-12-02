@@ -11,25 +11,29 @@
 # chown。
 #
 # 磁碟佈局（使用者明確要求兩個路徑「掛在同一顆硬碟下」，不是各開一顆）：
-# 一顆實體碟，裝機時 preseed late_command 切成兩個分割區。磁碟大小/分割區
-# 定義現在集中宣告在 var/hardware/debian-{dev,production}.yml 的
-# vm_extra_disks 清單裡（使用者明確要求所有磁碟定義集中一個地方），這份
-# 檔案只負責宣告路徑/使用者/bucket 名稱這幾個會被那份清單引用的值：
+# 一顆實體碟，裝機時 preseed late_command 切成 1 或 2 個分割區（見下面
+# 說明，取決於 use_nas，不是固定 2 個）。磁碟大小/分割區定義現在集中宣告
+# 在 var/hardware/debian-{dev,production}.yml 的 vm_extra_disks 清單裡
+# （使用者明確要求所有磁碟定義集中一個地方），這份檔案只負責宣告路徑/
+# 使用者/bucket 名稱這幾個會被那份清單引用的值：
 #   - {{ vm_rustfs_storage_mount_path }}（/var/lib/rustfs）：RustFS 真正
 #     寫入的 bucket 資料本體。每個 bucket 對應底下一個同名資料夾——RustFS
 #     單機單碟部署時，資料根目錄底下的第一層資料夾就是 bucket，不需要另外
 #     呼叫 S3 API 建立，見下面 vm_rustfs_bucket_names 的說明。
-#   - {{ vm_rustfs_endpoint_mount_path }}（/var/backups/rustfs）：preseed
-#     late_command 裝機時格式化、掛好，不預先放任何內容。rclone-backup.timer
-#     （preseed.cfg.j2，每天一次）真正同步的目的地，不是直接寫死 NAS——
-#     要不要接 NAS 現在是每次 build 表單現場問的 use_nas（跟 vm_name/
-#     is_basic_host 同一支表單，見 custom/scripts/vm-form/debian/main.go）：
-#     選 No 就同步到這個本機分割區；選 Yes 就改同步到下面 nas_host 這組
-#     NAS，這個分割區單純留著不會被用到。
-# 兩個分割區在同一顆碟上平均分配空間（preseed.cfg.j2 的通用磁碟迴圈按
-# partitions 清單長度自動平均分配，不是寫死 50/50）——100GB 的碟是起點
-# 猜測，還沒有任何真實用量資料可以佐證，見 var/hardware/debian-dev.yml
-# 的說明，之後有實際用量再調整那份檔案的 size_gb。
+#   - {{ vm_rustfs_endpoint_mount_path }}（/var/backups/rustfs）：
+#     rclone-backup.timer（preseed.cfg.j2，每天一次）在 use_nas=false 時
+#     同步的本機目的地。這一項不是無條件存在的分割區——use_nas=true 時
+#     storage 直接同步到 NAS（要不要接 NAS 是每次 build 表單現場問的
+#     use_nas，跟 vm_name/is_basic_host 同一支表單，見
+#     custom/scripts/vm-form/debian/main.go），這個分割區完全不會被用到，
+#     preseed.cfg.j2 的磁碟分割迴圈（effective_partitions）會直接把它從
+#     RustFS 這顆碟的 partitions 清單濾掉，讓 storage 吃滿整顆碟的容量，
+#     不會白白浪費一半空間；只有 use_nas=false 才會真的格式化、掛好這個
+#     分割區，兩個分割區平均分配空間（50/50）。
+# 磁碟大小（100GB 這個起點猜測，還沒有任何真實用量資料可以佐證，見
+# var/hardware/debian-dev.yml 的說明）是以 use_nas=false（兩個分割區各半）
+# 的情境訂的——use_nas=true 時雖然只有一個分割區，容量還是沿用同一個
+# size_gb，之後有實際用量再調整那份檔案的 size_gb。
 vm_rustfs_storage_mount_path: "/var/lib/rustfs" # 分割區一：RustFS 實際寫入的 bucket 資料本體
 vm_rustfs_endpoint_mount_path: "/var/backups/rustfs" # 分割區二：rclone 本機備份目的地（use_nas=false 時用這裡）
 rustfs_user: rustfs # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo 彼此隔離
