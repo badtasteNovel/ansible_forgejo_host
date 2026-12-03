@@ -112,7 +112,20 @@
         file: /srv/ansible/playbook/rootless_podman_user_setup.yml
       vars:
         rootless_user_name: "{{ ci_daemon_user }}"
-        rootless_service_dirs: ["{{ ci_daemon_home }}/buildkit-cache"] # 見本檔案開頭的說明：持久化 buildkitd 的 build cache
+        # **實機撞過的真正 bug**：一開始只列了 buildkit-cache 這個子目錄，
+        # 忘了把 {{ ci_daemon_home }} 本身也列進來——late_command 的
+        # `chmod -R 700 /target/srv` 把 /srv/ci-daemon 這個父目錄留在
+        # root:root 0700，子目錄 buildkit-cache 雖然正確 chown 成
+        # ci-daemon:ci-daemon，ci-daemon 這個使用者連「進到 /srv/ci-daemon
+        # 這一層」都做不到，路徑解析在父目錄這一關就被擋住，buildkit-cache
+        # 自己的擁有權/模式完全沒有意義。跟 rootless_podman_user_setup.yml
+        # 自己註解記錄的 Harbor nginx.conf 那次是同一個模式（每一層目錄都
+        # 要有 x 權限才能繼續往下走），對照 caddy-proxy-install.yml 同時列
+        # caddy_proxy_home 跟它底下的 sites_dir/data_dir 就是正確示範——
+        # 父目錄跟子目錄都要明確列進這個清單，不能只列最深的那一層。
+        rootless_service_dirs:
+          - "{{ ci_daemon_home }}"
+          - "{{ ci_daemon_home }}/buildkit-cache"
 
     # ────────────────────────── 起服務 ──────────────────────────
 
