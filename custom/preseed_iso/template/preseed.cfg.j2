@@ -116,11 +116,13 @@ tasksel tasksel/first multiselect standard
 ### 使用者刻意互相隔離的設計。
 ### rclone：裝給 rclone-backup.timer（見下面 late_command 結尾那段）用，
 ### 每天把 {{ vm_rustfs_storage_mount_path }} 同步到 NAS 或本機
-### {{ vm_rustfs_endpoint_mount_path }}（取決於 use_nas，見 rclone-setup.sh.j2
-### 的說明）。跟 podman/uidmap 同一個理由裝在 pkgsel——這是主機本身常駐
-### 執行的排程（systemd timer），不是透過 ansible-navigator 的 EE 容器跑，
-### 裝進 Containerfile 救不到它。late_command 呼叫 rclone-setup.sh 時會
-### 直接用這裡裝好的 rclone 執行檔算 obscure 密碼，見該腳本自己的說明。
+### {{ vm_rustfs_endpoint_mount_path }}（取決於 use_nas）。跟 podman/uidmap
+### 同一個理由裝在 pkgsel——這是主機本身常駐執行的排程（systemd timer），
+### 不是透過 ansible-navigator 的 EE 容器跑，裝進 Containerfile 救不到它。
+### /etc/rclone/rclone.conf 本身不是這裡寫的——bootstrap/services/rclone.sh
+### 在 apply.sh 那條鏈（VM 真正開機後）才用這裡裝好的 rclone 執行檔算
+### obscure 密碼、寫這個檔案，見該腳本自己的說明；這裡只負責把 rclone
+### 這個套件裝好，確保 rclone-backup.timer 跟 rclone.sh 都找得到這個指令。
 ### rsync：裝給 forgejo-volume-sync.service（見下面 late_command 結尾那段）
 ### 用，把 forgejo_data 這個 podman named volume 的實際內容同步進 RustFS
 ### 的 bucket 資料夾（forgejo_db_data 那半用 pg_dump，不需要 rsync）——
@@ -408,14 +410,17 @@ d-i preseed/late_command string \
   in-target chown {{ vm_user }}:{{ vm_user }} /srv/init/software-install.sh; \
   in-target chgrp {{ vm_user }} /srv/init; \
   in-target chmod 710 /srv/init; \
-### rclone-setup.sh（上面 ansible.builtin.template 渲染，不是原始樣板）
-### 這裡直接呼叫，寫出 /etc/rclone/rclone.conf——rclone 這個指令本身是
-### pkgsel/include 裝的套件，pkgsel 一定先於 late_command 跑完，這裡呼叫
-### 時已經存在，不用等 software-install.service 那條鏈。跟 ufw（firewall.sh）
-### 不一樣，這裡沒有已知的 d-i chroot 相容性問題，直接同步跑、不用拖到
-### VM 真正開機才處理。腳本本身的生命週期跟其他三支 /srv/init 腳本一致，
-### 會在 finalizer.sh 的 rm -rf /srv/init 時一起清掉，不需要在這裡額外刪除。
-  in-target bash /srv/init/rclone-setup.sh; \
+### rclone.conf 不再由 late_command 寫——這裡原本有一支 rclone-setup.sh
+### 在裝機當下就把 /etc/rclone/rclone.conf 寫好，使用者後來指出這個時機
+### 不對：NAS 密碼現在交給 OpenBao 管，但 OpenBao 要等 apply.sh 那條鏈
+### （VM 真正開機、互動表單跑完）才存在，裝機當下根本摸不到。改成
+### bootstrap/services/rclone.sh，由 apply.sh 在 openbao.sh 之後呼叫——
+### 這也比原來的時機更合理：rclone-backup.timer 備份的是 RustFS 的資料，
+### RustFS 容器本身也是 apply.sh 那條鏈才裝起來，裝機當下先設定好「備份
+### 一個還不存在的東西」本來就本末倒置。磁碟分割（下面 effective_partitions
+### 那段）跟 rclone-backup.service 的 ExecStart（{{ nas_path }} 這個非機密
+### 的路徑字串）都不受影響，仍然在這裡（build time）決定——只有 rclone.conf
+### 裡會用到密碼的那一段內容搬到 runtime 去寫。
 ### /srv 本身跟 /srv/podman-svc 這兩層，各自補一次「只開 x、不開 r」的
 ### 群組 traverse 權限（跟 /srv/init 的 o+x 同一個道理，見那行自己的
 ### 說明：每一層目錄都要有 x 權限才能繼續往下走，少任何一層都不行）——

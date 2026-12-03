@@ -112,6 +112,12 @@ harbor_finalize
 # 函式包裝。
 "$SCRIPT_DIR/openbao.sh"
 
+# rclone.sh 排在 openbao.sh 之後、forgejo.sh 之前——跟任何服務都沒有真正
+# 的依賴關係，純粹是要用到 OpenBao 剛存好的 NAS 連線資訊（use_nas=true
+# 時），早一點做掉就不用再往後排。見該腳本自己的說明（為什麼寫
+# rclone.conf 這件事從 late_command 搬到這裡）。
+"$SCRIPT_DIR/rclone.sh"
+
 # forgejo.sh 排在 openbao.sh 之後——這個時間點 caddy-proxy 已經在跑、
 # registries.conf.d mirror 也已經寫好了，OpenBao 也已經生好
 # forgejo_admin_password 等著被要，forgejo-install.yml 自己內部處理

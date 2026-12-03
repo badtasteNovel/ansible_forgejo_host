@@ -284,6 +284,23 @@
       delegate_to: ansible_runner_host
       no_log: true
 
+    - name: '把 NAS 連線資訊存進 OpenBao（只有 use_nas=true 才有意義——外部憑證，OpenBao 沒辦法生成，只是存一份備查；bootstrap/services/rclone.sh 在 apply.sh 那條鏈裡會讀這份值來寫 /etc/rclone/rclone.conf，見該腳本自己的說明）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/secret/data/nas/rclone"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ openbao_root_token }}"
+        body_format: json
+        body:
+          data:
+            host: "{{ nas_host }}"
+            username: "{{ nas_username }}"
+            password: "{{ nas_password }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: use_nas | bool
+
     # ────────────────────────── Harbor：admin 密碼交接（只有本機裝的 Harbor 才做） ──────────────────────────
 
     - name: '查 Harbor admin 的臨時密碼檔案還在不在（已經交接過一次，這個檔案就會被下面的 task 刪掉——重跑這支 playbook 不會再做一次交接，OpenBao 的 KV 裡已經是正式值了）'
