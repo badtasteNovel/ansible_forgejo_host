@@ -121,7 +121,7 @@
         group: "{{ openbao_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）'
+    - name: "裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）——兩個 -v 都帶 :U，real-hardware 撞出來的真正 bug：少了這個旗標時，port {{ openbao_api_port }} 的 wait_for 會跑滿 300 秒逾時。根因：官方 OpenBao Dockerfile 查過了——Alpine 版用 USER openbao 這個 build time 建立的非 root 系統使用者跑，image 自己 build time 的 chown -R openbao:openbao /openbao 只對 image 裡本來就存在的路徑有效；這兩個掛載是 podman run 執行期才從主機 bind mount 進去的，蓋掉了 image 原本的擁有權。host 端照上面 rootless_service_dirs 的預設/config.hcl 自己的 mode，擁有者是 host 的 {{ openbao_user }}（在它自己的 rootless user namespace 裡對應成 UID0），但容器內部實際跑的程序是 image 自己 Dockerfile 指定的另一個非 0 UID——經 subuid 對應後，跟『掛載者』完全是不同身份，落在 other 那一類，config.hcl 的 0640、data 目錄的 0750 對 other 都沒有任何位，於是讀不到設定檔、也寫不進 raft storage，openbao server process 直接 crash——Type=oneshot+RemainAfterExit=yes 的 unit 不會注意到（podman run -d 本身已經成功返回，容器是在那之後才真的崩潰），只有下面的 wait_for 量得到。**不用 --user=0:0 硬逼容器用 root 跑**（即便 rootless namespace 裡的 UID0 不是主機真 root，這仍然違背官方 image 刻意設計成非 root 跑的用意），改用 podman 官方就支援、專門為 bind mount 擁有權不對齊設計的 :U 掛載旗標——啟動時自動把來源 chown 成容器內部實際會用的那個 UID/GID，不用自己查/硬編任何數字。還沒在重建過的 VM 上驗證過這個修正本身有效，下一次 range 重建要確認。"
       ansible.builtin.copy:
         dest: "/home/{{ openbao_user }}/.config/systemd/user/openbao.service"
         owner: "{{ openbao_user }}"
@@ -139,8 +139,8 @@
           ExecStartPre=-/usr/bin/podman rm -f openbao
           ExecStart=/usr/bin/podman run -d --name openbao \
             -p 127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }} \
-            -v {{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro \
-            -v {{ openbao_data_mount_path }}:/openbao/data:z,rw \
+            -v {{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro,U \
+            -v {{ openbao_data_mount_path }}:/openbao/data:z,rw,U \
             {{ openbao_image }} \
             server -config=/openbao/config/config.hcl
           ExecStop=/usr/bin/podman stop openbao

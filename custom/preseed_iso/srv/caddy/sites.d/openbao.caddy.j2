@@ -1,0 +1,41 @@
+# OpenBao 的 site 設定——跟 ci-daemon.caddy.j2 同一個待遇（build time 就
+# 渲染成正式檔案，不留 .j2 給 VM 開機後才處理）：這個埠完全沒有「要等表單
+# 才知道」的值（沒有 hostname，見 var/caddy-proxy.yaml 的
+# caddy_proxy_openbao_port 說明），{{ caddy_proxy_openbao_port }}/
+# {{ caddy_proxy_loopback_gateway }}/{{ openbao_api_port }} 全部 build
+# time 就確定，所以直接由 control-panel/debian/debian.yml 在裝機前渲染，
+# 跟著 ISO 一起進去——openbao-install.yml 完全不用管這個檔案的存在。
+#
+# 不走 hostname 分流——這個 site 綁在自己獨立的埠
+# （{{ caddy_proxy_openbao_port }}），firewall.sh.j2 只准 wg-cluster
+# （10.105.0.0/24）連到這個埠，同一個埠上不會有其他服務混進來，不需要
+# 再用 hostname 區分，理由跟 ci-daemon.caddy.j2 完全一樣，見該檔案自己的
+# 完整說明。
+#
+# tls internal：跟 harbor.caddy/forgejo.caddy/rustfs.caddy/ci-daemon.caddy
+# 共用同一張 Caddy 自己內建的本地 CA——k3s 那邊要讀這個 OpenBao API，得先
+# 信任同一張 CA（跟連 Harbor registry、連 ci-daemon 的 buildctl 待遇一樣）。
+#
+# reverse_proxy 目標是 {{ caddy_proxy_loopback_gateway }}:{{ openbao_api_port }}
+# ——跟 harbor.caddy/rustfs.caddy/ci-daemon.caddy 同一個理由（見這幾份檔案
+# 自己的完整說明）：caddy-proxy 用 slirp4netns:allow_host_loopback=true,
+# cidr={{ caddy_proxy_loopback_cidr }}，{{ caddy_proxy_loopback_gateway }}
+# 是這個 cidr 算出來的固定 gateway 位址，連這個位址等於連主機的 loopback；
+# {{ openbao_api_port }} 是 openbao-install.yml 裡 OpenBao 自己發布到
+# 127.0.0.1 的那個埠。
+#
+# 一般 HTTP reverse_proxy（不是 ci-daemon.caddy 用的 h2c://）——OpenBao
+# 講的是一般 REST/JSON over HTTP/1.1，不是 gRPC，跟 harbor.caddy 的待遇
+# 相同，不需要指定 scheme 前綴。
+#
+# 這個埠後面直接是整個 OpenBao API——跟其他服務的 site 不一樣，光連得到
+# 這個埠不代表有權限做任何事：沒有 X-Vault-Token 的請求會被 OpenBao 自己
+# 擋掉（401），真正的存取控制是 OpenBao 自己的 token/policy 機制（見
+# /srv/scripts/jobs/openbao/issue-k3s-token.sh 怎麼發一個 scoped token），
+# Caddy 這裡只負責 TLS 終止跟「wg-cluster 子網才摸得到這個埠」這一層，不
+# 做任何應用層的路徑/方法過濾。還沒有拿真正的 k3s cluster 實機驗證過這條
+# 路徑。
+:{{ caddy_proxy_openbao_port }} {
+	tls internal
+	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ openbao_api_port }}
+}

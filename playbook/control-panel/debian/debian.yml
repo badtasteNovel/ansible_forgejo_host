@@ -534,6 +534,12 @@
         dest: "{{ preseed_srv_output_dir }}/ansible/playbook/openbao_runtime_vars.yml"
         mode: "0600"
 
+    - name: '渲染 openbao.caddy（caddy-proxy 的 site 設定）——跟 ci-daemon.caddy.j2 同一個理由，故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：OpenBao 這個 site 沒有任何表單才問得到的值（沒有 hostname），裝機前就能算出完整內容，沒有理由多等一輪。讓 k3s cluster 之後能遠端讀 OpenBao 的 secret（例如 Harbor 的 push 憑證），見 var/caddy-proxy.yaml 的 caddy_proxy_openbao_port 說明'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/openbao.caddy.j2"
+        dest: "{{ preseed_srv_output_dir }}/caddy/sites.d/openbao.caddy"
+        mode: "0644"
+
     # 這裡曾經有一個渲染 rclone-setup.sh 的 task（late_command 裝機當下
     # 直接把 /etc/rclone/rclone.conf 寫好）——已經拿掉了，不是遺漏。NAS
     # 密碼現在交給 OpenBao 管，完整理由跟最終設計見下面渲染 nas-clone 那個
@@ -565,6 +571,7 @@
         - ansible/playbook/ci_daemon_runtime_vars.yml.j2
         - caddy/sites.d/ci-daemon.caddy.j2
         - ansible/playbook/openbao_runtime_vars.yml.j2
+        - caddy/sites.d/openbao.caddy.j2
         - init/firewall.sh.j2
 
     - name: "編譯 bootstrap-services（VM 開機後使用者自己手動執行的互動表單，見 custom/scripts/bootstrap-services/main.go 開頭說明；go run 不適用，道理跟 bootstrap-sudo 一樣——這支要跑在 VM 上，VM 不會有 Go 工具鏈）——放進 preseed_bootstrap_output_dir，直接對齊最終 ~{{ vm_user }}/bootstrap/ 的結構"

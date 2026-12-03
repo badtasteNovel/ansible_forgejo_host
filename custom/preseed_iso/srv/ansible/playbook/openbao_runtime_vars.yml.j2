@@ -6,6 +6,7 @@
 # 踩過的坑。
 openbao_user: "{{ openbao_user }}"
 openbao_image: "{{ openbao_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
+openbao_home: "{{ openbao_home }}" # bundle 目錄（config.hcl、data/、secrets/），見 var/openbao.yaml 開頭的說明——原本漏掉這行，openbao-install.yml 自己的 config.hcl 渲染/rootless_service_dirs 都要用到，real-hardware 撞出來的：'openbao_home' is undefined
 openbao_data_mount_path: "{{ openbao_data_mount_path }}"
 openbao_secrets_dir: "{{ openbao_secrets_dir }}"
 openbao_api_port: {{ openbao_api_port }}

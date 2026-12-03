@@ -125,6 +125,7 @@
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽/發布的埠——見下面「特權埠」那段說明，443→這個值的轉換是 firewall.sh.j2 用 root 身份的 nat REDIRECT 做掉的，跟 caddy_proxy_https_port 一樣是寫死常數，三個地方（debian.yml、這支、firewall.sh.j2）要保持一致，改了要一起改
     caddy_proxy_internal_http_port: 8080 # force-https 用的明文 HTTP 埠——80→這個值的轉換也是 firewall.sh.j2 用 root 身份的 nat REDIRECT 做掉的，待遇跟 caddy_proxy_internal_port 一樣是寫死常數，不走 caddy_proxy_runtime_vars.yml 渲染；完整理由見 var/caddy-proxy.yaml 的 caddy_proxy_internal_http_port 說明——這個埠上 Caddy 只跑 sites.d/force-https.caddy 那個純 HTTP redirect site，不能共用 {{ caddy_proxy_internal_port }} 那個已經被設定成只收 TLS 的 socket
     caddy_proxy_ci_daemon_port: 8444 # ci-daemon（buildkitd）專用的獨立埠，待遇跟上面兩個一樣是寫死常數——不走 443/80 那組 hostname 分流+NAT REDIRECT，是獨立 -p 發布的高位埠，firewall.sh.j2 只准 wg-cluster（10.105.0.0/24）連，完整理由見 var/caddy-proxy.yaml 的 caddy_proxy_ci_daemon_port 說明
+    caddy_proxy_openbao_port: 8445 # OpenBao 專用的獨立埠，待遇跟 caddy_proxy_ci_daemon_port 一樣是寫死常數——不走 443/80 那組 hostname 分流+NAT REDIRECT，是獨立 -p 發布的高位埠，firewall.sh.j2 只准 wg-cluster（10.105.0.0/24）連，完整理由見 var/caddy-proxy.yaml 的 caddy_proxy_openbao_port 說明
     caddy_proxy_sites_dir: "{{ caddy_proxy_home }}/sites.d"
     caddy_proxy_data_dir: "{{ caddy_proxy_home }}/data" # Caddy 自己的資料目錄（CA 私鑰、自動簽發的憑證、OCSP staple），見 Caddyfile 的 storage file_system 設定——一定要是持久、容器重啟後還在的路徑，不然每次重啟都會生出一張新的 CA，之前信任過的人全部要重新信任一次
     # caddy_proxy_image 不在這裡——全專案服務 image 現在統一宣告在
@@ -199,6 +200,7 @@
             -p {{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
             -p {{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }} \
             -p {{ caddy_proxy_ci_daemon_port }}:{{ caddy_proxy_ci_daemon_port }} \
+            -p {{ caddy_proxy_openbao_port }}:{{ caddy_proxy_openbao_port }} \
             -v {{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro \
             -v {{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro \
             -v {{ caddy_proxy_data_dir }}:/data:z,rw \
@@ -237,6 +239,12 @@
       ansible.builtin.wait_for:
         host: "{{ wireguard_cluster_vm_address }}"
         port: "{{ caddy_proxy_ci_daemon_port }}"
+        timeout: 300
+
+    - name: '確認 OpenBao 專用埠（{{ caddy_proxy_openbao_port }}）也真的起來了——沿用上面同一種檢驗方式；跟 ci-daemon 的埠同一個理由，sites.d/openbao.caddy 是靜態檔案，跟著整棵 srv/ 樹裝機前就注入了，不等 openbao-install.yml（排在這支之後才跑）執行期才渲染，這個 listener 現在就該已經存在'
+      ansible.builtin.wait_for:
+        host: "{{ wireguard_cluster_vm_address }}"
+        port: "{{ caddy_proxy_openbao_port }}"
         timeout: 300
 
     # ────────────────────────── 信任庫 ──────────────────────────
