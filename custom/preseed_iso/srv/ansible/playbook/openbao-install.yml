@@ -284,7 +284,7 @@
       delegate_to: ansible_runner_host
       no_log: true
 
-    - name: '把 NAS 連線資訊存進 OpenBao（只有 use_nas=true 才有意義——外部憑證，OpenBao 沒辦法生成，只是存一份備查；bootstrap/services/rclone.sh 在 apply.sh 那條鏈裡會讀這份值來寫 /etc/rclone/rclone.conf，見該腳本自己的說明）'
+    - name: '把 NAS 連線資訊存進 OpenBao（只有 use_nas=true 才有意義——外部憑證，OpenBao 沒辦法生成，只是存一份備查；/usr/local/bin/nas-clone 每次真的要備份時才會讀這份值，不是裝機/bootstrap 時讀一次就定案，見該腳本自己的說明）'
       ansible.builtin.uri:
         url: "{{ openbao_addr }}/v1/secret/data/nas/rclone"
         method: POST

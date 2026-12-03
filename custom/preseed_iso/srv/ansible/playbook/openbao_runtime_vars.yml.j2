@@ -24,16 +24,16 @@ docker_pat: "{{ docker_pat }}"
 harbor_local_account: "{{ harbor_local_account }}"
 # use_nas/nas_host/nas_username/nas_password：同一類外部憑證待遇——NAS 的
 # 密碼是人在 NAS 那一端已經設好的，OpenBao 沒辦法生成，只能存一份備查
-# （跟 docker_account/docker_pat 一樣），openbao-install.yml 只在
-# use_nas=true 時才會真的寫進 KV（見該檔案自己的 when 條件）。這裡無條件
-# 渲染這幾個值（跟 docker_account/docker_pat 一樣），use_nas=false 時
-# nas_host/nas_username/nas_password 在 `.env` 裡本來就允許留
-# changeme，不影響——不會被用到。use_nas 這個布林值本身也要給
-# bootstrap/services/rclone.sh 讀（它直接 grep 這份渲染好的檔案，跟
-# harbor.sh 讀 harbor_internal_http_port 同一招，不需要另外渲染一份
-# bash 專用的檔案），所以用 | lower 確保字面上是 "true"/"false"，不是
-# Jinja/Python 預設的 "True"/"False"（bash 的字串比較要跟 grep 出來的
-# 字面值完全一致才會動）。
+# （跟 docker_account/docker_pat 一樣）。use_nas 這個布林值是給
+# openbao-install.yml 自己的 when 條件用（只有 use_nas=true 才要把
+# nas_host/username/password 寫進 KV，見該檔案自己的說明）——不是給任何
+# bash 腳本讀：/usr/local/bin/nas-clone 自己完全不檢查 use_nas，它會不會
+# 被呼叫這件事已經在 build time 由 preseed.cfg.j2 的
+# rclone-backup.service ExecStart 決定好了（use_nas=false 時這個檔案
+# 根本不存在、也不會被任何東西呼叫），不需要在 runtime 又檢查一次。這裡
+# 無條件渲染這幾個值（跟 docker_account/docker_pat 一樣），use_nas=false
+# 時 nas_host/nas_username/nas_password 在 `.env` 裡本來就允許留
+# changeme，不影響——不會被用到。
 use_nas: {{ use_nas | lower }}
 nas_host: "{{ nas_host }}"
 nas_username: "{{ nas_username }}"

@@ -114,15 +114,19 @@ tasksel tasksel/first multiselect standard
 ### ANSIBLE_ALLOW_WORLD_READABLE_TMPFILES=true，但那會讓 harbor 的暫存
 ### 檔案對 caddy-proxy（以及任何其他本機帳號）可讀，違背這兩個 rootless
 ### 使用者刻意互相隔離的設計。
-### rclone：裝給 rclone-backup.timer（見下面 late_command 結尾那段）用，
+### rclone：裝給 rclone-backup.service（見下面 late_command 結尾那段）用，
 ### 每天把 {{ vm_rustfs_storage_mount_path }} 同步到 NAS 或本機
 ### {{ vm_rustfs_endpoint_mount_path }}（取決於 use_nas）。跟 podman/uidmap
-### 同一個理由裝在 pkgsel——這是主機本身常駐執行的排程（systemd timer），
-### 不是透過 ansible-navigator 的 EE 容器跑，裝進 Containerfile 救不到它。
-### /etc/rclone/rclone.conf 本身不是這裡寫的——bootstrap/services/rclone.sh
-### 在 apply.sh 那條鏈（VM 真正開機後）才用這裡裝好的 rclone 執行檔算
-### obscure 密碼、寫這個檔案，見該腳本自己的說明；這裡只負責把 rclone
-### 這個套件裝好，確保 rclone-backup.timer 跟 rclone.sh 都找得到這個指令。
+### 同一個理由裝在 pkgsel——這是主機本身常駐執行的排程，不是透過
+### ansible-navigator 的 EE 容器跑，裝進 Containerfile 救不到它。
+### use_nas=true 時，rclone-backup.service 的 ExecStart 不是直接呼叫
+### /usr/bin/rclone，是呼叫 /usr/local/bin/nas-clone（見
+### custom/preseed_iso/usr/local/bin/nas-clone.j2 自己的說明）——那支
+### 腳本每次被呼叫時才向 OpenBao 問一次目前的 NAS 密碼，用 rclone 的
+### connection string 語法即時組出 remote，整個流程不寫任何 rclone.conf、
+### 密碼不落地成任何檔案。這裡只負責把 rclone 這個套件本身裝好，讓
+### pkgsel 裝的這個執行檔可以被 nas-clone 內部 exec 到，也給
+### use_nas=false 那條單純的本機路徑對路徑 sync 用。
 ### rsync：裝給 forgejo-volume-sync.service（見下面 late_command 結尾那段）
 ### 用，把 forgejo_data 這個 podman named volume 的實際內容同步進 RustFS
 ### 的 bucket 資料夾（forgejo_db_data 那半用 pg_dump，不需要 rsync）——
@@ -254,6 +258,17 @@ d-i preseed/late_command string \
 ### locale 判斷編碼。完整說明見 custom/preseed_iso/etc/vim/vimrc.local。
   cp -r /cdrom/etc/. /target/etc/; \
   chmod 644 /target/etc/vim/vimrc.local; \
+{% if use_nas %}
+### nas-clone：只有 use_nas=true 才會存在——來源是 debian.yml 渲染好、
+### 放進 ISO 注入資料夾 /usr/local/bin/ 底下的那份（原始樣板
+### custom/preseed_iso/usr/local/bin/nas-clone.j2，見該檔案開頭的完整
+### 說明），這裡只是複製到最終位置、補執行權限，跟 /etc 那段 cp -r 同一個
+### 道理，不需要再重新渲染一次。/usr/local/bin 本身是 Debian 基礎安裝就有
+### 的標準目錄，mkdir -p 純粹防呆。
+  mkdir -p /target/usr/local/bin; \
+  cp /cdrom/usr/local/bin/nas-clone /target/usr/local/bin/nas-clone; \
+  chmod 755 /target/usr/local/bin/nas-clone; \
+{% endif %}
   sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /target/etc/ssh/sshd_config; \
   sed -i '/^Port /d' /target/etc/ssh/sshd_config; \
   echo 'Port {{ ssh_port }}' >> /target/etc/ssh/sshd_config; \
@@ -410,17 +425,20 @@ d-i preseed/late_command string \
   in-target chown {{ vm_user }}:{{ vm_user }} /srv/init/software-install.sh; \
   in-target chgrp {{ vm_user }} /srv/init; \
   in-target chmod 710 /srv/init; \
-### rclone.conf 不再由 late_command 寫——這裡原本有一支 rclone-setup.sh
-### 在裝機當下就把 /etc/rclone/rclone.conf 寫好，使用者後來指出這個時機
-### 不對：NAS 密碼現在交給 OpenBao 管，但 OpenBao 要等 apply.sh 那條鏈
-### （VM 真正開機、互動表單跑完）才存在，裝機當下根本摸不到。改成
-### bootstrap/services/rclone.sh，由 apply.sh 在 openbao.sh 之後呼叫——
-### 這也比原來的時機更合理：rclone-backup.timer 備份的是 RustFS 的資料，
-### RustFS 容器本身也是 apply.sh 那條鏈才裝起來，裝機當下先設定好「備份
-### 一個還不存在的東西」本來就本末倒置。磁碟分割（下面 effective_partitions
-### 那段）跟 rclone-backup.service 的 ExecStart（{{ nas_path }} 這個非機密
-### 的路徑字串）都不受影響，仍然在這裡（build time）決定——只有 rclone.conf
-### 裡會用到密碼的那一段內容搬到 runtime 去寫。
+### rclone.conf 整個不存在了——這裡原本有一支 rclone-setup.sh 在裝機
+### 當下就把 /etc/rclone/rclone.conf 寫好一次，裝機當下 OpenBao 根本不
+### 存在，NAS 密碼是裝機前就烘焙進去的。改了三次才定案：第一次搬到
+### bootstrap/services/rclone.sh（apply.sh 在 openbao.sh 之後呼叫一次）
+### ——使用者指出這還是「只在某一刻讀一次 OpenBao」，跟 OpenBao 完全
+### 脫鉤，稱不上「OpenBao 管理這份設定」；第二次改成每次備份前用
+### ExecStartPre= 重寫 rclone.conf——使用者又指出既然都要每次重新問
+### OpenBao 一次，不如直接組參數呼叫 rclone，連寫設定檔這一步都省掉。
+### 最終版：/usr/local/bin/nas-clone（見該檔案開頭的完整說明）直接取代
+### rclone-backup.service 的 ExecStart 本身，每次備份時才向 OpenBao
+### 問一次目前的 NAS 密碼、用 connection string 語法即時組出 remote，
+### 密碼從頭到尾不落地成任何檔案（連 rclone.conf 這種暫時性的都沒有）。
+### 磁碟分割（下面 effective_partitions 那段）不受影響，仍然在這裡
+### （build time）決定。
 ### /srv 本身跟 /srv/podman-svc 這兩層，各自補一次「只開 x、不開 r」的
 ### 群組 traverse 權限（跟 /srv/init 的 o+x 同一個道理，見那行自己的
 ### 說明：每一層目錄都要有 x 權限才能繼續往下走，少任何一層都不行）——
@@ -508,11 +526,11 @@ d-i preseed/late_command string \
 ###    vm_rustfs_bucket_names 說明）。以 root 身份跑（systemd system
 ###    unit，不是哪個 rootless 使用者的 systemd --user unit）。
 ### 2. rclone-backup.service——把 {{ vm_rustfs_storage_mount_path }}
-###    rclone sync 出去，目的地（NAS 還是本機
-###    {{ vm_rustfs_endpoint_mount_path }}）由 rclone-setup.sh 寫好的
-###    /etc/rclone/rclone.conf 的 [backup] remote 決定（見該樣板開頭說明）
-###    ——這裡的 ExecStart 不管 use_nas 是不是 true 都固定用 backup: 這個
-###    前綴，不需要分兩種 unit。
+###    sync 出去，目的地是 NAS 還是本機 {{ vm_rustfs_endpoint_mount_path }}
+###    取決於 use_nas，ExecStart 本身依 use_nas 分兩種寫法（見下面這個
+###    unit 自己的定義、/usr/local/bin/nas-clone.j2 開頭的完整說明）——
+###    NAS 那條路徑沒有任何 rclone.conf，密碼每次執行時才向 OpenBao
+###    現場要。
 ###
 ### 兩段用 OnSuccess= 串起來（forgejo-volume-sync.service 成功才會觸發
 ### rclone-backup.service），不是各自掛一個 timer、靠時間差碰運氣——
@@ -539,13 +557,27 @@ d-i preseed/late_command string \
   echo '[Install]' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
   echo 'WantedBy=timers.target' >> /target/etc/systemd/system/forgejo-volume-sync.timer; \
   in-target systemctl enable forgejo-volume-sync.timer; \
+### use_nas=true 時完全不用 /etc/rclone/rclone.conf、也不用 /usr/bin/rclone
+### 本身當 ExecStart——改呼叫 /usr/local/bin/nas-clone（見該檔案開頭的
+### 完整說明），這支腳本每次被呼叫時才向 OpenBao 問一次目前的 NAS 密碼，
+### 用 connection string 語法即時組出 remote，密碼從頭到尾不落地成任何
+### 檔案。use_nas=false 時完全沒有遠端/密碼這回事，單純路徑對路徑
+### rclone sync，不需要任何設定檔。
   echo '[Unit]' > /target/etc/systemd/system/rclone-backup.service; \
-  echo 'Description=RustFS backup：rclone sync {{ vm_rustfs_storage_mount_path }} 到 backup:（NAS 或本機，見 /etc/rclone/rclone.conf）——只能被 forgejo-volume-sync.service 的 OnSuccess= 觸發，自己沒有 timer' >> /target/etc/systemd/system/rclone-backup.service; \
+{% if use_nas %}
+  echo 'Description=RustFS backup：透過 nas-clone 把 {{ vm_rustfs_storage_mount_path }} sync 到 NAS 的 {{ nas_path }}——只能被 forgejo-volume-sync.service 的 OnSuccess= 觸發，自己沒有 timer' >> /target/etc/systemd/system/rclone-backup.service; \
+{% else %}
+  echo 'Description=RustFS backup：把 {{ vm_rustfs_storage_mount_path }} sync 到本機 {{ vm_rustfs_endpoint_mount_path }}——只能被 forgejo-volume-sync.service 的 OnSuccess= 觸發，自己沒有 timer' >> /target/etc/systemd/system/rclone-backup.service; \
+{% endif %}
   echo 'After=network-online.target forgejo-volume-sync.service' >> /target/etc/systemd/system/rclone-backup.service; \
   echo 'Wants=network-online.target' >> /target/etc/systemd/system/rclone-backup.service; \
   echo '[Service]' >> /target/etc/systemd/system/rclone-backup.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/rclone-backup.service; \
-  echo 'ExecStart=/usr/bin/rclone sync {{ vm_rustfs_storage_mount_path }} backup:{{ nas_path if use_nas else vm_rustfs_endpoint_mount_path }} --config /etc/rclone/rclone.conf' >> /target/etc/systemd/system/rclone-backup.service; \
+{% if use_nas %}
+  echo 'ExecStart=/usr/local/bin/nas-clone sync {{ vm_rustfs_storage_mount_path }} {{ nas_path }}' >> /target/etc/systemd/system/rclone-backup.service; \
+{% else %}
+  echo 'ExecStart=/usr/bin/rclone sync {{ vm_rustfs_storage_mount_path }} {{ vm_rustfs_endpoint_mount_path }}' >> /target/etc/systemd/system/rclone-backup.service; \
+{% endif %}
 {% if is_dev %}
   echo '[Unit]' > /target/etc/systemd/system/dev-range-poweroff.service; \
   echo 'Description=Packer/is_dev 專用——/srv/init 整條鏈跑完就自動關機，讓 communicator=none 的 Packer build 知道裝機已經完成，可以封裝成 Vagrant box。開機先把自己 disable 掉再 poweroff（兩個 ExecStart=，不是塞一行 systemctl disable ...; poweroff——ExecStart 直接 exec 不經過 shell，分號不會被當兩個指令），不然 finalizer.service 的 ConditionPathExists 在 /srv/done/finalizer.done 建立後永遠判定失敗、被跳過但仍算成功，Requires=finalizer.service 照樣滿足，這個 unit 會在 box 的每一次 vagrant up clone 開機都再跑一次、立刻把機器關掉，實機測試撞到 Vagrant::Errors::VMBootBadState 才抓出來' >> /target/etc/systemd/system/dev-range-poweroff.service; \

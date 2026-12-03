@@ -96,6 +96,7 @@
     preseed_bootstrap_output_dir: "{{ preseed_output_dir }}/bootstrap" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }}/bootstrap 底下的那些一次性檔案（bootstrap-sudo/bootstrap-services/services/——防火牆相關的腳本已經搬到 srv/init/，見 preseed_srv_output_dir）
     preseed_home_output_dir: "{{ preseed_output_dir }}/home" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }} 底下、但不是一次性的那些檔案（目前只有 scripts/——~/scripts/wireguard/ 的 Taskfile，task/gum 本身已經改成系統全域裝進 /usr/local/bin，見 srv/init/software-install.sh，不在這裡），跟 bootstrap/ 不一樣：bootstrap/ 整組是一次性、跑完會自我刪除，這裡的東西是打算長期留著用的，所以不能也不該放進 bootstrap/
     preseed_etc_output_dir: "{{ preseed_output_dir }}/etc" # 同一個道理，裝完機最終會進 VM /etc 底下的靜態系統設定檔（目前只有 vim/vimrc.local，修 SSH client 轉發過來的 LANG/LC_* 若這台 VM 沒 generate 過、vim 顯示 UTF-8 內容會亂碼但 cat 不受影響的問題，見該檔案開頭說明）
+    preseed_usr_local_bin_output_dir: "{{ preseed_output_dir }}/usr/local/bin" # 同一個道理，裝完機最終會進 VM /usr/local/bin 底下的系統全域指令（目前只有 nas-clone，見該檔案開頭的說明）——跟 task/gum/yq/rc 這幾個 software-install.sh 執行期裝的工具不一樣，這個是裝機前就渲染好、跟著 ISO 一起進去的，因為它的內容是我們自己寫的腳本，不是要從網路下載的第三方執行檔
     iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}"
     preseed_output_iso: "{{ iso_output_dir }}/{{ vm_name }}-preseed.iso"
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
@@ -174,7 +175,7 @@
           跑就不用自己管這個，Taskfile 會自動 source .env
       when: not is_dev
 
-    - name: '確認 use_nas=true 時 NAS 連線資訊/路徑都有值——use_nas=false 的 build 完全不會讀到 nas_host/nas_username/nas_password/nas_path（見 var/rustfs.yaml、rclone-setup.sh.j2 的說明），不需要檢查'
+    - name: '確認 use_nas=true 時 NAS 連線資訊/路徑都有值——use_nas=false 的 build 完全不會讀到 nas_host/nas_username/nas_password/nas_path（見 var/rustfs.yaml 的說明），不需要檢查'
       ansible.builtin.assert:
         that:
           - nas_host | length > 0
@@ -198,8 +199,8 @@
     # 的設定錯誤，不要留到 VM 裝完才讓使用者自己猜。
     #
     # 用一個跑完就刪的暫存 rclone config（ansible.builtin.tempfile），不
-    # 動 custom/.env 或任何持久檔案；密碼跟 rclone-setup.sh.j2 寫進 VM 的
-    # /etc/rclone/rclone.conf 用同一個函式先過 rclone obscure——rclone 的
+    # 動 custom/.env 或任何持久檔案；密碼跟 usr/local/bin/nas-clone.j2
+    # 組 connection string 用同一個函式先過 rclone obscure——rclone 的
     # config 格式本來就要求密碼欄位是 obscure 過的值，直接塞明文會被當成
     # 「不是合法的 obscured 字串」喊錯，不是真的因為密碼不對。block/always
     # 整段都掛 no_log，避免 obscure 過程中密碼相關的指令列/輸出被印出來；
@@ -216,12 +217,12 @@
             suffix: _rclone_nas_probe
           register: nas_probe_config
 
-        - name: '密碼過 rclone obscure（跟 rclone-setup.sh.j2 寫進 VM 的做法一樣）'
+        - name: '密碼過 rclone obscure（跟 usr/local/bin/nas-clone.j2 組 connection string 的做法一樣）'
           ansible.builtin.command: rclone obscure {{ nas_password }}
           register: nas_probe_obscured_password
           changed_when: false
 
-        - name: '寫這個暫存 config（內容格式跟 rclone-setup.sh.j2 渲染進 VM 的一樣，只是放在本機、用完即丟）'
+        - name: '寫這個暫存 config（這支本機探測用真正的 rclone.conf 格式——跟 VM 上的 nas-clone 不一樣，VM 端現在已經不用設定檔、改用 connection string，但格式上的 [backup]/smb/host/user/pass 欄位定義是一樣的，只是放在本機、用完即丟）'
           ansible.builtin.copy:
             dest: "{{ nas_probe_config.path }}"
             mode: "0600"
@@ -535,9 +536,15 @@
 
     # 這裡曾經有一個渲染 rclone-setup.sh 的 task（late_command 裝機當下
     # 直接把 /etc/rclone/rclone.conf 寫好）——已經拿掉了，不是遺漏。NAS
-    # 密碼現在交給 OpenBao 管，寫 rclone.conf 這件事搬到
-    # bootstrap/services/rclone.sh，由 apply.sh 在 openbao.sh 之後呼叫，
-    # 完整理由見 preseed.cfg.j2 裡原本呼叫這支腳本那段的說明。
+    # 密碼現在交給 OpenBao 管，完整理由跟最終設計見下面渲染 nas-clone 那個
+    # task、preseed.cfg.j2 裡 rclone-backup.service 那段的說明。
+
+    - name: '渲染 nas-clone，放進 ISO 注入資料夾對齊 /usr/local/bin（只有 use_nas=true 才需要——rclone-backup.service 的 ExecStart 用這支取代直接呼叫 /usr/bin/rclone，每次備份前才向 OpenBao 問一次目前的 NAS 密碼、用 rclone 的 connection string 語法即時組出 remote，密碼從頭到尾不落地成任何檔案，見該樣板開頭的完整說明。use_nas=false 時這個 task 直接跳過，ISO 裡不會有這個檔案——本機備份是單純的路徑對路徑 sync，不需要它）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/usr/local/bin/nas-clone.j2"
+        dest: "{{ preseed_usr_local_bin_output_dir }}/nas-clone"
+        mode: "0755"
+      when: use_nas | bool
 
     - name: '清掉 srv/ 底下還留著 .j2 副檔名的原始樣板（上面「把整個 srv/ 資料夾放進 ISO 注入資料夾」那個 task 連這幾支樣板原始檔也一起搬過來了，這裡已經各自渲染出同名、無 .j2 的正式檔案，原始樣板留著沒用、還可能被誤會成還在生效的設定檔）——harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2、caddy/sites.d/forgejo.caddy.j2 這三個故意不在這份清單裡：它們要留著 .j2，等 harbor-install.yml/forgejo-install.yml 在 VM 上才會真正渲染、也才會自己刪掉原始樣板（見各自檔案開頭的說明），這裡提早刪掉的話那兩支 playbook 會直接找不到樣板可以渲染'
       ansible.builtin.file:

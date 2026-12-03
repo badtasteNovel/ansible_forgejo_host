@@ -112,11 +112,14 @@ harbor_finalize
 # 函式包裝。
 "$SCRIPT_DIR/openbao.sh"
 
-# rclone.sh 排在 openbao.sh 之後、forgejo.sh 之前——跟任何服務都沒有真正
-# 的依賴關係，純粹是要用到 OpenBao 剛存好的 NAS 連線資訊（use_nas=true
-# 時），早一點做掉就不用再往後排。見該腳本自己的說明（為什麼寫
-# rclone.conf 這件事從 late_command 搬到這裡）。
-"$SCRIPT_DIR/rclone.sh"
+# 這裡曾經多一支 rclone.sh（apply.sh 在這條鏈裡順便寫一次
+# /etc/rclone/rclone.conf）——已經整個拿掉了，不是遺漏：NAS 密碼現在完全
+# 不落地成任何設定檔，/usr/local/bin/nas-clone 每次真的要備份時才現場向
+# OpenBao 問一次目前的值（見該腳本、preseed.cfg.j2 裡 rclone-backup.service
+# 那段的完整說明）。apply.sh 這條一次性的 bootstrap 鏈完全不需要替 rclone
+# 預先做任何事——openbao.sh 已經把 secret/nas/rclone 存進 OpenBao 了
+# （use_nas=true 時），剩下的事交給 rclone-backup.service 自己每次執行時
+# 處理。
 
 # forgejo.sh 排在 openbao.sh 之後——這個時間點 caddy-proxy 已經在跑、
 # registries.conf.d mirror 也已經寫好了，OpenBao 也已經生好

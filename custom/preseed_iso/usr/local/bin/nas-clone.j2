@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+
+# 這份原始檔是 custom/preseed_iso/usr/local/bin/nas-clone.j2——跟
+# custom/preseed_iso/ 整體的佈局慣例一致（bootstrap/ 鏡射 vm_user 家目錄
+# 底下的 bootstrap/、srv/ 鏡射 /srv，這裡新增 usr/local/bin/ 鏡射
+# /usr/local/bin），debian.yml
+# 用 ansible.builtin.template 渲染成同名、無 .j2 的檔案放進 ISO 注入
+# 資料夾的對應位置，late_command 再把它複製到 /target/usr/local/bin/
+# 並補上執行權限（見 control-panel/debian/debian.yml、preseed.cfg.j2 各自
+# 的說明）。只有 use_nas=true 的 build 才會渲染/複製這個檔案——debian.yml
+# 那個 template task 本身掛 when: use_nas，use_nas=false 時整個不會進
+# ISO 注入資料夾，VM 上也就不會有這個檔案；use_nas=false 完全不需要這個
+# 東西，本機備份是單純的路徑對路徑 rclone sync，不涉及任何遠端/密碼。
+#
+# 刻意不叫 rclone——跟真正的 /usr/bin/rclone 撞名會造成混淆（而且容易被
+# 誤會成是 rclone 本身的某種包裝/替代安裝，增加誰在讀 `ps aux`/
+# `systemctl status` 時誤判的風險），改叫 nas-clone，名字直接說明這是
+# 「同步到 NAS 用的」，跟底下的 rclone 執行檔完全區分開來。放在
+# /usr/local/bin（系統全域 PATH，跟 task/gum/yq/rc 這幾個 software-install.sh
+# 裝的工具同一層），不是塞進某個服務自己的目錄（像一開始暫定的
+# /srv/rclone/scripts/）——這支工具的消費端不只 rclone-backup.service
+# 一個，任何之後需要碰 NAS 的流程都該能直接用裸指令名呼叫它，不應該被
+# 誤會成只屬於某個特定服務。
+#
+# 不是「寫 rclone.conf，然後呼叫真正的 rclone」——是直接取代
+# /usr/bin/rclone 這個呼叫點本身，用 rclone 的 connection string 語法
+# （`:backend,param=value,...:path`，官方文件稱為「on the fly」remote，
+# 不需要任何設定檔就能描述一個完整的 remote）即時組出 SMB 連線資訊，
+# 整個流程密碼從頭到尾不落地成任何檔案，連暫時性的 rclone.conf 都沒有
+# ——第一版（已經拿掉）是「每次重寫 rclone.conf 再呼叫 rclone」，使用者
+# 指出既然都要每次重新問 OpenBao 一次，不如直接組參數呼叫 rclone，連
+# 寫檔案這一步都省掉，這支就是改正後的版本，也是「讓 OpenBao 真正管理
+# 這份設定」而不是「只在某一刻讀一次 OpenBao」的關鍵：換了 NAS 密碼，
+# 下一次呼叫這支腳本（不管是 rclone-backup.timer 自動觸發，還是
+# trigger-rustfs-backup.sh 手動觸發）就會自動套用新值。
+#
+# 用法：nas-clone sync <source-path> <dest-path-on-share>——呼叫端
+# （rclone-backup.service 的 ExecStart，見 preseed.cfg.j2）把這支腳本
+# 當成 rclone 本身的直接替代品呼叫。目前只支援 sync 這一種用法，因為
+# 目前唯一的呼叫端只需要這個；之後如果有別的指令要用到 NAS，一樣在這裡
+# 擴充，不用另開一支腳本。
+#
+# 以 root 身份跑（rclone-backup.service 是純 root 的 systemd system
+# unit）——讀 /srv/openbao/secrets/init.json（root:root 0600）不需要像
+# /srv/scripts/encode|decode/openbao.sh 那樣額外要求 sudo，這支從頭到尾
+# 就是在 root 的 context 裡執行。
+
+if [ "$#" -ne 3 ] || [ "$1" != "sync" ]; then
+  echo "用法：$0 sync <source-path> <dest-path-on-share>" >&2
+  exit 1
+fi
+source_path="$2"
+dest_path="$3"
+
+root_token=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
+nas_secret=$(curl -fsS -H "X-Vault-Token: ${root_token}" "http://127.0.0.1:{{ openbao_api_port }}/v1/secret/data/nas/rclone" | jq -r '.data.data')
+nas_host=$(jq -r '.host' <<<"$nas_secret")
+nas_username=$(jq -r '.username' <<<"$nas_secret")
+nas_password=$(jq -r '.password' <<<"$nas_secret")
+
+# connection string 裡的密碼欄位跟寫進 rclone.conf 一樣要先過 obscure——
+# 查過 rclone 原始碼（fs/config/configmap、backend 的 IsPassword 欄位
+# 解析），connection string 跟設定檔最終都走同一條
+# configstruct.Set/obscure.Reveal 路徑，欄位本身不分「來自檔案」還是
+# 「來自連線字串」，一樣預期是 obscure 過的值——這點沒有拿這台機器上真正
+# 的 rclone 二進位驗證過，如果之後實機測試發現 connection string 其實
+# 吃明文，要回來改掉這一行。
+nas_pass_obscured=$(rclone obscure "$nas_password")
+
+exec /usr/bin/rclone sync "$source_path" ":smb,host=${nas_host},user=${nas_username},pass=${nas_pass_obscured}:${dest_path}"
