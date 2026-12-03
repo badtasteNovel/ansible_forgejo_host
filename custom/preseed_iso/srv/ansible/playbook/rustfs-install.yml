@@ -154,17 +154,17 @@
           RUSTFS_SECRET_KEY={{ rustfs_secret_key }}
       no_log: true
 
-    - name: '建 ~rustfs/.config/systemd/user/（daemon-reload 前要先有目錄）'
+    - name: '建 ~rustfs/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
       ansible.builtin.file:
-        path: "/home/{{ rustfs_user }}/.config/systemd/user"
+        path: "/home/{{ rustfs_user }}/.config/containers/systemd"
         state: directory
         owner: "{{ rustfs_user }}"
         group: "{{ rustfs_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~rustfs/.config/systemd/user，靠 linger 開機自動起）——Type=notify + --sdnotify=conmon + --rm --replace，不再是 Type=oneshot+RemainAfterExit+手動 podman rm；完整理由見 ci-daemon-install.yml 開頭的說明（同一輪調查發現的同一個盲點：oneshot 看不到 podman run -d 返回之後容器自己崩潰）'
+    - name: '裝 Quadlet .container 檔案（~rustfs/.config/containers/systemd/rustfs.container）——改用 Quadlet，完整理由見 openbao-install.yml 開頭的說明；這支特有的地方：UserNS= 直接塞完整的 keep-id 字串，EnvironmentFile=/Environment= 對應原本的 --env-file/-e'
       ansible.builtin.copy:
-        dest: "/home/{{ rustfs_user }}/.config/systemd/user/rustfs.service"
+        dest: "/home/{{ rustfs_user }}/.config/containers/systemd/rustfs.container"
         owner: "{{ rustfs_user }}"
         group: "{{ rustfs_user }}"
         mode: "0644"
@@ -174,32 +174,27 @@
           After=network-online.target
           RequiresMountsFor={{ vm_rustfs_storage_mount_path }}
 
+          [Container]
+          ContainerName=rustfs
+          Image={{ rustfs_image }}
+          UserNS=keep-id:uid=10001,gid=10001
+          PublishPort=127.0.0.1:{{ rustfs_s3_port }}:{{ rustfs_s3_port }}
+          PublishPort=127.0.0.1:{{ rustfs_console_port }}:{{ rustfs_console_port }}
+          Volume={{ vm_rustfs_storage_mount_path }}:/data:z,rw
+          EnvironmentFile=/home/{{ rustfs_user }}/.config/rustfs.env
+          Environment=RUSTFS_VOLUMES=/data
+          Environment=RUSTFS_ADDRESS=0.0.0.0:{{ rustfs_s3_port }}
+          Environment=RUSTFS_CONSOLE_ADDRESS=0.0.0.0:{{ rustfs_console_port }}
+          Environment=RUSTFS_CONSOLE_ENABLE=true
+
           [Service]
-          Type=notify
-          NotifyAccess=all
-          ExecStart=/usr/bin/podman run \
-            --rm \
-            --replace \
-            --name rustfs \
-            --sdnotify=conmon \
-            --userns=keep-id:uid=10001,gid=10001 \
-            -p 127.0.0.1:{{ rustfs_s3_port }}:{{ rustfs_s3_port }} \
-            -p 127.0.0.1:{{ rustfs_console_port }}:{{ rustfs_console_port }} \
-            -v {{ vm_rustfs_storage_mount_path }}:/data:z,rw \
-            --env-file /home/{{ rustfs_user }}/.config/rustfs.env \
-            -e RUSTFS_VOLUMES=/data \
-            -e RUSTFS_ADDRESS=0.0.0.0:{{ rustfs_s3_port }} \
-            -e RUSTFS_CONSOLE_ADDRESS=0.0.0.0:{{ rustfs_console_port }} \
-            -e RUSTFS_CONSOLE_ENABLE=true \
-            {{ rustfs_image }}
-          ExecStop=/usr/bin/podman stop -t 10 rustfs
           Restart=on-failure
           RestartSec=5s
 
           [Install]
           WantedBy=default.target
 
-    - name: 'systemctl --user daemon-reload + enable --now rustfs.service'
+    - name: 'systemctl --user daemon-reload + start rustfs.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
       ansible.builtin.command: "{{ item }}"
       delegate_to: ansible_runner_host
       become: true
@@ -208,7 +203,7 @@
       changed_when: true
       loop:
         - systemctl --user daemon-reload
-        - systemctl --user enable --now rustfs.service
+        - systemctl --user start rustfs.service
 
     - name: '確認 RustFS 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——目標是 127.0.0.1，這是 loopback，不是哪個 podman network 都救得回來的東西，EE 容器自己的網路換成 ansible-builder-network 之後，127.0.0.1 在容器自己的 network namespace 裡只會指向容器自己，只能在真正的 host 上執行，跟 harbor-install.yml 那組打 127.0.0.1 的 uri task 同一個理由）'
       ansible.builtin.wait_for:

@@ -59,6 +59,66 @@
 # X-Vault-Token 這個 header 名稱：OpenBao 是 HashiCorp Vault 的 fork，API
 # 相容，沿用同一個 header 名稱（沒有在這台機器上實際驗證過，待遇跟這個
 # 專案其他「查過文件但沒有實機驗證」的假設一致，見下面幾個 uri task）。
+#
+# **systemd unit 改用 Quadlet（.container 檔案），不再是手寫 unit 檔 +
+# 一整行 podman run 指令**——這個改動同時套在四個單容器服務上
+# （openbao/caddy-proxy/rustfs/ci-daemon），這裡寫一次完整說明，其他三個
+# 檔案只在自己的 task 裡留一句話指回這裡，不重複整段。
+#
+# 背景：今天同一輪調查先把六個服務全部從 Type=oneshot+RemainAfterExit
+# 改成手寫的 Type=notify/Type=simple（解決 oneshot 看不到容器事後崩潰的
+# 盲點），改完後使用者指出 podman 官方現在真正推薦的做法是 Quadlet——
+# Quadlet 本質上就是把「手寫 ExecStart=podman run ... 一長串旗標」這件事
+# 變成宣告式的 .container 檔案，由 podman 自己的 systemd generator 在
+# `systemctl --user daemon-reload` 時自動轉譯成真正的 unit，等同的
+# ExecStart/Type=notify/--sdnotify=conmon 全部不用自己拼，直接套用官方
+# 已經測過的生成邏輯。範圍限定在這四個「一個 unit 對應一個 podman run」的
+# 服務——Harbor/Forgejo 是 podman-compose 管多個容器，Quadlet 沒有吃
+# compose 檔案這種東西，繼續維持原來 Type=simple 的 compose 寫法不動。
+#
+# 檔案位置：不是 ~/.config/systemd/user/*.service，是
+# ~/.config/containers/systemd/*.container——Quadlet 的搜尋路徑跟手寫
+# unit 檔完全不同，兩者不能混放，見下面建目錄那個 task 自己的說明。
+#
+# 關鍵字對照（實際查過官方 podman-systemd.unit(5) 文件，不是憑印象猜的）：
+#   --name              → ContainerName=
+#   image 後面的參數     → Exec=
+#   image 前面沒有專用 key 的旗標 → PodmanArgs=（逃生口，直接塞在 image 前面）
+#   -p                  → PublishPort=（格式跟 -p 一樣，含 host IP 那段）
+#   -v（含 :z,ro,U 這種 suffix）→ Volume=（格式跟 -v 完全一樣）
+#   --network（含 slirp4netns:allow_host_loopback=true,cidr=... 這種
+#     帶子選項的完整字串）→ Network=（文件原話：跟 podman run 的
+#     --network 選項是同一種格式，完整字串直接塞，不需要 PodmanArgs=）
+#   --security-opt seccomp=...  → SeccompProfile=（專用 key）
+#   --security-opt apparmor=... → AppArmor=（專用 key）
+#   --security-opt systempaths=... → 沒有專用 key，走 PodmanArgs=
+#   --user               → User=
+#   --userns             → UserNS=（完整字串直接塞，例如 keep-id:uid=...,gid=...）
+#   -e KEY=value         → Environment=KEY=value（可重複多次）
+#   --env-file           → EnvironmentFile=
+#   --sdnotify=conmon    → 不用自己設，.container 檔案預設 Type=notify，
+#     且 Notify=（預設 false）本來就是「conmon 幫容器向 systemd 回報
+#     啟動狀態」這個語意，跟我們今天手寫的 --sdnotify=conmon 等價，不是
+#     要額外設 Notify=true（Notify=true 是另一個情境：讓容器內部的應用
+#     程式自己呼叫 sd_notify，我們的服務都沒有這種能力，不適用）
+#   [Service] Restart=/RestartSec=/TimeoutStartSec= → 跟一般 systemd unit
+#     完全一樣直接寫在 [Service] 區塊，Quadlet 不額外包一層
+#   [Install] WantedBy=default.target → Quadlet 檔案是 transient unit 的
+#     來源，這個 generator 執行當下就會處理掉，不需要（也不應該）再手動
+#     systemctl --user enable——下面啟動服務的 task 已經從
+#     「daemon-reload + enable --now」改成「daemon-reload + start」
+#
+# **還沒確認、查文件沒查到明確答案的兩點，實機測試時要特別留意**：
+#   (1) Quadlet 產生的 unit 停止/重啟時，是不是真的等同我們今天手寫的
+#       --rm --replace（容器乾淨跟著 unit 生命週期走，重啟不會撞到
+#       "name already in use"）——文件沒有明確寫 ExecStop/ExecStopPost
+#       的生成內容，這裡沒有另外加 PodmanArgs=--rm 之類的東西去湊，怕
+#       跟 Quadlet 自己內部的容器命名/清理機制衝突，先維持最小改動，
+#       實機測出問題再處理。
+#   (2) --sdnotify=conmon 等價於 .container 預設行為這件事，是從文件對
+#       Notify=/Type= 兩個欄位的描述交叉推論出來的，不是文件裡有一句話
+#       直接這樣講——沒有實機驗證過 podman 這個版本的 conmon 真的會
+#       正確送出通知、systemd 真的會判定 unit 為 active。
 
 - name: '在 VM 上把 OpenBao 架起來（podman，rootless，這個專案的基礎設施帳密集中管理）'
   hosts: localhost
@@ -135,17 +195,17 @@
         openbao_runtime_uid: "{{ openbao_runtime_id_result.stdout_lines[0] }}"
         openbao_runtime_gid: "{{ openbao_runtime_id_result.stdout_lines[1] }}"
 
-    - name: '建 ~openbao/.config/systemd/user/（daemon-reload 前要先有目錄）'
+    - name: '建 ~openbao/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見本檔案開頭「改用 Quadlet」那段說明）'
       ansible.builtin.file:
-        path: "/home/{{ openbao_user }}/.config/systemd/user"
+        path: "/home/{{ openbao_user }}/.config/containers/systemd"
         state: directory
         owner: "{{ openbao_user }}"
         group: "{{ openbao_user }}"
         mode: "0750"
 
-    - name: "裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）——兩個 -v 都帶 :U，加 --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }}（上面現場探測出來的真實值，不是寫死的數字），real-hardware 撞出來並已實機驗證修好的真正 bug：少了這些時，port {{ openbao_api_port }} 的 wait_for 會跑滿 300 秒逾時。根因（直接在 range VM 上用 podman run 前景模式重現、不是看文件猜的）：OpenBao 官方 image 的 Config.User 是空字串（image metadata 層看起來像 root），entrypoint 自己在容器內部才動態切換成非 root 的 openbao 系統使用者；podman 的 :U chown 只看它自己認得到的執行身分——沒有 --user 時就當作 UID 0，對應回『掛載者本人』的 host UID，等於沒 chown——完全不知道 entrypoint 之後還會再 su 進另一個 UID，所以兩個 bind mount 來源一直停留在 host 端 {{ openbao_user }} 自己的擁有權，容器內部真正在跑的那個非 0 UID 讀不到 config.hcl（0640）、寫不進 data（0750），openbao server process 直接 crash。Type=oneshot+RemainAfterExit=yes 的 unit 不會注意到（podman run -d 本身已經成功返回，容器是在那之後才真的崩潰），只有下面的 wait_for 量得到。**不用 --user=0:0 硬逼容器用 root 跑**（即便 rootless namespace 裡的 UID0 不是主機真 root，這仍然違背官方 image 刻意設計成非 root 跑的用意）；也不直接寫死某次手動驗證到的數字——image 版本升級時這組內部帳號完全有可能換掉，所以改成上面幾個 task 每次 install 都現場對著 {{ openbao_image }} 這個已經 pin 住 tag 的 image 真跑一次（借用它自己原本的 entrypoint su-exec 邏輯問出 id -u/-g），--user 永遠用探測到的真實值，不會因為忘記更新一個寫死的數字而悄悄跟實際 image 內容脫鉤。已在 range VM（192.168.0.181）上用同一張 image、同樣的掛載參數、手動補對的 --user 重現驗證：host 端來源確實被 chown 成對應 subuid/subgid 位移後的 host UID/GID，容器內 openbao 能正常讀寫、監聽 8200。另外，systemd unit 本身也已經改成 Type=notify + --sdnotify=conmon + --rm --replace，不再是 Type=oneshot+RemainAfterExit+手動 podman rm——完整理由見 ci-daemon-install.yml 開頭的說明（同一輪調查發現的同一個盲點：oneshot 看不到 podman run -d 返回之後容器自己崩潰，這份檔案一開頭那段 '根因' 描述的正是這個盲點導致今天沒被 systemd 自己發現）。"
+    - name: "裝 Quadlet .container 檔案（~openbao/.config/containers/systemd/openbao.container）——User={{ openbao_runtime_uid }}:{{ openbao_runtime_gid }} 用上面現場探測出來的真實值（不是寫死的數字），兩個 Volume= 都帶 :z,ro,U / :z,rw,U；為什麼要探測 UID、為什麼要 :U、為什麼改用 Quadlet，完整理由都在本檔案開頭的說明，這裡不重複"
       ansible.builtin.copy:
-        dest: "/home/{{ openbao_user }}/.config/systemd/user/openbao.service"
+        dest: "/home/{{ openbao_user }}/.config/containers/systemd/openbao.container"
         owner: "{{ openbao_user }}"
         group: "{{ openbao_user }}"
         mode: "0644"
@@ -155,28 +215,23 @@
           After=network-online.target
           RequiresMountsFor={{ openbao_data_mount_path }}
 
+          [Container]
+          ContainerName=openbao
+          Image={{ openbao_image }}
+          User={{ openbao_runtime_uid }}:{{ openbao_runtime_gid }}
+          PublishPort=127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }}
+          Volume={{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro,U
+          Volume={{ openbao_data_mount_path }}:/openbao/data:z,rw,U
+          Exec=server -config=/openbao/config/config.hcl
+
           [Service]
-          Type=notify
-          NotifyAccess=all
-          ExecStart=/usr/bin/podman run \
-            --rm \
-            --replace \
-            --name openbao \
-            --sdnotify=conmon \
-            --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }} \
-            -p 127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }} \
-            -v {{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro,U \
-            -v {{ openbao_data_mount_path }}:/openbao/data:z,rw,U \
-            {{ openbao_image }} \
-            server -config=/openbao/config/config.hcl
-          ExecStop=/usr/bin/podman stop -t 10 openbao
           Restart=on-failure
           RestartSec=5s
 
           [Install]
           WantedBy=default.target
 
-    - name: 'systemctl --user daemon-reload + enable --now openbao.service'
+    - name: 'systemctl --user daemon-reload + start openbao.service（不是 enable --now，見本檔案開頭「改用 Quadlet」那段說明）'
       ansible.builtin.command: "{{ item }}"
       delegate_to: ansible_runner_host
       become: true
@@ -185,7 +240,7 @@
       changed_when: true
       loop:
         - systemctl --user daemon-reload
-        - systemctl --user enable --now openbao.service
+        - systemctl --user start openbao.service
 
     - name: '確認 OpenBao 真的開始服務了'
       ansible.builtin.wait_for:

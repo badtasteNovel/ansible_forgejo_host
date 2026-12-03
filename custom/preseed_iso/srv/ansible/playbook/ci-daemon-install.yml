@@ -82,31 +82,20 @@
 # build steps，預設的 seccomp/apparmor/systempaths 設定檔會擋掉這些操作
 # 需要的 syscall/路徑），跟是不是 rootless 無關，一般版一樣要帶。
 #
-# **systemd unit 改成 Type=notify + --sdnotify=conmon，不再用
-# oneshot+RemainAfterExit**——這是今天同一輪調查順便發現、修掉的另一個
-# 真正問題：oneshot+RemainAfterExit 只看 `podman run -d` 這個指令本身有
-# 沒有成功返回，`podman run -d` 本身一返回就算成功，容器之後自己真的
-# crash 掉，systemd 完全不知道（今天 OpenBao 跟 ci-daemon 各自踩過一次
-# 一模一樣的盲點，都是靠下面的 wait_for 才量到真正的失敗，不是 systemd
-# 自己發現的）。改成 Type=notify，podman 自己的 conmon 透過
-# --sdnotify=conmon 把容器真正的啟動/存活狀態回報給 systemd，systemd 才
-# 真的看得到——NotifyAccess=all 是必須的，因為通知訊息是 conmon（不是
-# ExecStart 直接啟動的那個行程）送出來的，預設的 NotifyAccess=main 只信任
-# 主行程自己，會把 conmon 送來的訊息擋掉。對應改成 --rm --replace（容器
-# 本身跟著 systemd 單元的生命週期走，不需要再靠 ExecStartPre=-podman rm -f
-# 手動清舊的）。這個改動目前只套在 ci-daemon 一個服務，沒有連動改
-# Harbor/caddy-proxy/Forgejo/RustFS/OpenBao 現有的 oneshot 模式——那幾個
-# 一樣有同一種盲點，但那是更大範圍的改動，先不在這次一起做。
+# **改用 Quadlet（.container 檔案），不再手寫 systemd unit + podman run**
+# ——完整理由、跟手寫寫法的對照、還沒確認的細節都寫在 openbao-install.yml
+# 開頭的說明，四個單容器服務（openbao/caddy-proxy/rustfs/ci-daemon）這次
+# 一起換，這裡不重複整段，只記這支特有的地方：沒有用到 Network=（維持
+# 預設 bridge 網路，跟原本的行為一致，不像 caddy-proxy 需要 slirp4netns）。
 #
 # **還沒在重建過的 VM 上驗證過這整段修正本身有效**——改版那次用的 range
-# VM（192.168.0.134）在驗證完 rootless 版的真正問題後就斷線了，下一次
-# range 重建要優先確認這幾點：(1) 容器能不能正常啟動、監聽
+# VM（192.168.0.134/192.168.0.159）在驗證完更早的真正問題後都斷線/重建了，
+# 下一次 range 重建要優先確認這幾點：(1) 容器能不能正常啟動、監聽
 # {{ ci_daemon_buildkit_port }}；(2) 拿掉 --device /dev/fuse 後 overlayfs
 # 是否真的可用，沒有因為其他沒預料到的理由退回 fuse；(3) entrypoint 自己
 # 嘗試 unshare 新 cgroup namespace 失敗時是否真的像官方原始碼那樣優雅
-# fallback，不會讓整個容器直接 crash；(4) Type=notify + --sdnotify=conmon
-# 這組組合本身能不能正常工作——沒有實機驗證過 podman 這個版本的 conmon
-# 送出的通知訊息，systemd 是否真的如預期接收並判定 unit 為 active。
+# fallback，不會讓整個容器直接 crash；(4) Quadlet 本身能不能正常工作——
+# 見 openbao-install.yml 開頭列的那幾個 Quadlet 層級的未確認細節。
 - name: '在 VM 上把 ci-daemon 架起來（podman，rootless buildkitd，k3s cluster 之後要用的建置服務）'
   hosts: localhost
   connection: local
@@ -135,17 +124,17 @@
       environment: "{{ rootless_podman_env }}"
       changed_when: true
 
-    - name: '建 ~ci-daemon/.config/systemd/user/（daemon-reload 前要先有目錄）'
+    - name: '建 ~ci-daemon/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑是 containers/systemd，不是 systemd/user——跟手寫 unit 檔的路徑不一樣，見下面 .container 檔案本身的說明）'
       ansible.builtin.file:
-        path: "/home/{{ ci_daemon_user }}/.config/systemd/user"
+        path: "/home/{{ ci_daemon_user }}/.config/containers/systemd"
         state: directory
         owner: "{{ ci_daemon_user }}"
         group: "{{ ci_daemon_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~ci-daemon/.config/systemd/user，靠 linger 開機自動起）'
+    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network= 沒用到（預設 bridge 網路，跟現有行為一致）'
       ansible.builtin.copy:
-        dest: "/home/{{ ci_daemon_user }}/.config/systemd/user/ci-daemon.service"
+        dest: "/home/{{ ci_daemon_user }}/.config/containers/systemd/ci-daemon.container"
         owner: "{{ ci_daemon_user }}"
         group: "{{ ci_daemon_user }}"
         mode: "0644"
@@ -154,29 +143,24 @@
           Description=ci-daemon (rootless buildkitd, podman — k3s cluster 之後透過 caddy-proxy 連進來建置 image)
           After=network-online.target
 
+          [Container]
+          ContainerName=ci-daemon
+          Image={{ ci_daemon_image }}
+          SeccompProfile=unconfined
+          AppArmor=unconfined
+          PodmanArgs=--security-opt systempaths=unconfined
+          PublishPort=127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }}
+          Volume={{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit
+          Exec=--addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }}
+
           [Service]
-          Type=notify
-          NotifyAccess=all
-          ExecStart=/usr/bin/podman run \
-            --rm \
-            --replace \
-            --name ci-daemon \
-            --sdnotify=conmon \
-            --security-opt seccomp=unconfined \
-            --security-opt apparmor=unconfined \
-            --security-opt systempaths=unconfined \
-            -p 127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }} \
-            -v {{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit \
-            {{ ci_daemon_image }} \
-            --addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }}
-          ExecStop=/usr/bin/podman stop -t 10 ci-daemon
           Restart=on-failure
           RestartSec=5s
 
           [Install]
           WantedBy=default.target
 
-    - name: 'systemctl --user daemon-reload + enable --now ci-daemon.service'
+    - name: 'systemctl --user daemon-reload + start ci-daemon.service（不是 enable --now——Quadlet 檔案裡的 [Install] WantedBy= 在 generator 跑的時候就已經處理掉等同 enable 的效果，見 openbao-install.yml 開頭的說明；這裡只需要讓它現在真的啟動）'
       ansible.builtin.command: "{{ item }}"
       delegate_to: ansible_runner_host
       become: true
@@ -185,7 +169,7 @@
       changed_when: true
       loop:
         - systemctl --user daemon-reload
-        - systemctl --user enable --now ci-daemon.service
+        - systemctl --user start ci-daemon.service
 
     - name: '確認 ci-daemon 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——目標是 127.0.0.1，這是 loopback，不是哪個 podman network 都救得回來的東西，跟 rustfs-install.yml 打 127.0.0.1 的 wait_for 同一個理由）'
       ansible.builtin.wait_for:

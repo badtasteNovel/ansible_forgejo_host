@@ -172,17 +172,17 @@
       environment: "{{ rootless_podman_env }}"
       changed_when: true
 
-    - name: '建 ~caddy-proxy/.config/systemd/user/（daemon-reload 前要先有目錄）'
+    - name: '建 ~caddy-proxy/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
       ansible.builtin.file:
-        path: "/home/{{ caddy_proxy_user }}/.config/systemd/user"
+        path: "/home/{{ caddy_proxy_user }}/.config/containers/systemd"
         state: directory
         owner: "{{ caddy_proxy_user }}"
         group: "{{ caddy_proxy_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~caddy-proxy/.config/systemd/user，靠 linger 開機自動起）——Type=notify + --sdnotify=conmon + --rm --replace，不再是 Type=oneshot+RemainAfterExit+手動 podman rm；完整理由見 ci-daemon-install.yml 開頭的說明（同一輪調查發現的同一個盲點：oneshot 看不到 podman run -d 返回之後容器自己崩潰）'
+    - name: '裝 Quadlet .container 檔案（~caddy-proxy/.config/containers/systemd/caddy-proxy.container）——改用 Quadlet，完整理由見 openbao-install.yml 開頭的說明；這支特有的地方：Network= 直接塞完整的 slirp4netns 字串（查過文件確認格式跟 --network 完全相同，含子選項），不需要 PodmanArgs=逃生口'
       ansible.builtin.copy:
-        dest: "/home/{{ caddy_proxy_user }}/.config/systemd/user/caddy-proxy.service"
+        dest: "/home/{{ caddy_proxy_user }}/.config/containers/systemd/caddy-proxy.container"
         owner: "{{ caddy_proxy_user }}"
         group: "{{ caddy_proxy_user }}"
         mode: "0644"
@@ -191,31 +191,26 @@
           Description=Caddy reverse proxy (rootless podman, TLS termination for every service behind it, tls internal auto-issue/renew)
           After=network-online.target
 
+          [Container]
+          ContainerName=caddy-proxy
+          Image={{ caddy_proxy_image }}
+          Network=slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }}
+          PublishPort={{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }}
+          PublishPort={{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }}
+          PublishPort={{ caddy_proxy_ci_daemon_port }}:{{ caddy_proxy_ci_daemon_port }}
+          PublishPort={{ caddy_proxy_openbao_port }}:{{ caddy_proxy_openbao_port }}
+          Volume={{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro
+          Volume={{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro
+          Volume={{ caddy_proxy_data_dir }}:/data:z,rw
+
           [Service]
-          Type=notify
-          NotifyAccess=all
-          ExecStart=/usr/bin/podman run \
-            --rm \
-            --replace \
-            --name caddy-proxy \
-            --sdnotify=conmon \
-            --network slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }} \
-            -p {{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
-            -p {{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }} \
-            -p {{ caddy_proxy_ci_daemon_port }}:{{ caddy_proxy_ci_daemon_port }} \
-            -p {{ caddy_proxy_openbao_port }}:{{ caddy_proxy_openbao_port }} \
-            -v {{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro \
-            -v {{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro \
-            -v {{ caddy_proxy_data_dir }}:/data:z,rw \
-            {{ caddy_proxy_image }}
-          ExecStop=/usr/bin/podman stop -t 10 caddy-proxy
           Restart=on-failure
           RestartSec=5s
 
           [Install]
           WantedBy=default.target
 
-    - name: 'systemctl --user daemon-reload + enable + start caddy-proxy.service'
+    - name: 'systemctl --user daemon-reload + start caddy-proxy.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
       ansible.builtin.command: "{{ item }}"
       delegate_to: ansible_runner_host
       become: true
@@ -224,7 +219,7 @@
       changed_when: true
       loop:
         - systemctl --user daemon-reload
-        - systemctl --user enable --now caddy-proxy.service
+        - systemctl --user start caddy-proxy.service
 
     - name: '確認 caddy-proxy 真的開始服務了（改用 wait_for 直接探真正在意的事：{{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }} 這個 TCP port 有沒有人在聽——不是問 podman 自己說容器是不是 running。原本用 podman ps --filter status=running 配 retries/delay 手動輪詢，在這台機器上實測過會不可靠：become_user 這種單純切身份、沒走過真正 PAM session 的呼叫方式，這個專案已經在別處撞過 podman 子指令本身回報失準的案例（podman info 的那段），這裡大概是同一類問題——retries 10 次撞完都看不到容器，但幾秒後用同一條指令手動重跑、或改用 systemctl --user restart 重跑，容器立刻正常起來，代表問題在「問 podman 這件事」本身不穩，不是容器真的沒起來。wait_for 直接量測外部可觀察到的真實狀態（port 通不通），不透過 podman CLI 的自我回報，也不需要 become/become_user/rootless_podman_env 這一整套——connection: local 搭配 hosts: localhost，這個 TCP 連線本就是從 VM 自己的網路堆疊發出去的，跟真的從外部 curl 這個 port 是完全一樣的檢驗）'
       ansible.builtin.wait_for:
