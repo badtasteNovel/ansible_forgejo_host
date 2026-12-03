@@ -113,6 +113,28 @@
       environment: "{{ rootless_podman_env }}"
       changed_when: true
 
+    - name: '不信任寫死的 UID:GID——用 {{ openbao_image }} 自己原本的 entrypoint 跑一次（不覆蓋 --entrypoint，讓它真正的 su-exec 邏輯照常執行），只把最後要跑的指令換成 id -u && id -g 而不是 server -config=...。查過官方 entrypoint 原始碼：root 跑的時候一律是 su-exec openbao "$@"，不管 "$@" 是什麼都照樣先切使用者再 exec——所以換成這個指令，問到的就是正式啟動時 server 程序真正會切到的那組 UID:GID，不用假設帳號一定叫 openbao、不用假設使用者資料庫是純文字 /etc/passwd（image 升級版本時這組數字也沒有任何保證不會變，寧可每次 install 都真的這樣問一次已 pin 住 tag 的 image，不要把某一次手動驗證過的數字當成永久事實寫死進 ExecStart）'
+      ansible.builtin.command:
+        argv:
+          - podman
+          - run
+          - --rm
+          - "{{ openbao_image }}"
+          - sh
+          - -c
+          - id -u openbao && id -g openbao
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ openbao_user }}"
+      environment: "{{ rootless_podman_env }}"
+      register: openbao_runtime_id_result
+      changed_when: false
+
+    - name: '上一步 stdout 兩行分別是 UID、GID，記下來給下面的 ExecStart 用'
+      ansible.builtin.set_fact:
+        openbao_runtime_uid: "{{ openbao_runtime_id_result.stdout_lines[0] }}"
+        openbao_runtime_gid: "{{ openbao_runtime_id_result.stdout_lines[1] }}"
+
     - name: '建 ~openbao/.config/systemd/user/（daemon-reload 前要先有目錄）'
       ansible.builtin.file:
         path: "/home/{{ openbao_user }}/.config/systemd/user"
@@ -121,7 +143,7 @@
         group: "{{ openbao_user }}"
         mode: "0750"
 
-    - name: "裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）——兩個 -v 都帶 :U，real-hardware 撞出來的真正 bug：少了這個旗標時，port {{ openbao_api_port }} 的 wait_for 會跑滿 300 秒逾時。根因：官方 OpenBao Dockerfile 查過了——Alpine 版用 USER openbao 這個 build time 建立的非 root 系統使用者跑，image 自己 build time 的 chown -R openbao:openbao /openbao 只對 image 裡本來就存在的路徑有效；這兩個掛載是 podman run 執行期才從主機 bind mount 進去的，蓋掉了 image 原本的擁有權。host 端照上面 rootless_service_dirs 的預設/config.hcl 自己的 mode，擁有者是 host 的 {{ openbao_user }}（在它自己的 rootless user namespace 裡對應成 UID0），但容器內部實際跑的程序是 image 自己 Dockerfile 指定的另一個非 0 UID——經 subuid 對應後，跟『掛載者』完全是不同身份，落在 other 那一類，config.hcl 的 0640、data 目錄的 0750 對 other 都沒有任何位，於是讀不到設定檔、也寫不進 raft storage，openbao server process 直接 crash——Type=oneshot+RemainAfterExit=yes 的 unit 不會注意到（podman run -d 本身已經成功返回，容器是在那之後才真的崩潰），只有下面的 wait_for 量得到。**不用 --user=0:0 硬逼容器用 root 跑**（即便 rootless namespace 裡的 UID0 不是主機真 root，這仍然違背官方 image 刻意設計成非 root 跑的用意），改用 podman 官方就支援、專門為 bind mount 擁有權不對齊設計的 :U 掛載旗標——啟動時自動把來源 chown 成容器內部實際會用的那個 UID/GID，不用自己查/硬編任何數字。還沒在重建過的 VM 上驗證過這個修正本身有效，下一次 range 重建要確認。"
+    - name: "裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）——兩個 -v 都帶 :U，加 --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }}（上面現場探測出來的真實值，不是寫死的數字），real-hardware 撞出來並已實機驗證修好的真正 bug：少了這些時，port {{ openbao_api_port }} 的 wait_for 會跑滿 300 秒逾時。根因（直接在 range VM 上用 podman run 前景模式重現、不是看文件猜的）：OpenBao 官方 image 的 Config.User 是空字串（image metadata 層看起來像 root），entrypoint 自己在容器內部才動態切換成非 root 的 openbao 系統使用者；podman 的 :U chown 只看它自己認得到的執行身分——沒有 --user 時就當作 UID 0，對應回『掛載者本人』的 host UID，等於沒 chown——完全不知道 entrypoint 之後還會再 su 進另一個 UID，所以兩個 bind mount 來源一直停留在 host 端 {{ openbao_user }} 自己的擁有權，容器內部真正在跑的那個非 0 UID 讀不到 config.hcl（0640）、寫不進 data（0750），openbao server process 直接 crash。Type=oneshot+RemainAfterExit=yes 的 unit 不會注意到（podman run -d 本身已經成功返回，容器是在那之後才真的崩潰），只有下面的 wait_for 量得到。**不用 --user=0:0 硬逼容器用 root 跑**（即便 rootless namespace 裡的 UID0 不是主機真 root，這仍然違背官方 image 刻意設計成非 root 跑的用意）；也不直接寫死某次手動驗證到的數字——image 版本升級時這組內部帳號完全有可能換掉，所以改成上面幾個 task 每次 install 都現場對著 {{ openbao_image }} 這個已經 pin 住 tag 的 image 真跑一次（借用它自己原本的 entrypoint su-exec 邏輯問出 id -u/-g），--user 永遠用探測到的真實值，不會因為忘記更新一個寫死的數字而悄悄跟實際 image 內容脫鉤。已在 range VM（192.168.0.181）上用同一張 image、同樣的掛載參數、手動補對的 --user 重現驗證：host 端來源確實被 chown 成對應 subuid/subgid 位移後的 host UID/GID，容器內 openbao 能正常讀寫、監聽 8200。"
       ansible.builtin.copy:
         dest: "/home/{{ openbao_user }}/.config/systemd/user/openbao.service"
         owner: "{{ openbao_user }}"
@@ -138,6 +160,7 @@
           RemainAfterExit=yes
           ExecStartPre=-/usr/bin/podman rm -f openbao
           ExecStart=/usr/bin/podman run -d --name openbao \
+            --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }} \
             -p 127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }} \
             -v {{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro,U \
             -v {{ openbao_data_mount_path }}:/openbao/data:z,rw,U \
