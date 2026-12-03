@@ -28,6 +28,16 @@ set -euo pipefail
 # 範例：
 #   sudo /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
 #   sudo /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+#
+# **引號/特殊字元安全在這裡不是這支腳本內部的問題**：下面迴圈用
+# `jq --arg f "$field" --arg v "$value"` 組 JSON，只要 $value 真的是
+# 「一個完整的 argv 元素」（不管內容是什麼字元），jq --arg 本身就會正確
+# JSON-encode，跟內容有沒有引號/$/反引號無關。真正需要小心的是**呼叫端
+# 怎麼把每個 field=value 組成這行指令**——例如把一份 .env 逐行轉成
+# `KEY=value` 參數餵給這支腳本時，每一段都要整段用單引號包住、值內部的
+# 單引號自己再轉成 '\''（標準 POSIX 寫法），不能直接把原始字串接進指令
+# 字串裡，否則值裡的引號/$ 會被 shell 重新解析一次。這是呼叫端（例如
+# 以後真的要處理一份外部 .env 檔案時）的責任，不是這支腳本要解決的事。
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "錯誤：請用 sudo 執行這支程式" >&2
