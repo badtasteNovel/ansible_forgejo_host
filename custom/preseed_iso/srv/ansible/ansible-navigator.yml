@@ -311,6 +311,23 @@ ansible-navigator:
       - src: /srv/openbao
         dest: /srv/openbao
         options: rw
+      # /srv/ci-daemon——ci-daemon-install.yml 的 rootless_service_dirs
+      # 新增 {{ ci_daemon_home }}/buildkit-cache（持久化 build cache）之後
+      # 才需要這一條；之前 rootless_service_dirs 是空清單，ci-daemon 完全
+      # 不碰 /srv 底下任何路徑，不需要掛。**實機撞過的真正 bug**：加了
+      # rootless_service_dirs 卻忘了同步在這裡補掛載，導致那個「建服務
+      # 目錄」的 task（沒有 delegate_to，直接在這個 EE 容器裡執行）看到的
+      # /srv/ci-daemon 其實是容器自己 overlay 層臨時生出來的路徑，不是
+      # 主機上真正的 /srv/ci-daemon——Ansible 回報成功、容器退場後這個
+      # 目錄跟著消失，host 上從頭到尾沒有這個目錄，podman run 的
+      # -v {{ ci_daemon_home }}/buildkit-cache:... 這個 bind mount 來源
+      # 根本不存在，容器直接啟動失敗（exit code 125）。跟上面 harbor/
+      # caddy/forgejo/openbao 四條同一個模式：以後任何服務的
+      # rootless_service_dirs 只要從空清單變成「真的有路徑」，這裡都要
+      # 同步補一條，兩邊是分開維護、不會互相提醒的。
+      - src: /srv/ci-daemon
+        dest: /srv/ci-daemon
+        options: rw
       # 原本這裡還有 /var/lib/harbor（vm_harbor_mount_path，Harbor 的持久
       # 資料卷，FHS 慣例路徑，不是放在 /srv 底下的東西）——現在整條拿掉了。
       # 這個路徑原本要掛進來，純粹是因為 rootless_podman_user_setup.yml
