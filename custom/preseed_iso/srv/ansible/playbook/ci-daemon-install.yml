@@ -28,10 +28,11 @@
 # 離），rootless 使用者設置那段跟其他四個服務共用同一份
 # custom/preseed_iso/srv/ansible/playbook/rootless_podman_user_setup.yml。
 #
-# rootless_service_dirs 故意傳空清單——ci-daemon 現在沒有任何需要持久化、
-# chown 給這個使用者的 bind mount（buildkitd 的 build cache 暫時留在容器
-# 自己的 overlay 層，重啟就清空，跟這個專案一路「簡單優先、壞了重建」的
-# 態度一致，見 CLAUDE.md 的說明；之後真的需要跨重啟保留 cache 再補）。
+# rootless_service_dirs 現在帶 {{ ci_daemon_home }}/buildkit-cache 一個
+# 目錄——build cache 本來刻意不持久化（留在容器自己的 overlay 層，重啟就
+# 清空），改成 Type=notify 的 systemd unit（見下面「起服務」那段）之後
+# 順便把這個「之後真的需要再補」的項目補上：cache 用 bind mount 跨重啟
+# 保留，重啟不用每次重新下載/建置所有 layer。
 #
 # 唯一一個埠：{{ ci_daemon_buildkit_port }}，buildkitd 自己的 gRPC
 # （沒有 TLS——這個埠只發布在 127.0.0.1，只有同一台主機上的 caddy-proxy
@@ -44,23 +45,68 @@
 # 一份、sites.d/ci-daemon.caddy.j2 又寫死另一份：兩邊都讀同一個源頭，改
 # 數字只要改 var/ci-daemon.yaml 一個地方，見該檔案開頭的完整說明。
 #
-# --security-opt seccomp=unconfined --security-opt apparmor=unconfined：
-# 照抄 /var/projects/lg-laravel 的 deploy/helm/infra/ci-daemon/Chart.yaml
-# 自己的說明——那份檔案的原話是「這幾天實測過在這個 cluster 上唯一真的能
-# 動的 rootless 組合」，k8s 版用 seccompProfile/appArmorProfile: Unconfined
-# 達到同一個效果（rootless buildkitd 自己內部還要再做一層 user namespace/
-# mount namespace 操作，預設的 seccomp/apparmor 設定檔會擋掉這些操作需要
-# 的 syscall）。這裡直接在 podman run 用對應的旗標達到同一個效果，還沒有
-# 在這台 VM 的真實硬體上跑過、驗證過——是把 k8s 那邊已經驗證過的「需要放寬
-# 哪些限制」直接翻譯過來的起點，不是憑空猜的，但沒有獨立確認過 podman
-# rootless 這個情境下是否完全等價，之後真的裝機測試再補。
+# **改用一般版（非 -rootless）的 moby/buildkit image，不是 rootless 標籤的
+# 那顆**——這是實機撞出真正的 bug 之後才改的，不是預先設計：rootless 標籤
+# 的 image 自己內部還會再開一層 rootlesskit（巢狀 user namespace，讓
+# buildkitd 明明不是真正的 root 也能讓它跑的 build steps 以為自己是
+# root），但這整個設計是為了「連 podman/docker 自己這層 rootless 都沒有」
+# 的環境準備的（例如 Kubernetes runAsNonRoot、裸機非特權使用者直接跑）。
+# 這裡本來就已經是 rootless podman 的 ci-daemon 使用者在跑容器了——容器
+# 內部的 UID0 本身就已經是「這個 namespace 自己的擁有者」，擁有這個
+# namespace 範圍內完整的能力（跟 openbao-install.yml 查 OpenBao 官方
+# image 時確認過的事實一樣：namespace-UID0 不是真正的 host root，但在
+# 自己的 namespace 裡有真正的能力），根本不需要 buildkitd 自己再疊一層
+# rootlesskit 去模擬同一件事。疊了反而出問題：rootlesskit 預設要求的巢狀
+# 映射（ns 1 → 100000、count 65536）是相對於 ci-daemon 自己第一層
+# namespace 的相對位置，而這個專案每個 rootless 服務帳號統一只分配
+# 65536 個 subuid/subgid（ns 0~65535），根本沒有 ns 100000 這個位置
+# 存在，於是 newuidmap 必然噴 `Operation not permitted`——已在 range VM
+# 上實測確認，`--privileged`/`--cap-add SYS_ADMIN` 都救不回來（這不是
+# 權限問題，是「要映射的 ID 根本不存在於外層命名空間裡」的範圍問題）。
+# 一度考慮把 ci-daemon 的 subuid/subgid 額度單獨拉大解決，但那只是繞過
+# 一個本來就不該存在的雙重 nesting，之後只會變成要額外維護的特例，所以
+# 改成直接不用 rootless 標籤的 image——問題從根本上消失，不是繞過去。
 #
-# --device /dev/fuse：buildkitd rootless 的官方文件（moby/buildkit
-# README 的 Rootless mode 章節）建議帶這個裝置，給它內部某些 snapshotter
-# 用得到 FUSE 掛載；--oci-worker-no-process-sandbox 是同一份文件建議在
-# 「容器裡面跑 rootless buildkitd」這種巢狀情境下帶的 buildkitd 參數（不是
-# podman run 的旗標，是傳給容器內 entrypoint 的引數），避開它自己嘗試建立
-# 一層它在這個巢狀環境裡建不出來的 process sandbox。同樣沒有實機驗證過。
+# 跟 rootless 版對照，拿掉的東西：--device /dev/fuse（那是給 rootless
+# buildkit 因為拿不到真正的 CAP_SYS_ADMIN、用 fuse-overlayfs 代替原生
+# overlayfs 才需要的裝置；一般版有 namespace-UID0 的能力，直接用原生
+# overlayfs，不需要 fuse）；--oci-worker-no-process-sandbox（那是 rootless
+# 版文件建議在巢狀環境下用來避開它自己建不出來的 process sandbox，一般版
+# 有能力正常建，拿掉後 build steps 的 process 隔離是完整的，是安全性上的
+# 改善，不是退步）。
+#
+# 留著的：--security-opt seccomp=unconfined --security-opt apparmor=unconfined
+# --security-opt systempaths=unconfined——查過官方文件（moby/buildkit
+# README 的 rootless.md），這三個旗標是官方文件明確列出、連「一般版在
+# 容器裡跑」這個最基本情境都需要的（buildkitd 自己會再建立巢狀容器執行
+# build steps，預設的 seccomp/apparmor/systempaths 設定檔會擋掉這些操作
+# 需要的 syscall/路徑），跟是不是 rootless 無關，一般版一樣要帶。
+#
+# **systemd unit 改成 Type=notify + --sdnotify=conmon，不再用
+# oneshot+RemainAfterExit**——這是今天同一輪調查順便發現、修掉的另一個
+# 真正問題：oneshot+RemainAfterExit 只看 `podman run -d` 這個指令本身有
+# 沒有成功返回，`podman run -d` 本身一返回就算成功，容器之後自己真的
+# crash 掉，systemd 完全不知道（今天 OpenBao 跟 ci-daemon 各自踩過一次
+# 一模一樣的盲點，都是靠下面的 wait_for 才量到真正的失敗，不是 systemd
+# 自己發現的）。改成 Type=notify，podman 自己的 conmon 透過
+# --sdnotify=conmon 把容器真正的啟動/存活狀態回報給 systemd，systemd 才
+# 真的看得到——NotifyAccess=all 是必須的，因為通知訊息是 conmon（不是
+# ExecStart 直接啟動的那個行程）送出來的，預設的 NotifyAccess=main 只信任
+# 主行程自己，會把 conmon 送來的訊息擋掉。對應改成 --rm --replace（容器
+# 本身跟著 systemd 單元的生命週期走，不需要再靠 ExecStartPre=-podman rm -f
+# 手動清舊的）。這個改動目前只套在 ci-daemon 一個服務，沒有連動改
+# Harbor/caddy-proxy/Forgejo/RustFS/OpenBao 現有的 oneshot 模式——那幾個
+# 一樣有同一種盲點，但那是更大範圍的改動，先不在這次一起做。
+#
+# **還沒在重建過的 VM 上驗證過這整段修正本身有效**——改版那次用的 range
+# VM（192.168.0.134）在驗證完 rootless 版的真正問題後就斷線了，下一次
+# range 重建要優先確認這幾點：(1) 容器能不能正常啟動、監聽
+# {{ ci_daemon_buildkit_port }}；(2) 拿掉 --device /dev/fuse 後 overlayfs
+# 是否真的可用，沒有因為其他沒預料到的理由退回 fuse；(3) entrypoint 自己
+# 嘗試 unshare 新 cgroup namespace 失敗時是否真的像官方原始碼那樣優雅
+# fallback，不會讓整個容器直接 crash；(4) Type=notify + --sdnotify=conmon
+# 這組組合本身能不能正常工作——沒有實機驗證過 podman 這個版本的 conmon
+# 送出的通知訊息，systemd 是否真的如預期接收並判定 unit 為 active。
 - name: '在 VM 上把 ci-daemon 架起來（podman，rootless buildkitd，k3s cluster 之後要用的建置服務）'
   hosts: localhost
   connection: local
@@ -77,7 +123,7 @@
         file: /srv/ansible/playbook/rootless_podman_user_setup.yml
       vars:
         rootless_user_name: "{{ ci_daemon_user }}"
-        rootless_service_dirs: [] # 見本檔案開頭的說明：目前沒有任何需要持久化/chown 的 bind mount
+        rootless_service_dirs: ["{{ ci_daemon_home }}/buildkit-cache"] # 見本檔案開頭的說明：持久化 buildkitd 的 build cache
 
     # ────────────────────────── 起服務 ──────────────────────────
 
@@ -109,20 +155,23 @@
           After=network-online.target
 
           [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStartPre=-/usr/bin/podman rm -f ci-daemon
-          ExecStart=/usr/bin/podman run -d --name ci-daemon \
+          Type=notify
+          NotifyAccess=all
+          ExecStart=/usr/bin/podman run \
+            --rm \
+            --replace \
+            --name ci-daemon \
+            --sdnotify=conmon \
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
-            --device /dev/fuse \
+            --security-opt systempaths=unconfined \
             -p 127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }} \
+            -v {{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit \
             {{ ci_daemon_image }} \
-            --addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }} \
-            --oci-worker-no-process-sandbox
-          ExecStop=/usr/bin/podman stop ci-daemon
+            --addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }}
+          ExecStop=/usr/bin/podman stop -t 10 ci-daemon
           Restart=on-failure
-          RestartSec=15
+          RestartSec=5s
 
           [Install]
           WantedBy=default.target
@@ -143,6 +192,7 @@
         host: 127.0.0.1
         port: "{{ ci_daemon_buildkit_port }}"
         timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 向 OpenBao 要 Harbor 的 push 憑證 ──────────────────────────
     # 只有本機裝的 Harbor 才有這組憑證可以要——openbao-install.yml 已經在

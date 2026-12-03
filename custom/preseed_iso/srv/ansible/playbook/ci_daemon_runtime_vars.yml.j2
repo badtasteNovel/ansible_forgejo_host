@@ -5,6 +5,7 @@
 # 像這個值分散寫在兩三個地方各自維護一份（跟 sites.d/ci-daemon.caddy.j2
 # 共用同一個源頭 var/ci-daemon.yaml，完整說明見該檔案開頭）。
 ci_daemon_user: "{{ ci_daemon_user }}"
+ci_daemon_home: "{{ ci_daemon_home }}" # 來自 var/ci-daemon.yaml，持久化 build cache 的 bind mount 來源目錄要用
 ci_daemon_image: "{{ ci_daemon_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
 ci_daemon_buildkit_port: "{{ ci_daemon_buildkit_port }}" # 來自 var/ci-daemon.yaml，完整說明見該檔案
 caddy_proxy_ci_daemon_port: "{{ caddy_proxy_ci_daemon_port }}" # 來自 var/caddy-proxy.yaml，純粹給本檔案開頭「印出結果」那段 debug 訊息用，ci-daemon-install.yml 自己不需要拿這個值做任何事（它只管起 buildkitd 容器，不管 caddy-proxy 那一側）

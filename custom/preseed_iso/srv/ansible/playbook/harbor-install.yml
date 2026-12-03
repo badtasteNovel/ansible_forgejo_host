@@ -272,7 +272,7 @@
         group: "{{ harbor_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~harbor/.config/systemd/user，靠 linger 開機自動起）'
+    - name: '裝 systemd **user** unit（~harbor/.config/systemd/user，靠 linger 開機自動起）——Type=simple、ExecStart 不帶 -d（前景執行，compose 自己這個行程就是 systemd 追蹤的 main PID），不再是 Type=oneshot+RemainAfterExit：舊寫法下 podman-compose up -d 一返回就算成功，裡面任何一個容器之後自己崩潰 systemd 完全看不到，跟 ci-daemon-install.yml 開頭說明的那個 oneshot 盲點是同一類問題，只是多容器場景換一種解法（compose 沒有 conmon 的 --sdnotify 可以借，改用「前景執行、讓 compose 自己的行程存活狀態直接代表服務狀態」這個路子）。ExecStartPre 的 down --remove-orphans 清掉上次異常中斷可能留下的孤兒容器/網路；ExecStop 的 down --remove-orphans 故意不加 -v——加了會把 harbor 自己的 named volume 一併砍掉，這個專案的標準態度是正常停止/重啟絕不能波及持久資料'
       ansible.builtin.copy:
         dest: "/home/{{ harbor_user }}/.config/systemd/user/harbor.service"
         owner: "{{ harbor_user }}"
@@ -285,14 +285,14 @@
           RequiresMountsFor={{ vm_harbor_mount_path }}
 
           [Service]
-          Type=oneshot
-          RemainAfterExit=yes
+          Type=simple
           WorkingDirectory={{ harbor_home }}
-          ExecStart={{ harbor_podman_compose_path.stdout }} -f docker-compose.yml up -d
-          ExecStop={{ harbor_podman_compose_path.stdout }} -f docker-compose.yml down
+          ExecStartPre=-{{ harbor_podman_compose_path.stdout }} -f docker-compose.yml down --remove-orphans
+          ExecStart={{ harbor_podman_compose_path.stdout }} -f docker-compose.yml up --remove-orphans
+          ExecStop={{ harbor_podman_compose_path.stdout }} -f docker-compose.yml down --remove-orphans
           TimeoutStartSec=600
           Restart=on-failure
-          RestartSec=15
+          RestartSec=5s
 
           [Install]
           WantedBy=default.target

@@ -180,7 +180,7 @@
         group: "{{ caddy_proxy_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~caddy-proxy/.config/systemd/user，靠 linger 開機自動起）'
+    - name: '裝 systemd **user** unit（~caddy-proxy/.config/systemd/user，靠 linger 開機自動起）——Type=notify + --sdnotify=conmon + --rm --replace，不再是 Type=oneshot+RemainAfterExit+手動 podman rm；完整理由見 ci-daemon-install.yml 開頭的說明（同一輪調查發現的同一個盲點：oneshot 看不到 podman run -d 返回之後容器自己崩潰）'
       ansible.builtin.copy:
         dest: "/home/{{ caddy_proxy_user }}/.config/systemd/user/caddy-proxy.service"
         owner: "{{ caddy_proxy_user }}"
@@ -192,10 +192,13 @@
           After=network-online.target
 
           [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStartPre=-/usr/bin/podman rm -f caddy-proxy
-          ExecStart=/usr/bin/podman run -d --name caddy-proxy \
+          Type=notify
+          NotifyAccess=all
+          ExecStart=/usr/bin/podman run \
+            --rm \
+            --replace \
+            --name caddy-proxy \
+            --sdnotify=conmon \
             --network slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }} \
             -p {{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }} \
             -p {{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }} \
@@ -205,9 +208,9 @@
             -v {{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro \
             -v {{ caddy_proxy_data_dir }}:/data:z,rw \
             {{ caddy_proxy_image }}
-          ExecStop=/usr/bin/podman stop caddy-proxy
+          ExecStop=/usr/bin/podman stop -t 10 caddy-proxy
           Restart=on-failure
-          RestartSec=15
+          RestartSec=5s
 
           [Install]
           WantedBy=default.target

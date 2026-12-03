@@ -71,7 +71,14 @@ for pair in "$@"; do
   field="${pair%%=*}"
   value="${pair#*=}"
   if [ "$value" = "generate" ]; then
-    value=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
+    # 不能寫成 `tr ... | head -c 32`——head 拿到 32 bytes 就提早關閉讀取端，
+    # 還在寫的 tr 因此收到 SIGPIPE（exit 141），本檔開頭 set -euo pipefail
+    # 的 pipefail 會把這個 141 當成整條管線的退出碼，-e 立刻中止整支腳本。
+    # 改用 process substitution：head 從一個獨立的子行程讀，不是跟 tr 同一條
+    # `|` pipeline，SIGPIPE 不會被 pipefail 量到、也不會觸發 -e。
+    # 這不是理論上的風險——第一次有服務（forgejo-install.yml）真的呼叫到
+    # password=generate 時，在 range VM 上實測踩到過。
+    value=$(head -c 32 < <(tr -dc 'A-Za-z0-9' </dev/urandom))
   fi
   body=$(jq --arg f "$field" --arg v "$value" '. + {($f): $v}' <<<"$body")
 done

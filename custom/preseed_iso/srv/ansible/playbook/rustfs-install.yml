@@ -162,7 +162,7 @@
         group: "{{ rustfs_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~rustfs/.config/systemd/user，靠 linger 開機自動起）'
+    - name: '裝 systemd **user** unit（~rustfs/.config/systemd/user，靠 linger 開機自動起）——Type=notify + --sdnotify=conmon + --rm --replace，不再是 Type=oneshot+RemainAfterExit+手動 podman rm；完整理由見 ci-daemon-install.yml 開頭的說明（同一輪調查發現的同一個盲點：oneshot 看不到 podman run -d 返回之後容器自己崩潰）'
       ansible.builtin.copy:
         dest: "/home/{{ rustfs_user }}/.config/systemd/user/rustfs.service"
         owner: "{{ rustfs_user }}"
@@ -175,10 +175,13 @@
           RequiresMountsFor={{ vm_rustfs_storage_mount_path }}
 
           [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStartPre=-/usr/bin/podman rm -f rustfs
-          ExecStart=/usr/bin/podman run -d --name rustfs \
+          Type=notify
+          NotifyAccess=all
+          ExecStart=/usr/bin/podman run \
+            --rm \
+            --replace \
+            --name rustfs \
+            --sdnotify=conmon \
             --userns=keep-id:uid=10001,gid=10001 \
             -p 127.0.0.1:{{ rustfs_s3_port }}:{{ rustfs_s3_port }} \
             -p 127.0.0.1:{{ rustfs_console_port }}:{{ rustfs_console_port }} \
@@ -189,9 +192,9 @@
             -e RUSTFS_CONSOLE_ADDRESS=0.0.0.0:{{ rustfs_console_port }} \
             -e RUSTFS_CONSOLE_ENABLE=true \
             {{ rustfs_image }}
-          ExecStop=/usr/bin/podman stop rustfs
+          ExecStop=/usr/bin/podman stop -t 10 rustfs
           Restart=on-failure
-          RestartSec=15
+          RestartSec=5s
 
           [Install]
           WantedBy=default.target

@@ -31,3 +31,4 @@ ci_daemon_user: ci-daemon # rootless 專屬系統使用者，容器逃逸拿不�
 # debian.yml 直接渲染，見兩份檔案自己的說明），改一個數字只要改這裡
 # 一個地方，不會有兩處字面值各自維護、忘記同步的風險。
 ci_daemon_buildkit_port: 1234 # 任意挑選的高位埠，不是 buildkit 的任何標準值
+ci_daemon_home: /srv/ci-daemon # bundle 目錄，跟 harbor_home/caddy_proxy_home/openbao_home 同一個命名慣例；目前唯一用途是 {{ ci_daemon_home }}/buildkit-cache，持久化 buildkitd 的 build cache（原本刻意不持久化，見 ci-daemon-install.yml 開頭的說明——改用 Type=notify 的 systemd unit 之後順便補上）

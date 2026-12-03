@@ -143,7 +143,7 @@
         group: "{{ openbao_user }}"
         mode: "0750"
 
-    - name: "裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）——兩個 -v 都帶 :U，加 --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }}（上面現場探測出來的真實值，不是寫死的數字），real-hardware 撞出來並已實機驗證修好的真正 bug：少了這些時，port {{ openbao_api_port }} 的 wait_for 會跑滿 300 秒逾時。根因（直接在 range VM 上用 podman run 前景模式重現、不是看文件猜的）：OpenBao 官方 image 的 Config.User 是空字串（image metadata 層看起來像 root），entrypoint 自己在容器內部才動態切換成非 root 的 openbao 系統使用者；podman 的 :U chown 只看它自己認得到的執行身分——沒有 --user 時就當作 UID 0，對應回『掛載者本人』的 host UID，等於沒 chown——完全不知道 entrypoint 之後還會再 su 進另一個 UID，所以兩個 bind mount 來源一直停留在 host 端 {{ openbao_user }} 自己的擁有權，容器內部真正在跑的那個非 0 UID 讀不到 config.hcl（0640）、寫不進 data（0750），openbao server process 直接 crash。Type=oneshot+RemainAfterExit=yes 的 unit 不會注意到（podman run -d 本身已經成功返回，容器是在那之後才真的崩潰），只有下面的 wait_for 量得到。**不用 --user=0:0 硬逼容器用 root 跑**（即便 rootless namespace 裡的 UID0 不是主機真 root，這仍然違背官方 image 刻意設計成非 root 跑的用意）；也不直接寫死某次手動驗證到的數字——image 版本升級時這組內部帳號完全有可能換掉，所以改成上面幾個 task 每次 install 都現場對著 {{ openbao_image }} 這個已經 pin 住 tag 的 image 真跑一次（借用它自己原本的 entrypoint su-exec 邏輯問出 id -u/-g），--user 永遠用探測到的真實值，不會因為忘記更新一個寫死的數字而悄悄跟實際 image 內容脫鉤。已在 range VM（192.168.0.181）上用同一張 image、同樣的掛載參數、手動補對的 --user 重現驗證：host 端來源確實被 chown 成對應 subuid/subgid 位移後的 host UID/GID，容器內 openbao 能正常讀寫、監聽 8200。"
+    - name: "裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）——兩個 -v 都帶 :U，加 --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }}（上面現場探測出來的真實值，不是寫死的數字），real-hardware 撞出來並已實機驗證修好的真正 bug：少了這些時，port {{ openbao_api_port }} 的 wait_for 會跑滿 300 秒逾時。根因（直接在 range VM 上用 podman run 前景模式重現、不是看文件猜的）：OpenBao 官方 image 的 Config.User 是空字串（image metadata 層看起來像 root），entrypoint 自己在容器內部才動態切換成非 root 的 openbao 系統使用者；podman 的 :U chown 只看它自己認得到的執行身分——沒有 --user 時就當作 UID 0，對應回『掛載者本人』的 host UID，等於沒 chown——完全不知道 entrypoint 之後還會再 su 進另一個 UID，所以兩個 bind mount 來源一直停留在 host 端 {{ openbao_user }} 自己的擁有權，容器內部真正在跑的那個非 0 UID 讀不到 config.hcl（0640）、寫不進 data（0750），openbao server process 直接 crash。Type=oneshot+RemainAfterExit=yes 的 unit 不會注意到（podman run -d 本身已經成功返回，容器是在那之後才真的崩潰），只有下面的 wait_for 量得到。**不用 --user=0:0 硬逼容器用 root 跑**（即便 rootless namespace 裡的 UID0 不是主機真 root，這仍然違背官方 image 刻意設計成非 root 跑的用意）；也不直接寫死某次手動驗證到的數字——image 版本升級時這組內部帳號完全有可能換掉，所以改成上面幾個 task 每次 install 都現場對著 {{ openbao_image }} 這個已經 pin 住 tag 的 image 真跑一次（借用它自己原本的 entrypoint su-exec 邏輯問出 id -u/-g），--user 永遠用探測到的真實值，不會因為忘記更新一個寫死的數字而悄悄跟實際 image 內容脫鉤。已在 range VM（192.168.0.181）上用同一張 image、同樣的掛載參數、手動補對的 --user 重現驗證：host 端來源確實被 chown 成對應 subuid/subgid 位移後的 host UID/GID，容器內 openbao 能正常讀寫、監聽 8200。另外，systemd unit 本身也已經改成 Type=notify + --sdnotify=conmon + --rm --replace，不再是 Type=oneshot+RemainAfterExit+手動 podman rm——完整理由見 ci-daemon-install.yml 開頭的說明（同一輪調查發現的同一個盲點：oneshot 看不到 podman run -d 返回之後容器自己崩潰，這份檔案一開頭那段 '根因' 描述的正是這個盲點導致今天沒被 systemd 自己發現）。"
       ansible.builtin.copy:
         dest: "/home/{{ openbao_user }}/.config/systemd/user/openbao.service"
         owner: "{{ openbao_user }}"
@@ -156,19 +156,22 @@
           RequiresMountsFor={{ openbao_data_mount_path }}
 
           [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStartPre=-/usr/bin/podman rm -f openbao
-          ExecStart=/usr/bin/podman run -d --name openbao \
+          Type=notify
+          NotifyAccess=all
+          ExecStart=/usr/bin/podman run \
+            --rm \
+            --replace \
+            --name openbao \
+            --sdnotify=conmon \
             --user {{ openbao_runtime_uid }}:{{ openbao_runtime_gid }} \
             -p 127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }} \
             -v {{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro,U \
             -v {{ openbao_data_mount_path }}:/openbao/data:z,rw,U \
             {{ openbao_image }} \
             server -config=/openbao/config/config.hcl
-          ExecStop=/usr/bin/podman stop openbao
+          ExecStop=/usr/bin/podman stop -t 10 openbao
           Restart=on-failure
-          RestartSec=15
+          RestartSec=5s
 
           [Install]
           WantedBy=default.target

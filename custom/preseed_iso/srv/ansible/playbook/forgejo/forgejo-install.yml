@@ -425,7 +425,7 @@
         group: "{{ forgejo_user }}"
         mode: "0750"
 
-    - name: '裝 systemd **user** unit（~forgejo/.config/systemd/user，靠 linger 開機自動起）'
+    - name: '裝 systemd **user** unit（~forgejo/.config/systemd/user，靠 linger 開機自動起）——Type=simple、ExecStart 不帶 -d，待遇跟 harbor-install.yml 同一段改動同一個理由，完整說明見該檔案開頭的註解'
       ansible.builtin.copy:
         dest: "/home/{{ forgejo_user }}/.config/systemd/user/forgejo.service"
         owner: "{{ forgejo_user }}"
@@ -437,14 +437,14 @@
           After=network-online.target
 
           [Service]
-          Type=oneshot
-          RemainAfterExit=yes
+          Type=simple
           WorkingDirectory={{ forgejo_home }}
-          ExecStart={{ forgejo_podman_compose_path.stdout }} -f compose.yml up -d
-          ExecStop={{ forgejo_podman_compose_path.stdout }} -f compose.yml down
+          ExecStartPre=-{{ forgejo_podman_compose_path.stdout }} -f compose.yml down --remove-orphans
+          ExecStart={{ forgejo_podman_compose_path.stdout }} -f compose.yml up --remove-orphans
+          ExecStop={{ forgejo_podman_compose_path.stdout }} -f compose.yml down --remove-orphans
           TimeoutStartSec=600
           Restart=on-failure
-          RestartSec=15
+          RestartSec=5s
 
           [Install]
           WantedBy=default.target
