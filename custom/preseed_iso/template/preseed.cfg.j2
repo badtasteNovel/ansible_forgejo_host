@@ -412,6 +412,17 @@ d-i preseed/late_command string \
   mkdir -p /target/srv/harbor-installer-cache; \
   mkdir -p /target/srv/forgejo; \
   mkdir -p /target/srv/podman-svc/images; \
+### /srv/ci-daemon——跟 /srv/harbor-installer-cache、/srv/forgejo 同一個
+### 理由：ansible-navigator 會在容器啟動前先驗證 execution-environment.
+### volume-mounts 每一條 src 路徑真的存在，不存在就直接拒絕啟動（"Source:
+### ... does not exist"）。裝機順序是 harbor → caddy-proxy → openbao →
+### forgejo → rustfs → ci-daemon——ci-daemon 自己的 install playbook 要等
+### 到最後才跑，但 ansible-navigator.yml 的 volume-mounts 清單是全程共用
+### 同一份設定，連裝 Harbor 那一次 ansible-navigator run 都會先驗證這整張
+### 清單，所以 /srv/ci-daemon 必須在任何服務開始裝之前就先存在，不能等
+### ci-daemon-install.yml 自己用 Ansible 的 file 模組建——那個 task 執行
+### 時機已經太晚了。
+  mkdir -p /target/srv/ci-daemon; \
 ### /srv/done/ 專門放下面四個 unit（podman-network/firewall/software-install/
 ### finalizer）各自的完成標記（.done 空檔案，見各自 ConditionPathExists/
 ### ExecStart 的說明）。故意獨立於 /srv/init 之外，不會被 finalizer.sh 的
