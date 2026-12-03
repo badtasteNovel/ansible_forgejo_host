@@ -1,0 +1,442 @@
+---
+# OpenBao 安裝 playbook——跟 caddy-proxy/forgejo/rustfs 一樣，強制功能，沒有
+# 表單分支，每台 VM 都裝。用 ansible-navigator 執行，跑在 VM 自己身上
+# （hosts: localhost, connection: local）。裝機順序排在 caddy-proxy 之後、
+# Forgejo 之前（見 apply.sh 的編排），完整理由見 var/openbao.yaml 開頭的
+# 說明——這支是這整個「帳密集中管理」改造的核心：把 OpenBao 本身架起來
+# （init/unseal/啟用 KV v2），Harbor 已經裝好的 admin/local-robot 密碼也在
+# 這裡完成從臨時值到正式值的交接。**這支刻意不幫 Forgejo/RustFS/ci-daemon
+# 預先生成任何密碼**——那幾個服務需要密碼時，自己呼叫通用的
+# /srv/scripts/encode/openbao.sh（見該腳本自己的說明），不是回頭改這支
+# 檔案；這支只處理「OpenBao 自己」跟「Harbor 的交接」這兩件事，不連帶
+# 知道任何其他服務的密碼需求。
+#
+# 全程以 openbao 這個 rootless 專屬系統使用者的身份跑 podman（容器逃逸
+# 拿不到主機 root，也跟其他五個服務彼此隔離），rootless 使用者設置那段
+# 跟其他服務共用同一份 rootless_podman_user_setup.yml。
+#
+# **單一節點、單一金鑰**：secret_shares=1/secret_threshold=1——跟
+# /var/projects/lg-laravel 的 scripts/tasks/openbao.yaml（k3s 版）同一個
+# 選擇：這是單人維運的 homelab 環境，沒有多人分持金鑰 shard 的需求，複雜化
+# 這一步沒有實際收益。
+#
+# **root_token/unseal_key 是整個系統裡唯一一份「沒有任何上層系統能保護
+# 它」的機密**——OpenBao 還沒開瓶之前，沒辦法拿 OpenBao 自己保護它自己的
+# 開瓶鑰匙，只能靠檔案權限：{{ openbao_secrets_dir }}/init.json，
+# root:root、0600，待遇跟 harbor_secrets_dir 底下 admin-bootstrap-password/
+# robot-secret 這些檔案一致。這能安全成立的前提是：這支 playbook裡「沒有
+# delegate_to」的 task，在 ansible-navigator 的 EE 容器裡其實是用真正的
+# root 身份跑（EE 容器是 apply.sh 這條以 root 身份啟動的鏈路自己
+# `podman run` 出來的，不是 rootless podman，ansible-navigator.yml 的
+# container-options 帶 --user=0——這點已經在 harbor-install.yml 自己寫
+# root:root 0600 的 harbor_secrets_dir 檔案時驗證過，這裡沿用同一個事實，
+# 不是新的假設）。這支自己要讀這個檔案拿 token，就是沒有 delegate_to 的
+# task 直接讀（靠上面這個事實、也靠 {{ openbao_secrets_dir }} 已經明確
+# 列進 ansible-navigator.yml 的 volume-mounts）；Forgejo/RustFS/ci-daemon
+# 不需要自己重複這段邏輯——它們改成呼叫 /srv/scripts/encode/openbao.sh
+# （root:root 0600 的 init.json 由那支腳本自己讀，腳本本身跑在真正的 VM
+# 上，不是 EE 容器裡），這支 playbook 到 OpenBao 自己的 API 一律是
+# delegate_to: ansible_runner_host 的 uri task（EE 容器自己的 network
+# namespace 連不到主機的 loopback，跟其他服務的健康檢查同一個理由）。
+#
+# **跟 Harbor 的雞生蛋問題**：Harbor 必須比這支更早裝（提供 image
+# pull-through cache），但它的 admin/local-robot 密碼現在要給 OpenBao
+# 管。解法見 var/openbao.yaml 開頭的完整說明——harbor-install.yml 自己先
+# 用臨時值把 Harbor 架起來，這支負責「生正式值 → 寫進 KV → 呼叫 Harbor
+# 的密碼變更/robot secret 刷新 API 把臨時值換掉 → 刪掉臨時值檔案」。只有
+# install_harbor=true（本機裝的 Harbor）才會做這整段——外部既有的 Harbor
+# 不是這個專案管理的範圍，它的帳密是 bootstrap-services 表單問出來的，
+# 跟這裡的生成/交接機制無關（apply.sh/openbao.sh 只傳 install_harbor 這
+# 一個布林值，不是帳密本身）。
+#
+# install_harbor/harbor_internal_http_port 是 openbao.sh 用 --extra-vars
+# 傳進來的（跟 harbor.sh 自己組 harbor_port 同一招：grep
+# harbor_runtime_vars.yml），不經過 openbao_runtime_vars.yml——那份檔案
+# 只收「跟 Harbor 完全無關、build time 就確定」的值，見該檔案自己的說明。
+# harbor_internal_http_port 在 install_harbor=false 時不會被傳，下面用到
+# 的地方都包在 when: install_harbor 底下，不會因為這個變數沒定義而噴錯。
+#
+# X-Vault-Token 這個 header 名稱：OpenBao 是 HashiCorp Vault 的 fork，API
+# 相容，沿用同一個 header 名稱（沒有在這台機器上實際驗證過，待遇跟這個
+# 專案其他「查過文件但沒有實機驗證」的假設一致，見下面幾個 uri task）。
+
+- name: '在 VM 上把 OpenBao 架起來（podman，rootless，這個專案的基礎設施帳密集中管理）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/playbook/openbao_runtime_vars.yml
+
+  vars:
+    openbao_addr: "http://127.0.0.1:{{ openbao_api_port }}"
+    harbor_secrets_dir: /srv/harbor/secrets # 跟 harbor-install.yml 自己宣告的同一個路徑，寫死常數——兩支是獨立的 playbook，沒有共用變數的機制，待遇跟 caddy-proxy_home 在 harbor-install.yml/caddy-proxy-install.yml 兩邊各自寫死同一個字串一樣
+    harbor_api_base: "http://127.0.0.1:{{ harbor_internal_http_port | default('') }}/api/v2.0" # harbor_internal_http_port 只有 install_harbor=true 才會被 --extra-vars 傳進來，這裡用 default('') 避免 install_harbor=false 時這個 vars: 區塊本身就先噴 undefined——這個值本身只會在 when: install_harbor 底下的 task 被用到
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 openbao 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ openbao_user }}"
+        rootless_service_dirs:
+          - "{{ openbao_home }}"
+
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: '渲染 config.hcl（raft storage + 明文 TCP listener——tls_disable=1，TLS 統一在之後要用這個 API 的那一側自己處理，OpenBao 現在只對 127.0.0.1 服務，不需要在這裡自己termTLS；disable_mlock=true——rootless podman 沒有 CAP_IPC_LOCK，mlock() 一定失敗，這是容器化部署 Vault/OpenBao 常見的已知取捨，接受「機密可能被換出到 swap」這個風險，跟這個專案一路接受的其他風險等級一致）'
+      ansible.builtin.copy:
+        dest: "{{ openbao_home }}/config.hcl"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_user }}"
+        mode: "0640"
+        content: |
+          listener "tcp" {
+            address     = "0.0.0.0:{{ openbao_api_port }}"
+            tls_disable = 1
+          }
+          storage "raft" {
+            path    = "/openbao/data"
+            node_id = "openbao-0"
+          }
+          disable_mlock = true
+          api_addr      = "{{ openbao_addr }}"
+          cluster_addr  = "https://127.0.0.1:8201"
+
+    - name: 'pull OpenBao image'
+      ansible.builtin.command: podman pull {{ openbao_image }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ openbao_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: '建 ~openbao/.config/systemd/user/（daemon-reload 前要先有目錄）'
+      ansible.builtin.file:
+        path: "/home/{{ openbao_user }}/.config/systemd/user"
+        state: directory
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_user }}"
+        mode: "0750"
+
+    - name: '裝 systemd **user** unit（~openbao/.config/systemd/user，靠 linger 開機自動起）'
+      ansible.builtin.copy:
+        dest: "/home/{{ openbao_user }}/.config/systemd/user/openbao.service"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=OpenBao (rootless podman — this project's infra-credential store)
+          After=network-online.target
+          RequiresMountsFor={{ openbao_data_mount_path }}
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStartPre=-/usr/bin/podman rm -f openbao
+          ExecStart=/usr/bin/podman run -d --name openbao \
+            -p 127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }} \
+            -v {{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro \
+            -v {{ openbao_data_mount_path }}:/openbao/data:z,rw \
+            {{ openbao_image }} \
+            server -config=/openbao/config/config.hcl
+          ExecStop=/usr/bin/podman stop openbao
+          Restart=on-failure
+          RestartSec=15
+
+          [Install]
+          WantedBy=default.target
+
+    - name: 'systemctl --user daemon-reload + enable --now openbao.service'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ openbao_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user enable --now openbao.service
+
+    - name: '確認 OpenBao 真的開始服務了'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ openbao_api_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
+
+    # ────────────────────────── 開瓶：init + unseal ──────────────────────────
+
+    - name: '查 OpenBao 有沒有初始化過（GET /sys/init，未認證即可查）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/sys/init"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      register: openbao_init_check
+
+    - name: '第一次初始化（secret_shares=1/secret_threshold=1，單人維運不需要分持金鑰——理由見本檔案開頭）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/sys/init"
+        method: PUT
+        body_format: json
+        body:
+          secret_shares: 1
+          secret_threshold: 1
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      register: openbao_init_result
+      no_log: true
+      when: not openbao_init_check.json.initialized
+
+    - name: "確保 {{ openbao_secrets_dir }} 存在（上面 rootless_service_dirs 的 recurse chown 已經建過一次，這裡只是 state: directory 的 idempotent 重申，順便確保權限）"
+      ansible.builtin.file:
+        path: "{{ openbao_secrets_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: '把 root_token/unseal_key 寫進本機檔案（root:root、0600——這份機密沒有任何上層系統能保護它，只能靠檔案權限，完整理由見本檔案開頭）'
+      ansible.builtin.copy:
+        dest: "{{ openbao_secrets_dir }}/init.json"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          {"root_token": "{{ openbao_init_result.json.root_token }}", "unseal_key": "{{ openbao_init_result.json.keys_base64[0] }}"}
+      no_log: true
+      when: not openbao_init_check.json.initialized
+
+    - name: '讀回 init.json（不管剛剛是第一次初始化、還是上次已經裝過，都從這份檔案讀，不是直接沿用上面那個 task 的結果——這樣下面的邏輯不用分「剛裝」跟「重跑」兩條路）'
+      ansible.builtin.slurp:
+        src: "{{ openbao_secrets_dir }}/init.json"
+      register: openbao_init_file
+      no_log: true
+
+    - name: '解析 root_token/unseal_key'
+      ansible.builtin.set_fact:
+        openbao_root_token: "{{ (openbao_init_file.content | b64decode | from_json).root_token }}"
+        openbao_unseal_key: "{{ (openbao_init_file.content | b64decode | from_json).unseal_key }}"
+      no_log: true
+
+    - name: '查封存狀態'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/sys/seal-status"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      register: openbao_seal_status
+
+    - name: '解封（容器每次重啟都是 sealed 狀態，這支 playbook 本身也可能是在重啟之後才重跑到這一步）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/sys/unseal"
+        method: PUT
+        body_format: json
+        body:
+          key: "{{ openbao_unseal_key }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: openbao_seal_status.json.sealed
+
+    # ────────────────────────── 啟用 KV v2 ──────────────────────────
+
+    - name: '查現有的 secrets engine mount'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/sys/mounts"
+        headers:
+          X-Vault-Token: "{{ openbao_root_token }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      register: openbao_mounts
+      no_log: true
+
+    - name: '啟用 KV v2（path=secret）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/sys/mounts/secret"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ openbao_root_token }}"
+        body_format: json
+        body:
+          type: kv-v2
+        status_code: [204]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: "'secret/' not in openbao_mounts.json.data"
+
+    # ────────────────────────── 種子：docker hub（存一份，不是權威來源） ──────────────────────────
+
+    - name: '把 docker_account/docker_pat 存進 OpenBao（外部憑證，OpenBao 沒辦法生成，只是存一份備查，見 var/openbao.yaml 的說明）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/secret/data/docker/hub"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ openbao_root_token }}"
+        body_format: json
+        body:
+          data:
+            account: "{{ docker_account }}"
+            pat: "{{ docker_pat }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+
+    # ────────────────────────── Harbor：admin 密碼交接（只有本機裝的 Harbor 才做） ──────────────────────────
+
+    - name: '查 Harbor admin 的臨時密碼檔案還在不在（已經交接過一次，這個檔案就會被下面的 task 刪掉——重跑這支 playbook 不會再做一次交接，OpenBao 的 KV 裡已經是正式值了）'
+      ansible.builtin.stat:
+        path: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
+      register: harbor_admin_bootstrap_stat
+      when: install_harbor | default(false) | bool
+
+    - name: '讀 Harbor admin 的臨時密碼'
+      ansible.builtin.slurp:
+        src: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
+      register: harbor_admin_bootstrap_file
+      no_log: true
+      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
+
+    - name: '生成 Harbor admin 的正式密碼'
+      ansible.builtin.set_fact:
+        harbor_admin_password_new: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
+      no_log: true
+      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
+
+    - name: '把 Harbor admin 正式密碼寫進 OpenBao'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/secret/data/harbor/admin"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ openbao_root_token }}"
+        body_format: json
+        body:
+          data:
+            username: admin
+            password: "{{ harbor_admin_password_new }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
+
+    - name: '呼叫 Harbor「修改自己密碼」API，把臨時值換成 OpenBao 剛生的正式值（admin 的使用者 id 固定是 1——Harbor 內建的本機 admin 帳號，不是我們自己建的）'
+      ansible.builtin.uri:
+        url: "{{ harbor_api_base }}/users/1/password"
+        method: PUT
+        url_username: admin
+        url_password: "{{ harbor_admin_bootstrap_file.content | b64decode }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          old_password: "{{ harbor_admin_bootstrap_file.content | b64decode }}"
+          new_password: "{{ harbor_admin_password_new }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
+
+    - name: '刪掉 Harbor admin 的臨時密碼檔案（交接完成，不留在磁碟上）'
+      ansible.builtin.file:
+        path: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
+        state: absent
+      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
+
+    # ────────────────────────── Harbor：local-robot（push/pull）密碼交接 ──────────────────────────
+
+    - name: '查 Harbor local-robot 的 id/臨時密碼檔案還在不在'
+      ansible.builtin.stat:
+        path: "{{ harbor_secrets_dir }}/{{ item }}"
+      loop:
+        - local-robot-id
+        - local-robot-bootstrap-secret
+      register: harbor_local_robot_stat
+      when: install_harbor | default(false) | bool
+
+    - name: '讀 Harbor local-robot 的 id/臨時密碼'
+      ansible.builtin.slurp:
+        src: "{{ harbor_secrets_dir }}/{{ item }}"
+      loop:
+        - local-robot-id
+        - local-robot-bootstrap-secret
+      register: harbor_local_robot_file
+      no_log: true
+      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | selectattr('item', 'equalto', item) | map(attribute='stat.exists') | first)
+
+    - name: '解析 local-robot id/臨時密碼（slurp 用 loop 註冊，結果是一個 list，這裡拆成兩個獨立的 fact 方便後面引用）'
+      ansible.builtin.set_fact:
+        harbor_local_robot_id: "{{ (harbor_local_robot_file.results | selectattr('item', 'equalto', 'local-robot-id') | first).content | b64decode }}"
+        harbor_local_robot_bootstrap_secret: "{{ (harbor_local_robot_file.results | selectattr('item', 'equalto', 'local-robot-bootstrap-secret') | first).content | b64decode }}"
+      no_log: true
+      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
+
+    - name: '生成 local-robot 的正式密碼'
+      ansible.builtin.set_fact:
+        harbor_local_robot_secret_new: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
+      no_log: true
+      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
+
+    - name: '把 local-robot 正式密碼寫進 OpenBao（account 名稱是寫死常數，不是密碼，一起存方便之後 ci-daemon 一次讀到帳號+密碼）'
+      ansible.builtin.uri:
+        url: "{{ openbao_addr }}/v1/secret/data/harbor/local-robot"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ openbao_root_token }}"
+        body_format: json
+        body:
+          data:
+            account: "robot${{ harbor_local_account }}"
+            secret: "{{ harbor_local_robot_secret_new }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
+
+    - name: '呼叫 Harbor「刷新 robot secret」API，把臨時值換成正式值（PATCH /robots/{robot_id}——用上面 Harbor admin 交接完成之後的正式密碼認證，不是臨時值；這個端點沒有在這台機器上實機驗證過，是讀 Harbor API 文件得到的假設，如果格式不對要回來查 Harbor 版本對應的 swagger）'
+      ansible.builtin.uri:
+        url: "{{ harbor_api_base }}/robots/{{ harbor_local_robot_id }}"
+        method: PATCH
+        url_username: admin
+        url_password: "{{ harbor_admin_password_new | default(omit) }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          secret: "{{ harbor_local_robot_secret_new }}"
+        status_code: [200]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
+
+    - name: '刪掉 Harbor local-robot 的 id/臨時密碼檔案（交接完成）'
+      ansible.builtin.file:
+        path: "{{ harbor_secrets_dir }}/{{ item }}"
+        state: absent
+      loop:
+        - local-robot-id
+        - local-robot-bootstrap-secret
+      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
+
+    # 這裡曾經有「幫 Forgejo/RustFS 預先生成 admin 密碼/access key 寫進
+    # KV」的邏輯——拿掉了，改成 /srv/scripts/encode/openbao.sh（新增的
+    # 通用腳本）這一支，forgejo-install.yml/rustfs-install.yml/
+    # ci-daemon-install.yml 各自在需要的時候自己呼叫，要什麼就現場生什麼。
+    # 這支 playbook（openbao-install.yml）不該連帶知道「forgejo 需要
+    # admin 帳密」這種屬於別的服務的知識——以後每多一個新服務要用 OpenBao
+    # 存密碼，新服務自己呼叫那支腳本就好，不用回頭改這支檔案。Harbor 的
+    # admin/local-robot 交接留在這裡，是因為那是「接管一組已經在跑的臨時
+    # 值」，跟「生一組全新的」性質不同，見本檔案開頭的說明。
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-openbao 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "OpenBao 已就緒，只對 127.0.0.1 服務（不對外曝露，不經過 caddy-proxy）"
+          - "想看任何一個密碼：在 VM 本機跑 sudo /srv/scripts/decode/openbao.sh"
+          - "root_token/unseal_key 存在 {{ openbao_secrets_dir }}/init.json（root-only 可讀）——這是整個系統唯一一份沒有被 OpenBao 自己保護的機密"
+
+    - name: '刪掉 openbao-install.yml（playbook 自己——跑完就沒用了，跟其他服務的 install playbook 同一個理由）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/openbao-install.yml
+        state: absent

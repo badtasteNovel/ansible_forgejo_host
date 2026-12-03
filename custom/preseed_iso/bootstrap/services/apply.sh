@@ -86,7 +86,7 @@ ensure_ee_image
 # 強制功能，沒有條件分支會跳過，但集中建好的理由跟 harbor 一樣：
 # ansible-navigator 驗證的是掛載清單裡*全部*的路徑，不分散到各自 .sh
 # 自己顧自己的比較不會漏。
-mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs
+mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao
 
 # 先宣告成空字串，純粹是給人看的文件（標示「這支腳本最後會用到這個變數」），
 # 不影響行為——harbor_setup 執行完之後會直接覆寫成真正的值，沒有加這行
@@ -102,12 +102,23 @@ harbor_install
 
 harbor_finalize
 
-# forgejo.sh 排在 harbor_finalize 之後——裝機順序是 harbor → caddy →
-# forgejo（見這支檔案開頭的編排說明），這個時間點 caddy-proxy 已經在跑、
-# registries.conf.d mirror 也已經寫好了，forgejo-install.yml 自己內部
-# 處理「渲染 site → reload caddy-proxy → 健康檢查 → 建 admin 帳號」整條
-# 流程，不需要像 harbor 那樣再拆一個 finalize 階段（見 forgejo.sh 自己
-# 的說明）。強制功能，跟 caddy.sh 一樣直接執行、沒有函式包裝。
+# openbao.sh 排在 harbor_finalize 之後、forgejo.sh 之前——裝機順序現在是
+# harbor → caddy-proxy → openbao → forgejo/forgejo-db → rustfs →
+# ci-daemon（見 var/openbao.yaml 開頭的完整說明）。Forgejo/RustFS 的帳密
+# 改成執行期向 OpenBao 現場要，所以 OpenBao 必須排在它們之前；openbao.sh
+# 自己還要完成 Harbor admin/local-robot 密碼從臨時值到正式值的交接，所以
+# 也要排在 harbor_install/harbor_finalize 之後（Harbor 本身要先裝好、
+# 已經有臨時密碼檔案可以讀）。強制功能，跟 caddy.sh 一樣直接執行、沒有
+# 函式包裝。
+"$SCRIPT_DIR/openbao.sh"
+
+# forgejo.sh 排在 openbao.sh 之後——這個時間點 caddy-proxy 已經在跑、
+# registries.conf.d mirror 也已經寫好了，OpenBao 也已經生好
+# forgejo_admin_password 等著被要，forgejo-install.yml 自己內部處理
+# 「向 OpenBao 要密碼 → 渲染 site → reload caddy-proxy → 健康檢查 → 建
+# admin 帳號」整條流程，不需要像 harbor 那樣再拆一個 finalize 階段（見
+# forgejo.sh 自己的說明）。強制功能，跟 caddy.sh 一樣直接執行、沒有函式
+# 包裝。
 "$SCRIPT_DIR/forgejo.sh"
 
 # rustfs.sh 排在最後——RustFS 本身不依賴 Harbor/caddy-proxy/Forgejo 任何
@@ -116,10 +127,15 @@ harbor_finalize
 # 不打擾既有那幾步互相依賴的順序，跟 forgejo.sh 當初接進來的理由一樣。
 "$SCRIPT_DIR/rustfs.sh"
 
+# ci-daemon.sh 排在最後——ci-daemon 不依賴 Harbor/caddy-proxy/Forgejo/
+# RustFS 任何東西，純粹是把新服務接在既有流程最後面，不打擾既有那幾步
+# 互相依賴的順序，跟 rustfs.sh/forgejo.sh 當初接進來的理由一樣。
+"$SCRIPT_DIR/ci-daemon.sh"
+
 echo ""
 echo "全部裝完了："
 if [ "$INSTALL_HARBOR" = "true" ]; then
-  echo "  Harbor：https://${harbor_registry}"
+  echo "  Harbor：https://${harbor_registry}（admin/local-robot 密碼已交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查）"
 else
   echo "  已接上外部 Harbor：${harbor_registry}"
 fi
@@ -132,3 +148,5 @@ echo "  Forgejo：https://${FORGEJO_HOSTNAME}"
 wireguard_cluster_address=$(ip -4 -o addr show dev wg-cluster | grep -oP 'inet \K[0-9.]+')
 echo "  caddy-proxy：https://${wireguard_cluster_address}:${CADDY_PROXY_HTTPS_PORT}"
 echo "  RustFS：https://${RUSTFS_HOSTNAME}"
+echo "  ci-daemon（buildkitd）：tcp://${wireguard_cluster_address}:${CADDY_PROXY_CI_DAEMON_PORT}（buildctl 另外要帶 --tlscacert 指到 caddy-proxy 的本地 CA；只有 wg-cluster 的 peer 能連，見 firewall.sh.j2）"
+echo "  OpenBao：127.0.0.1:${OPENBAO_API_PORT}（不對外曝露，只能在 VM 本機用 sudo /srv/scripts/decode/openbao.sh 查任何密碼）"

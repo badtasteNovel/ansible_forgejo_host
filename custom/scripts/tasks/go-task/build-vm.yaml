@@ -50,30 +50,14 @@ tasks:
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
         preseed_iso_path="$(pwd)/custom/generated/iso/${vm_name}/${vm_name}-preseed.iso"
 
-        # Harbor 的 admin/db 密碼是使用者自己在 .env 裡決定的值（不是自動產生的
-        # 隨機字串）——跟 HYPERVISOR_PASSWORD/WINDOWS_PASSWORD 一樣的慣例，這個
-        # 專案裡 .env 管的是「人自己決定、人自己記得」的密碼，不是程式產生的。
-        # 這裡無條件檢查，不管 vm_form_result 的 is_basic_host（「這台 VM 要當
-        # Harbor 伺服器嗎？」，見 custom/scripts/vm-form/debian/main.go 開頭的
-        # 說明）這題答案是 true 還是 false——harbor.yml.j2/harbor.caddy.j2 這兩個
-        # 樣板本身不管最後用不用得到都會無條件烘焙進 ISO（hostname 要等 VM
-        # 開機後表單才知道，裝機前渲染不到，見 control-panel/debian/debian.yml
-        # 開頭的說明），所以這兩個密碼現在是每次 build 都要填好的必要值，不是
-        # 選用的。is_basic_host 答案真正影響的是要不要去下載 Harbor 的 offline
-        # installer（見 control-panel/debian/debian.yml「Harbor offline
-        # installer」那一段），跟這兩個密碼要不要填是兩件獨立的事。
-        if [ -z "${HARBOR_ADMIN_PASSWORD:-}" ] || [ -z "${HARBOR_DB_PASSWORD:-}" ]; then
-          echo "錯誤：custom/.env 要先填好 HARBOR_ADMIN_PASSWORD / HARBOR_DB_PASSWORD（見 custom/.env.example）——VM 開機後 bootstrap-services 偵測到要在本機裝 Harbor 才會真的用到，但這兩個值現在無條件渲染進 ISO，每次 build 都要先填好" >&2
-          exit 1
-        fi
-
-        # 跟上面 Harbor 那兩個同一個理由——FORGEJO_ADMIN_PASSWORD/FORGEJO_DB_PASSWORD
-        # 現在無條件渲染進 ISO（forgejo_runtime_vars.yml），不是表單選了要裝
-        # Forgejo 才檢查。
-        if [ -z "${FORGEJO_ADMIN_PASSWORD:-}" ] || [ -z "${FORGEJO_DB_PASSWORD:-}" ]; then
-          echo "錯誤：custom/.env 要先填好 FORGEJO_ADMIN_PASSWORD / FORGEJO_DB_PASSWORD（見 custom/.env.example）——VM 開機後 bootstrap-services 選了要裝 Forgejo 才會真的用到，但這兩個值現在無條件渲染進 ISO，每次 build 都要先填好" >&2
-          exit 1
-        fi
+        # Harbor/Forgejo 的 admin 密碼跟各自資料庫密碼現在全部由
+        # harbor-install.yml/forgejo-install.yml 自己在執行期用
+        # ansible.builtin.password 現場生成（admin 密碼之後交給 OpenBao
+        # 接管，db 密碼純內部單一消費者、跟 SECRET_KEY 同一類待遇），不再
+        # 是 `.env` 要填的值——這裡原本有對應的 HARBOR_DB_PASSWORD/
+        # FORGEJO_DB_PASSWORD 檢查，整個拿掉了，不是忘記做。完整理由見
+        # playbook/control-panel/debian/var/harbor.yaml、var/forgejo.yaml、
+        # var/openbao.yaml 開頭的說明。
 
         # 跟上面兩組同一個理由——docker-hub 這個 proxy registry endpoint 是
         # harbor-install.yml 無條件建立的 8 個 proxy project 之一，不是表單
@@ -144,10 +128,11 @@ tasks:
           fi
         fi
 
-        # HARBOR_ADMIN_PASSWORD/HARBOR_DB_PASSWORD 不透過 --extra-vars 傳——那樣
-        # 密碼會整個攤在指令列上，這台機器上任何人跑 ps aux/看 /proc/<pid>/cmdline
-        # 都讀得到。上面 `set -a; source custom/.env; set +a` 已經把整份 .env
-        # 匯出成真正的環境變數了，control-panel/debian/debian.yml 直接用
+        # DOCKER_ACCOUNT/DOCKER_PAT/NAS_*（現在 .env 裡僅存的幾個真正密碼
+        # 等級的值）不透過 --extra-vars 傳——那樣密碼會整個攤在指令列上，
+        # 這台機器上任何人跑 ps aux/看 /proc/<pid>/cmdline 都讀得到。上面
+        # `set -a; source custom/.env; set +a` 已經把整份 .env 匯出成真正
+        # 的環境變數了，control-panel/debian/debian.yml 直接用
         # lookup('env', ...) 讀，跟 hypervisor_password 的做法一致。
         ansible-playbook "$build_path" \
           --extra-vars "iso_path=${iso_path}" \

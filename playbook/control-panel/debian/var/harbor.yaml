@@ -22,12 +22,16 @@ harbor_home: /srv/harbor # bundle 目錄（docker-compose.yml、harbor.yml、cer
 # harbor_version 不在這裡——使用者要求全專案的服務 image/版本號集中宣告
 # 在一個地方，搬到 var/images.yaml 去了，見該檔案開頭的說明。
 harbor_cfg_version: "2.15.0"
-# 跟 hypervisor_password 同一個做法：直接 lookup('env', ...) 讀，不透過
-# --extra-vars 傳——那樣密碼會整個攤在指令列上，ps aux/讀 /proc/<pid>/cmdline
-# 就看得到，這台機器上任何人都讀得到；build-vm.yaml 跑 ansible-playbook 之前
-# 已經 source custom/.env 把整份 .env 匯出成真正的環境變數了，這裡才讀得到。
-harbor_admin_password: "{{ lookup('env', 'HARBOR_ADMIN_PASSWORD') }}" # 只有 bootstrap-services 開機後選了要在本機裝 Harbor 才會真的用到，但 harbor.yml 無條件渲染，所以這兩個密碼現在是每次 build 都要填好的必要值
-harbor_db_password: "{{ lookup('env', 'HARBOR_DB_PASSWORD') }}"
+# harbor_admin_password 不再從這裡（`.env`）來——改成 harbor-install.yml
+# 自己在執行期用 ansible.builtin.password 現場生成一組臨時值，之後交給
+# OpenBao 接管/改成正式值，完整理由見 var/openbao.yaml 開頭的說明。
+#
+# harbor_db_password 不在這裡——使用者指出「沒有安全的事後輪替 API」
+# 跟「不能用程式生成」是兩件不同的事：這組密碼純粹是 Harbor 自己
+# docker-compose 內部 Postgres 用的，只有 Harbor 自己的容器會讀，跟
+# forgejo-install.yml 的 SECRET_KEY 同一類（單一消費者、純內部），沒有
+# 理由要人填在 .env 裡——harbor-install.yml 現在跟 harbor_admin_password
+# 一樣用 ansible.builtin.password 現場生成，整個離開 `.env`。
 # docker-hub 這個 proxy registry endpoint 建立時要帶的憑證——跟上面兩個
 # 密碼同一個理由，無條件必填：proxy_map.json 的 docker-hub 項目是
 # harbor-install.yml 無條件建立的，不是表單選了才建。沒有這組憑證，Harbor
@@ -58,18 +62,25 @@ harbor_local_project_name: local
 # pull 帳號外流只能讀，push 帳號外流才有寫入風險），但確認過這個 project
 # 實際上只有 ci-daemon（跟 Harbor 自己）會碰，沒有另一個只需要唯讀的
 # 獨立消費者，分兩組只是多一組密碼要管，沒有實際安全收益，所以合併成一組、
-# 直接給 push+pull 權限。也不是沿用 mirror-puller 那樣讓 Harbor 自動產生
-# secret、存在 VM 本機 harbor_secrets_dir 底下的做法——這組刻意讓人自己
-# 決定帳號名稱跟密碼、填在 custom/.env 裡（跟 harbor_admin_password 同一個
-# 理由：這組憑證要分發給 VM 以外的消費端用——ci-daemon 之後動工時要用，
-# 不能只能從 VM 本機的檔案讀到）。帳號名稱是 Harbor robot 帳號 name 欄位
-# （實際登入帳號會自動加上 robot$ 前綴，變成 robot$<這裡填的值>，不是這裡
-# 填的字串本身）；密碼直接當 Harbor API RobotCreate.secret 傳進去，讓
-# Harbor 用這組值而不是自動生成——Harbor 對這個欄位的格式要求是 8-128
-# 字元、至少各一個大小寫字母跟數字，custom/.env.example 裡有附上這條規則
-# 的提醒。
-harbor_local_account: "{{ lookup('env', 'PUSH_ACCOUNT') }}"
-harbor_local_password: "{{ lookup('env', 'PUSH_PASSWORD') }}"
+# 直接給 push+pull 權限。
+#
+# **這組密碼現在跟 harbor_admin_password 待遇完全一致，整個離開
+# `.env`**——使用者後來否決了「讓人自己決定、填在 .env」的做法：這組
+# 憑證本來就只給 ci-daemon 用，沒有理由要人手動決定值，跟 admin 密碼
+# 一樣適用同一套生成+交接流程（見 var/openbao.yaml 開頭的完整說明）：
+# harbor-install.yml 先用 ansible.builtin.password 生一組**臨時**
+# secret 建這個 robot 帳號，連同 Harbor 指派的 robot id 一起存進
+# {{ harbor_secrets_dir }}；openbao-install.yml 之後生一組**正式**值寫進
+# OpenBao 的 KV，呼叫 Harbor 的「刷新 robot secret」API（`PATCH
+# /robots/{robot_id}`）把這個 robot 的真實 secret 換成那組值。之後 ci-daemon
+# 要用這組憑證，向 OpenBao 要就有。
+#
+# 帳號名稱不是密碼，沒有「要保密」的理由，維持寫死常數即可——跟
+# robot_name: mirror-puller（harbor-install.yml 自己的 vars:）同一個待遇，
+# 不需要讓人決定、也不需要收進 OpenBao 的生成流程（只有真正的密碼/secret
+# 才需要生成+輪替，帳號名稱本身不是機密）。實際登入帳號會自動加上 robot$
+# 前綴，變成 robot$ci-daemon-push，不是這裡寫的字串本身。
+harbor_local_account: ci-daemon-push
 # 沒有 harbor_hostname 這個變數——這個值現在是開機後 bootstrap-services
 # 表單問出來的（預設值一個合理建議，使用者可以直接改掉），裝機前不知道、
 # 也不需要知道：harbor.yml/harbor.caddy 這兩個樣板現在都是 runtime 才

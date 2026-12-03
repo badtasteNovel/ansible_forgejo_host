@@ -1,0 +1,62 @@
+---
+# OpenBao 相關常數——跟 debian.yml 自己的 vars_files: 串起來。這是第 6 個從
+# k3s 搬進這台 VM 的 podman 服務，裝機順序插在 caddy-proxy 之後、Forgejo 之前
+# （harbor → caddy-proxy → openbao → forgejo/forgejo-db → rustfs →
+# ci-daemon，見 apply.sh 的編排）——原因是 Forgejo/RustFS 之後的帳密都要改成
+# 向 OpenBao 現場要（見 openbao-install.yml 開頭的完整說明），OpenBao 自己
+# 得先存在才行；caddy-proxy 排在它前面單純是因為 caddy-proxy 跟 Harbor 一樣
+# 是更底層的基礎設施（反代/TLS），跟帳密管理無關。
+#
+# OpenBao 跟其他五個服務一樣，是強制功能、沒有表單分支，用同一套 rootless
+# podman + systemd --user + linger 模式架起來。
+#
+# **跟 Harbor 的雞生蛋問題（以及解法）**：Harbor 必須最早裝（提供其他服務
+# image 的 pull-through cache），但 Harbor 自己的 admin 密碼現在要交給
+# OpenBao 管——OpenBao 根本還不存在的時候，Harbor 要怎麼有密碼可以用？解法
+# 是 harbor-install.yml 自己先用 `ansible.builtin.password` 現場生成一組
+# **臨時**密碼（整支 playbook 自己的 API 呼叫、harbor.yml 都先用這組），
+# 寫一份到 `{{ harbor_secrets_dir }}/admin-bootstrap-password`（root:root
+# 0600，跟同一個資料夾裡的 robot-name/robot-secret 待遇一致）。等
+# openbao-install.yml 真正裝起來之後，自己生一組**正式**密碼寫進 OpenBao
+# 的 KV，再讀那份臨時密碼檔案、用 Harbor 的「修改自己密碼」API
+# （`PUT /users/1/password`，old_password=臨時值）把 Harbor 的真實密碼改成
+# OpenBao 剛生的這組——從這一刻起，OpenBao 是唯一知道 Harbor 真實密碼的地方，
+# 那份臨時密碼檔案就被刪掉。完整流程見 openbao-install.yml 自己的說明。
+#
+# Harbor 的 push/pull robot 帳密（PUSH_ACCOUNT/PUSH_PASSWORD，var/harbor.yaml
+# 的 harbor_local_account/harbor_local_password）刻意**不**套用上面這套
+# 生成+交接的流程——這組密碼本來就是人自己選的（var/harbor.yaml 裡有完整
+# 理由），沒有要「生成」的必要，openbao-install.yml 只是把 `.env` 裡這組
+# 既有的值原封不動存一份進 OpenBao 的 KV 當備存查詢（跟 docker_account/
+# docker_pat 同一個待遇——OpenBao 存一份，但不是權威來源、也不會改這兩個值
+# 本身），讓之後 ci-daemon 要用的話，現場向 OpenBao 要就有，不用再透過
+# `.env` 烘焙進 ISO。
+#
+# Forgejo（forgejo_admin_password）/RustFS（rustfs_access_key/secret_key）
+# 則是乾淨的情況——這兩個服務都排在 OpenBao 之後才裝，openbao-install.yml
+# 自己生成這幾個值、寫進 KV，Forgejo/RustFS 的 install playbook 在執行期
+# 現場向 OpenBao 要，從此這幾個值整個離開 `.env`。
+#
+# OpenBao 自己也有同樣性質的「開瓶」問題：第一次 `bao operator init` 會
+# 產生 root_token/unseal_key，這組值沒有任何上層系統能幫忙保護（OpenBao
+# 還沒開瓶，不能拿它自己保護自己的開瓶鑰匙）——這是整個系統裡唯一一份
+# 「只能靠檔案權限保護、沒有任何 vault 替它加密」的機密，寫進
+# {{ openbao_secrets_dir }}/init.json，root:root、0600——跟 Harbor 自己
+# 的 admin-bootstrap-password/robot-secret 同一個待遇（這些檔案都是靠
+# harbor-install.yml/openbao-install.yml 裡「沒有 delegate_to 的 task 在
+# EE 容器裡其實是用真正的 root 身份跑」這個既有事實，才能安全地設成
+# root:root 0600——EE 容器本身是 apply.sh 這條完全以 root 身份執行的鏈路
+# 啟動的，不是 rootless podman，--user=0 在這裡是貨真價實的 root，見
+# openbao-install.yml/harbor-install.yml 自己的說明）。之後任何 playbook
+# （openbao-install.yml 自己、forgejo-install.yml、rustfs-install.yml）要
+# 讀 OpenBao 的內容，一律是「非 delegate_to 的 task 直接讀這個 root:root
+# 檔案拿到 token」+「delegate_to: ansible_runner_host 的 uri task 實際打
+# 127.0.0.1:{{ openbao_api_port }} 的 API」兩段式——前段靠 EE 容器本身是
+# root 身份，後段靠 ansible_runner_host 真正連得到主機的 loopback（EE
+# 容器自己的 network namespace 連不到，跟其他服務的 loopback 健康檢查
+# 同一個理由）。
+openbao_user: openbao # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo/rustfs/ci-daemon 彼此隔離
+openbao_home: /srv/openbao # bundle 目錄（config.hcl、data/ raft storage、secrets/ init.json），跟 harbor_home/caddy_proxy_home 同一個待遇，明確列進 ansible-navigator.yml 的 volume-mounts
+openbao_data_mount_path: /srv/openbao/data # raft storage 持久化目錄，不需要獨立磁碟——KV 裡存的都是密碼/token 這種小文字值，資料量跟 Harbor/RustFS 完全不是同一個量級
+openbao_secrets_dir: /srv/openbao/secrets # init.json（root_token/unseal_key）存這裡，root:root 0600，見本檔案開頭的完整說明
+openbao_api_port: 8200 # OpenBao/Vault 標準 API 埠，只發布在 127.0.0.1，不經過 caddy-proxy 對外曝露——這是管理面機密，不是給人瀏覽器連的服務，存取只透過 Ansible playbook 的 delegate_to 呼叫跟 /srv/scripts/decode/ 底下的腳本（在 VM 本機、要 sudo 才能跑）

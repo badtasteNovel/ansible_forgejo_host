@@ -6,8 +6,13 @@
 # 出來的，build time（渲染這份檔案的當下）根本不存在這個變數可以讀——真正
 # 的值是 apply.sh/forgejo.sh 用 --extra-vars 帶 forgejo_hostname 這個 key
 # 直接傳給 forgejo-install.yml，不經過這份 vars_files 檔案。
-forgejo_admin_password: "{{ forgejo_admin_password }}" # 從 custom/.env 的 FORGEJO_ADMIN_PASSWORD 來，build time 就知道——跟 harbor_admin_password 同一批
-forgejo_db_password: "{{ forgejo_db_password }}" # 從 custom/.env 的 FORGEJO_DB_PASSWORD 來
+# forgejo_admin_password 不在這裡——執行期自己呼叫
+# /srv/scripts/encode/openbao.sh 現場要（第一次呼叫順便生成），見該腳本
+# 跟 var/openbao.yaml 開頭的說明，不需要這支 playbook 知道 OpenBao 自己
+# 的連線細節（路徑/埠號都封裝在那支腳本裡）。forgejo_db_password 也不在
+# 這裡——跟 SECRET_KEY 同一類（單一消費者、純內部），forgejo-install.yml
+# 自己用 ansible.builtin.password 現場生成，不是 build time 就知道的值，
+# 見 var/forgejo.yaml 開頭的說明。
 forgejo_image: "{{ forgejo_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
 forgejo_db_image: "{{ forgejo_db_image }}" # 同上，docker.io/library/postgres
 forgejo_internal_http_port: {{ forgejo_internal_http_port }} # Forgejo 自己只在 127.0.0.1 上講明文 HTTP 的那個埠，不是對外埠

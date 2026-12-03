@@ -216,10 +216,13 @@
     # 的值根本不會被用到、直接丟棄——既保留了「重跑這支 playbook 不會讓
     # 既有 session 失效」這個操作上的方便（不是靠留一份檔案做到的，是靠
     # podman secret 本身的持久性 + 這個 when 條件做到的），也沒有任何明文
-    # 落地。forgejo_db_password 更單純，本來就已經在 forgejo_runtime_vars.yml
-    # （來自 .env）裡，一樣直接用 stdin 餵進去，不落地。要事後讀回這兩個
-    # 值（不是靠記住 .env 裡的密碼，而是真正從 VM 上的 secret store 讀），
-    # 用 task decode:forgejo（custom/scripts/tasks/go-task/decode.yaml）。
+    # 落地。forgejo_db_password 現在也是同一招——跟 SECRET_KEY 一樣用
+    # lookup('password', '/dev/null', ...) 現場生成（原本從 `.env` 讀，
+    # 使用者指出這組密碼純粹是 forgejo-db/forgejo 之間用的單一消費者值，
+    # 跟 SECRET_KEY 沒有理由待遇不同，見 var/forgejo.yaml 開頭的說明），
+    # 一樣直接用 stdin 餵進去，不落地。要事後讀回這兩個值（不是靠記住
+    # `.env` 裡的密碼，而是真正從 VM 上的 secret store 讀），用 task
+    # decode:forgejo（custom/scripts/tasks/go-task/decode.yaml）。
 
     - name: '查 forgejo_secret_key/forgejo_db_password 這兩個 podman secret 是否已經存在（forgejo 自己的 rootless secret store，不是系統層級唯一一份——每個 rootless 使用者各自有自己的）'
       ansible.builtin.command: podman secret exists {{ item }}
@@ -246,10 +249,10 @@
       changed_when: true
       no_log: true
 
-    - name: '建立 forgejo_db_password 這個 podman secret（直接用 stdin 餵值，不落地成檔案——這個值本來就已經在 forgejo_db_password 這個變數裡）'
+    - name: '建立 forgejo_db_password 這個 podman secret（直接用 stdin 餵一個這次現場生成的隨機值，不落地成任何檔案——跟 forgejo_secret_key 同一招，這組密碼純粹是 forgejo-db/forgejo 之間用的，不需要人填在 `.env`，見 var/forgejo.yaml 開頭的說明；已經存在就不會跑到這裡，裡面原本的值完全不受影響）'
       ansible.builtin.command: podman secret create forgejo_db_password -
       args:
-        stdin: "{{ forgejo_db_password }}"
+        stdin: "{{ lookup('password', '/dev/null length=32 chars=ascii_letters,digits') }}"
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ forgejo_user }}"
@@ -515,6 +518,28 @@
       retries: 60
       delay: 5
 
+    # ────────────────────────── 向 OpenBao 要 forgejo_admin_password ──────────────────────────
+    # 這個值不再從 `.env` 來，也不是 openbao-install.yml 預先生成好的——
+    # 這裡自己呼叫通用的 /srv/scripts/encode/openbao.sh（第一次呼叫時現場
+    # 生成、寫進 OpenBao，之後重跑這支 playbook 會直接拿回同一組既有值，
+    # 不會重新生成，見該腳本自己的說明）。這支腳本要用 sudo（讀
+    # root:root 0600 的 init.json），ansible-runner 這個身份有一條窄範圍
+    # 的 sudoers 規則只允許跑這一支腳本（見 preseed.cfg.j2），不需要
+    # become_user，直接在指令裡寫 sudo 就夠。delegate_to: ansible_runner_host
+    # ——這支腳本本來就要跑在真正的 VM 上，不是 EE 容器裡。
+
+    - name: '向 OpenBao 要 forgejo_admin_password（username 固定是 administrator，不需要生成；password 第一次呼叫才會現場生成）'
+      ansible.builtin.command: sudo /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
+      delegate_to: ansible_runner_host
+      register: forgejo_admin_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 forgejo_admin_password'
+      ansible.builtin.set_fact:
+        forgejo_admin_password: "{{ (forgejo_admin_secret.stdout | from_json).password }}"
+      no_log: true
+
     # ────────────────────────── 建第一個 admin 帳號 ──────────────────────────
     # Forgejo/Gitea 沒有「設定檔裡寫一個密碼就自動建好 admin」這種機制
     # （跟 harbor.yml 裡 harbor_admin_password 不一樣）——admin 帳號要用
@@ -523,7 +548,7 @@
     # 錯誤字串（models/user/error.go 的 ErrUserAlreadyExist："user already
     # exists [name: %s]"），不是憑印象猜的。--must-change-password=false
     # ——預設值是 true，第一次登入會被強制要求改密碼，這裡明確關掉，讓
-    # custom/.env 設的這個密碼直接可用，跟 Harbor 的 admin 密碼待遇一致。
+    # OpenBao 現場要到的這個密碼直接可用，跟 Harbor 的 admin 密碼待遇一致。
     # podman exec 直接用 container_name（上面 compose.yml 寫死的
     # "forgejo"），不用另外查 podman-compose 產生的實際容器名稱。
     #
@@ -557,7 +582,7 @@
       ansible.builtin.debug:
         msg:
           - "Forgejo 已就緒：https://{{ forgejo_hostname }}（透過 caddy-proxy 連）"
-          - "admin 帳號：administrator，密碼就是 custom/.env 的 FORGEJO_ADMIN_PASSWORD"
+          - "admin 帳號：administrator，密碼交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
 
     - name: '清掉這支 playbook 自己用過的一次性檔案（forgejo_runtime_vars.yml 裡有明文密碼，用完就刪；forgejo-install.yml 自己也是一次性的，裝完就沒用了——兩個檔案都在 playbook/forgejo/ 這同一層，共用一個 prefix。var/volumes.yaml 故意不在這個清單裡——那個檔案是刻意留著的，見它自己開頭的說明）'
       ansible.builtin.file:

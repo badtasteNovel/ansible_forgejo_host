@@ -4,8 +4,10 @@
 #
 # 沒有 rustfs_hostname 這種東西——這支 playbook 目前完全不碰 caddy-proxy，
 # 兩個埠都只綁 127.0.0.1，見 rustfs-install.yml 開頭的說明。
-rustfs_access_key: "{{ rustfs_access_key }}" # 從 custom/.env 的 RUSTFS_ACCESS_KEY 來，build time 就知道
-rustfs_secret_key: "{{ rustfs_secret_key }}" # 從 custom/.env 的 RUSTFS_SECRET_KEY 來
+# rustfs_access_key/secret_key 不在這裡——執行期自己呼叫
+# /srv/scripts/encode/openbao.sh 現場要（第一次呼叫順便生成），見該腳本
+# 跟 var/openbao.yaml 開頭的說明，不需要這支 playbook 知道 OpenBao 自己
+# 的連線細節。
 rustfs_image: "{{ rustfs_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
 rustfs_user: "{{ rustfs_user }}"
 vm_rustfs_storage_mount_path: "{{ vm_rustfs_storage_mount_path }}"

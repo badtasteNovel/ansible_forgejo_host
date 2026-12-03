@@ -124,6 +124,25 @@
       environment: "{{ rootless_podman_env }}"
       changed_when: true
 
+    # 向 OpenBao 要 rustfs_access_key/secret_key——不再從 .env 來，也不是
+    # openbao-install.yml 預先生成的，這裡自己呼叫通用的
+    # /srv/scripts/encode/openbao.sh（第一次呼叫現場生成、之後重跑直接
+    # 拿回既有值，不會重新生成），跟 forgejo-install.yml 同一招，見該檔案
+    # 跟那支腳本自己的說明。
+
+    - name: '向 OpenBao 要 rustfs_access_key/secret_key'
+      ansible.builtin.command: sudo /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+      delegate_to: ansible_runner_host
+      register: rustfs_root_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 rustfs_access_key/secret_key'
+      ansible.builtin.set_fact:
+        rustfs_access_key: "{{ (rustfs_root_secret.stdout | from_json).access_key }}"
+        rustfs_secret_key: "{{ (rustfs_root_secret.stdout | from_json).secret_key }}"
+      no_log: true
+
     - name: '把 access key/secret key 寫進一個獨立的 env 檔案，不直接寫進 systemd unit 的 ExecStart 指令列——跟這個專案一路的習慣一致（SSHPASS 用環境變數不用 -p、podman login 用 --password-stdin 不用 --password）：ExecStart 這行本身是 ps aux/systemctl status/journalctl 隨便都看得到的東西，密碼放這裡等於明文攤在任何能看到行程列表的人面前；--env-file 指到的這個檔案本身設成 0600、只有 rustfs 自己讀得到，podman 讀完內容直接注入容器環境變數，密碼不會經過任何指令列參數'
       ansible.builtin.copy:
         dest: "/home/{{ rustfs_user }}/.config/rustfs.env"
@@ -205,7 +224,7 @@
         msg:
           - "RustFS 已就緒：https://{{ rustfs_hostname }}:{{ caddy_proxy_https_port }}（web 主控台，WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
           - "S3 API 目前還只綁 127.0.0.1:{{ rustfs_s3_port }}，沒有接反代——S3 SDK/mc 之類的用戶端要連，現階段得自己開一個 SSH port-forward，這是刻意留給之後的範圍，不是漏掉"
-          - "root 帳密就是 custom/.env 的 RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY"
+          - "root 帳密交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
           - "資料存在 {{ vm_rustfs_storage_mount_path }}（bucket 資料夾裝機時就已經建好）"
 
     - name: '刪掉 rustfs-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；故意不刪 rustfs_runtime_vars.yml，萬一之後要加獨立的健康檢查腳本還能讀到裡面的 port 常數，見 harbor-install.yml 結尾的說明）'

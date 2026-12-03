@@ -21,5 +21,9 @@ forgejo_home: /srv/forgejo # 放 compose.yml 跟 systemd unit 的 WorkingDirecto
 # 不在這份檔案裡——使用者要求把全專案所有服務的 image 集中宣告在一個
 # 地方，搬到 var/images.yaml 去了，見該檔案開頭的說明。
 forgejo_internal_http_port: 3100 # Forgejo 自己只在 127.0.0.1 上講明文 HTTP 的內部埠（容器內部固定監聽 3000，這是對外發布到 host loopback 的埠），跟 harbor_internal_http_port 同一個道理，不是對外埠；特意跟 harbor_internal_http_port（meta.json 裡設的值）錯開，避免兩個服務同時安裝時撞埠
-forgejo_admin_password: "{{ lookup('env', 'FORGEJO_ADMIN_PASSWORD') }}" # Forgejo 無論如何都會裝，跟 harbor_admin_password 同一個理由，每次 build 都要填好
-forgejo_db_password: "{{ lookup('env', 'FORGEJO_DB_PASSWORD') }}"
+# forgejo_admin_password 不在這裡——執行期向 OpenBao 要（見
+# var/openbao.yaml 開頭的說明）。forgejo_db_password 也不在這裡——這組
+# 密碼純粹是 forgejo-db（Postgres）跟 forgejo 自己之間用的，跟 SECRET_KEY
+# 同一類（單一消費者、純內部、沒有人需要事後查到這個值），forgejo-install.yml
+# 現在用 ansible.builtin.password 現場生成，跟 SECRET_KEY 待遇完全一致，
+# 不需要人填在 `.env`，也不需要交給 OpenBao。

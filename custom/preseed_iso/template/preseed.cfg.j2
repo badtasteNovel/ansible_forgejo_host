@@ -306,7 +306,7 @@ d-i preseed/late_command string \
   echo '#!/bin/bash' > /target/root/setup-rootless-users.sh; \
   echo 'set -euo pipefail' >> /target/root/setup-rootless-users.sh; \
   echo 'groupadd podman-svc' >> /target/root/setup-rootless-users.sh; \
-  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }}; do' >> /target/root/setup-rootless-users.sh; \
+  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }} {{ ci_daemon_user }} {{ openbao_user }}; do' >> /target/root/setup-rootless-users.sh; \
   echo '  useradd --system --shell /usr/sbin/nologin --create-home --password "*" "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  usermod -aG podman-svc "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  NEXT=$(awk -F: "BEGIN{m=100000}{e=\$2+\$3; if(e>m)m=e}END{print m}" /etc/subuid)' >> /target/root/setup-rootless-users.sh; \
@@ -349,6 +349,16 @@ d-i preseed/late_command string \
   in-target bash /root/setup-rootless-users.sh; \
   rm -f /target/root/setup-rootless-users.sh; \
   echo 'ansible-runner ALL=(%podman-svc) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
+### 第二條規則，窄到只放一支腳本本身（不是整個 /srv/scripts/encode/
+### 目錄，萬一以後這個資料夾多了別的腳本，這條規則不會自動也放行它們）：
+### forgejo-install.yml/rustfs-install.yml/ci-daemon-install.yml 要透過
+### ansible_runner_host 呼叫 /srv/scripts/encode/openbao.sh 跟 OpenBao
+### 要密碼（見 openbao-install.yml 開頭、該腳本自己的說明）——這支腳本要
+### 讀 /srv/openbao/secrets/init.json（root:root 0600），ansible-runner
+### 自己完全沒有、也不該有一般性的 root 權限（上面那條規則只到
+### podman-svc 群組），所以另外加這條，刻意只放行這一個絕對路徑，不是
+### 放寬成整個群組或任意指令。
+  echo 'ansible-runner ALL=(root) NOPASSWD: /srv/scripts/encode/openbao.sh' >> /target/etc/sudoers.d/ansible-runner; \
   chmod 440 /target/etc/sudoers.d/ansible-runner; \
   mkdir -p /target/home/ansible-runner/.ssh; \
   echo 'from="127.0.0.1,10.90.0.0/24",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ ansible_runner_public_key }}' > /target/home/ansible-runner/.ssh/authorized_keys; \

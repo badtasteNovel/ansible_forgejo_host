@@ -1,0 +1,73 @@
+#!/bin/bash
+set -euo pipefail
+
+# 通用的「向 OpenBao 要一組帳密，沒有就現場生成、有就直接回傳既有值」
+# 腳本——forgejo-install.yml/rustfs-install.yml/ci-daemon-install.yml 各自
+# 執行期透過 delegate_to: ansible_runner_host 呼叫這支（sudo 執行），不是
+# 由 openbao-install.yml 一次把每個服務以後會用到的密碼都預先生好。
+#
+# 這樣分開的理由：openbao-install.yml 只負責「把 OpenBao 架起來」這件事
+# 本身（init/unseal/啟用 KV），不應該連帶知道「forgejo 需要 admin
+# 帳密」「rustfs 需要 access/secret key」這種屬於*別的服務*的知識——每多
+# 一個新服務要用 OpenBao 存密碼，只要新服務自己呼叫這支腳本就好，不用
+# 回頭改 openbao-install.yml。openbao-install.yml 現在唯一還留著的「幫
+# 別人生密碼」邏輯是 Harbor 的 admin/local-robot 交接（見該檔案開頭的
+# 說明）——那是因為 Harbor 已經有一組臨時值在跑、需要「交接」而不是單純
+# 「生一組全新的」，跟這支腳本處理的情況本質不同，不適用同一套機制。
+#
+# 冪等（idempotent）——同一個 KV 路徑第二次呼叫不會覆蓋、不會重新生成：
+# 已經存在的帳密代表某個服務已經在用這組值（Forgejo 真的建了這個 admin
+# 帳號、RustFS 容器真的用這組 key 啟動過），事後再換一組新的，服務本身
+# 不會跟著變，只會讓 OpenBao 裡的值跟服務實際在用的值兜不起來。
+#
+# 用法：encode.sh <category>/<key> field=value_or_literal [field=... ...]
+# ——value 填字面上的 "generate" 代表「這個欄位要現場生成一組隨機值」，
+# 不是這個字面字串本身當密碼用；其他字串原封不動當成這個欄位的值（例如
+# forgejo 的 username 固定是 administrator，不需要生成）。
+#
+# 範例：
+#   sudo /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
+#   sudo /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "錯誤：請用 sudo 執行這支程式" >&2
+  exit 1
+fi
+
+if [ "$#" -lt 2 ]; then
+  echo "用法：encode.sh <category>/<key> field=value_or_literal [field=... ...]" >&2
+  exit 1
+fi
+
+kv_path="$1"
+shift
+
+ROOT_TOKEN=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
+BAO_ADDR="http://127.0.0.1:8200"
+
+# 先查這個路徑是不是已經有值——有的話直接印出既有資料、不生成、不覆寫。
+# curl -fsS 在 404（路徑不存在）時會直接失敗（非 0 exit），用 || true 接住，
+# existing 留空字串，往下走「生成新值」那條路。
+existing=$(curl -fsS -H "X-Vault-Token: ${ROOT_TOKEN}" "${BAO_ADDR}/v1/secret/data/${kv_path}" 2>/dev/null) || true
+if [ -n "$existing" ]; then
+  echo "$existing" | jq -c '.data.data'
+  exit 0
+fi
+
+# 組 JSON body：欄位值是 "generate" 的現場生成一組隨機字串（32 字元，
+# 大小寫字母+數字），其他欄位原封不動當字面值用。
+body='{}'
+for pair in "$@"; do
+  field="${pair%%=*}"
+  value="${pair#*=}"
+  if [ "$value" = "generate" ]; then
+    value=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
+  fi
+  body=$(jq --arg f "$field" --arg v "$value" '. + {($f): $v}' <<<"$body")
+done
+
+curl -fsS -H "X-Vault-Token: ${ROOT_TOKEN}" -X POST \
+  -d "{\"data\": ${body}}" \
+  "${BAO_ADDR}/v1/secret/data/${kv_path}" >/dev/null
+
+echo "$body"

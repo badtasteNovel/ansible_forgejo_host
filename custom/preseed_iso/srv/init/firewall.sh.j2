@@ -114,6 +114,17 @@ ufw allow from {{ wireguard_basic_peer_subnet }} to any port {{ caddy_proxy_inte
 {% endif %}
 ufw allow from {{ lan_subnet }} to any port {{ caddy_proxy_internal_http_port }} proto tcp
 
+# ci-daemon（buildkitd）專用的埠——跟上面 443/80 那組不一樣，刻意只放行
+# {{ wireguard_cluster_peer_subnet }}（wg-cluster，10.105.0.0/24）這一個
+# 來源，不像 caddy-proxy 其他服務那樣額外對 wg-basic/LAN 開放：這個埠的
+# 信任模型就是「10.105.0.0/24 本身即信任邊界」（之後 k3s cluster 會是這個
+# 子網的 WireGuard peer），見 var/ci-daemon.yaml 開頭的完整說明，沒有應用層
+# 的 token 驗證，所以這一條 ufw 規則本身就是唯一的存取控制，故意比其他
+# 服務更窄，不是漏寫。不需要對應的 nat REDIRECT——
+# {{ caddy_proxy_ci_daemon_port }} 本身已經是 >1024 的高位埠，caddy-proxy
+# 的 podman -p 直接發布這個號碼，沒有 443→8443 那種特權埠轉換需求。
+ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ caddy_proxy_ci_daemon_port }} proto tcp
+
 # ansible-builder-network（10.90.0.0/24，ansible-navigator 執行 playbook
 # 時的 EE 容器用，見 ansible-navigator.yml container-options，取代原本的
 # --network=host）開放連到 caddy-proxy 實際監聽的那個 port——目前唯一的
@@ -141,6 +152,7 @@ ufw allow from {{ lan_subnet }} to any port {{ caddy_proxy_internal_http_port }}
 # 一次補齊、不是只為了這次撞到的健康檢查開。
 ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }} port {{ caddy_proxy_internal_port }} proto tcp
 ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }} port {{ caddy_proxy_internal_http_port }} proto tcp
+ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }} port {{ caddy_proxy_ci_daemon_port }} proto tcp
 {% if is_basic_host %}
 ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_proxy_internal_port }} proto tcp
 ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_proxy_internal_http_port }} proto tcp

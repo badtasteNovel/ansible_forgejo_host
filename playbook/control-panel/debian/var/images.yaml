@@ -34,3 +34,5 @@ forgejo_db_image: "docker.io/library/postgres:18.6" # 使用者指定要這個�
 caddy_proxy_image: "docker.io/library/caddy:2.9" # 沒有實機跑過，版本號先寫一個目前（撰寫這份檔案時）合理的穩定版，之後有需要再調整——原本直接寫死在 caddy-proxy-install.yml 自己的 vars: 區塊裡，沒有走任何 var/*.yaml，搬過來這裡統一管理
 harbor_version: v2.15.4 # 下次要裝成什麼版本；跟 harbor_cfg_version 的 x.y.0 對應關係見 harbor.yml.j2 自己的註解——原本留在 var/harbor.yaml，後來決定版本號一律集中管理，搬過來這裡
 rustfs_image: "docker.io/rustfs/rustfs:1.0.7" # 直接查 Docker Hub API 現場確認過存在，撰寫這份檔案當下的最新穩定版（也是 latest 指到的版本）
+ci_daemon_image: "docker.io/moby/buildkit:v0.32.2-rootless" # 跟 /var/projects/lg-laravel 的 k3s 版 ci-daemon（deploy/helm/infra/ci-daemon/values.yaml 的 buildkitVersion）用同一個版本號，沿用同一顆已經驗證過的 rootless image，不是重新挑版本
+openbao_image: "docker.io/openbao/openbao:2.4.1" # 沒有實機跑過，版本號先寫一個目前（撰寫這份檔案時）合理的穩定版，待遇跟 caddy_proxy_image 當初的情況一樣——之後有需要再調整

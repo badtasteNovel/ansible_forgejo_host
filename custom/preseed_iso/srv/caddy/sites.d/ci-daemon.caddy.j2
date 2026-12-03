@@ -1,0 +1,50 @@
+# ci-daemon（buildkitd）的 site 設定——跟 harbor.caddy.j2/forgejo.caddy.j2
+# 長得像（都是 .j2），但渲染時機不一樣：harbor/forgejo 那兩份要等 VM 開機
+# 後，表單填了 harbor_hostname/forgejo_hostname 才知道值，只能留著 .j2
+# 等各自的 xxx-install.yml 在 VM 上現場渲染；ci-daemon 完全沒有「要等表單」
+# 的值（沒有 hostname 這種給人看的東西——k3s cluster 的 buildctl client
+# 連的是固定的 IP:port，不是 hostname），{{ caddy_proxy_ci_daemon_port }}/
+# {{ caddy_proxy_loopback_gateway }}/{{ ci_daemon_buildkit_port }} 全部
+# build time 就確定，所以直接由 control-panel/debian/debian.yml 在裝機前
+# 渲染成同名、無 .j2 的正式檔案，跟著 ISO 一起進去——VM 開機後看到的就已經
+# 是渲染完成的檔案，ci-daemon-install.yml 完全不用管這個檔案的存在（不像
+# rustfs-install.yml 還要自己渲染/刪除 rustfs.caddy.j2）。這三個值的單一
+# 源頭分別是 var/caddy-proxy.yaml（前兩個）跟 var/ci-daemon.yaml（第三個），
+# 不要繞過這份檔案直接改別處的字面值。
+#
+# 不走 hostname 分流（不像 443 上那幾個服務用 Host header 決定轉去哪個
+# 後端）——這個 site 綁在自己獨立的埠（{{ caddy_proxy_ci_daemon_port }}），
+# 整台 VM 只有 wg-cluster（10.105.0.0/24）能連到這個埠（見
+# firewall.sh.j2），同一個埠上不會有其他服務混進來，不需要再用 hostname
+# 區分，也因此不會跟 catch-all.caddy/force-https.caddy 那組「沒有
+# hostname 的位址互相搶 default TLS 自動化政策」的衝突扯上關係——那個衝突
+# 只發生在同一個埠、同一群「沒宣告名字」的位址之間，這裡是完全獨立的另一個
+# 埠。
+#
+# tls internal：跟 harbor.caddy/forgejo.caddy/rustfs.caddy 共用同一張
+# Caddy 自己內建的本地 CA（見 Caddyfile 的 storage file_system 設定）——
+# k3s 那邊的 buildctl client 要連這個埠，得信任同一張 CA（跟連 Harbor
+# registry 待遇一樣）。
+#
+# reverse_proxy 目標是 {{ caddy_proxy_loopback_gateway }}:{{ ci_daemon_buildkit_port }}
+# ——跟 harbor.caddy/rustfs.caddy 同一個理由（見這兩份檔案自己的完整
+# 說明）：caddy-proxy 用 slirp4netns:allow_host_loopback=true,cidr=
+# {{ caddy_proxy_loopback_cidr }}（見 caddy-proxy-install.yml 自己的
+# 說明），{{ caddy_proxy_loopback_gateway }} 是這個 cidr 算出來的固定
+# gateway 位址，連這個位址等於連主機的 loopback；
+# {{ ci_daemon_buildkit_port }} 是 ci-daemon-install.yml 裡 buildkitd
+# 自己發布到 127.0.0.1 的那個埠。
+#
+# h2c:// scheme——buildkitd 講的是 gRPC（HTTP/2），不是一般的 HTTP/1.1
+# REST；h2c 明確告訴 Caddy 用明文（沒有 TLS）的 HTTP/2 去連這個後端，不是
+# 一般的 h1 reverse_proxy。client 端（buildctl）連 Caddy 這一側一樣是走
+# 完整 TLS（tls internal 簽發的憑證），只有 Caddy → buildkitd 這一段
+# loopback 是明文——跟其他三個服務「TLS 在 Caddy 終止，後端只講明文 HTTP」
+# 的模式完全一致，只是協定從 HTTP/1.1 換成 HTTP/2。還沒有拿真正的 buildctl
+# client 實機驗證過這條路徑（Caddy 反代 gRPC 到一個明文 h2c 後端，理論上
+# Caddy 官方支援，但這個專案裡從來沒有任何服務是 gRPC，這是第一次），之後
+# k3s cluster 真的接上來時要留意。
+:{{ caddy_proxy_ci_daemon_port }} {
+	tls internal
+	reverse_proxy h2c://{{ caddy_proxy_loopback_gateway }}:{{ ci_daemon_buildkit_port }}
+}

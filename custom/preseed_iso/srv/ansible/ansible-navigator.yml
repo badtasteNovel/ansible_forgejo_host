@@ -205,6 +205,12 @@ ansible-navigator:
       - src: /home/rustfs
         dest: /home/rustfs
         options: rw
+      - src: /home/ci-daemon
+        dest: /home/ci-daemon
+        options: rw
+      - src: /home/openbao
+        dest: /home/openbao
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
       # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/
@@ -301,6 +307,9 @@ ansible-navigator:
         options: rw
       - src: /srv/forgejo
         dest: /srv/forgejo
+        options: rw
+      - src: /srv/openbao
+        dest: /srv/openbao
         options: rw
       # 原本這裡還有 /var/lib/harbor（vm_harbor_mount_path，Harbor 的持久
       # 資料卷，FHS 慣例路徑，不是放在 /srv 底下的東西）——現在整條拿掉了。

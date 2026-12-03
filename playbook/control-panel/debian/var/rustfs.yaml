@@ -49,16 +49,10 @@ nas_host: "{{ lookup('env', 'NAS_HOST') }}"
 nas_username: "{{ lookup('env', 'NAS_USERNAME') }}"
 nas_password: "{{ lookup('env', 'NAS_PASSWORD') }}"
 # RustFS 容器的 root 帳密（S3 API + web 主控台共用同一組，MinIO 的
-# MINIO_ROOT_USER/MINIO_ROOT_PASSWORD 同款設計）——跟 harbor_admin_password
-# 同一個做法，直接 lookup('env', ...) 讀，不透過 --extra-vars 傳（避免密碼
-# 攤在 ps aux/讀 /proc/<pid>/cmdline 就看得到的指令列上）；build-vm.yaml 跑
-# ansible-playbook 之前已經 source custom/.env 把整份 .env 匯出成真正的
-# 環境變數了，這裡才讀得到。rustfs-install.yml 無條件渲染/無條件安裝
-# RustFS（跟 caddy-proxy 同一級，不是表單選了才裝），所以這兩個值也是
-# 每次 build 都要填好的必要值，跟 harbor_admin_password/forgejo_admin_password
-# 待遇一致。
-rustfs_access_key: "{{ lookup('env', 'RUSTFS_ACCESS_KEY') }}"
-rustfs_secret_key: "{{ lookup('env', 'RUSTFS_SECRET_KEY') }}"
+# MINIO_ROOT_USER/MINIO_ROOT_PASSWORD 同款設計）——不再從 `.env` 來，跟
+# forgejo_admin_password 同一個待遇：openbao-install.yml 現場生成、寫進
+# OpenBao 的 KV，這支 playbook 執行期向它要，完整理由見 var/openbao.yaml
+# 開頭的說明。
 # 跟 harbor_meta（var/harbor.yaml）同一個手法：lookup('file')+from_yaml 讀
 # custom/preseed_iso/srv/ansible/playbook/forgejo/var/volumes.yaml 的內容——
 # 不是真的共用同一份檔案（debian.yml 跑在控制端，那份檔案是裝機後才存在於

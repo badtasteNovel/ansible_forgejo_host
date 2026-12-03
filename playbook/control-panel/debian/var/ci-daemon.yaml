@@ -1,0 +1,33 @@
+---
+# ci-daemon 相關常數——跟 debian.yml 自己的 vars_files: 串起來。這是第五個
+# 從 k3s 搬進這台 VM 的 podman 服務（harbor → caddy-proxy → forgejo →
+# rustfs → ci-daemon，見 CLAUDE.md 的說明）。跟 Harbor 不一樣，這支是強制
+# 功能，沒有「要不要裝」的表單分支，跟 caddy-proxy/forgejo/rustfs 同一級。
+#
+# ci-daemon 在 k3s 版本（/var/projects/lg-laravel 的 deploy/helm/infra/
+# ci-daemon）其實就是常駐的 rootless buildkitd（moby/buildkit），讓
+# argo-ci 的 buildctl client 連上去做實際的 image 建置。這裡原樣沿用同一個
+# 角色，只是把「跑在哪裡」換成這台 VM 自己的 rootless podman，跟
+# harbor/caddy-proxy/forgejo/rustfs 待遇一致。
+#
+# 信任模型刻意選了最簡單的一種，不是疏漏：k3s cluster 之後會變成
+# wg-cluster（10.105.0.0/24）的 WireGuard peer（跟現在 Windows/WSL2 加入
+# 的方式一樣，見 playbook/windows/add-peer.yml），buildctl 連這個服務的
+# 流量一定來自這個子網——所以直接拿 10.105.0.0/24 本身當信任邊界，靠
+# firewall.sh.j2 的 ufw 規則擋，不另外設計 bearer token/rotate 這種應用層
+# 的身份機制（討論過 token+自助 rotate+救援腳本的完整設計，使用者後來
+# 否決了——多一個獨立於 podman/k3s 之外的常駐 process 去管 token 狀態，
+# 維護成本不值得，10.105.0.0/24 這個邊界已經足夠嚴格）。
+ci_daemon_user: ci-daemon # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo/rustfs 彼此隔離
+# buildkitd 自己的 gRPC 埠，只發布在這台 VM 的 127.0.0.1（見
+# ci-daemon-install.yml），只有 caddy-proxy 容器透過 slirp4netns 的
+# loopback gateway（10.80.0.2，見 var/caddy-proxy.yaml）摸得到，不直接對
+# 任何網段開放，跟 caddy_proxy_ci_daemon_port（真正對 wg-cluster 開放的
+# 那個埠，見 var/caddy-proxy.yaml）是兩個不同層級的東西，不要混在一起改。
+# 這裡集中宣告、不是分別寫死在 ci-daemon-install.yml 跟
+# sites.d/ci-daemon.caddy.j2 兩個地方——這兩份檔案都要等裝機前（build
+# time）才會被 Ansible 填值（ci-daemon-install.yml 透過
+# ci_daemon_runtime_vars.yml.j2、sites.d/ci-daemon.caddy.j2 由
+# debian.yml 直接渲染，見兩份檔案自己的說明），改一個數字只要改這裡
+# 一個地方，不會有兩處字面值各自維護、忘記同步的風險。
+ci_daemon_buildkit_port: 1234 # 任意挑選的高位埠，不是 buildkit 的任何標準值

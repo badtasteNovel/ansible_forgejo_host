@@ -33,14 +33,12 @@ tasks:
         source custom/.env
         set +a
 
-        # HYPERVISOR_* 不需要（is_dev 的 playbook 分支完全不會用到），但
-        # HARBOR_ADMIN_PASSWORD/HARBOR_DB_PASSWORD 還是要——harbor.yml 不管
-        # is_dev 是不是 true 都無條件渲染進 ISO，跟 build:debian 檢查的理由
-        # 完全一樣（見 build-vm.yaml 同一段檢查）。
-        if [ -z "${HARBOR_ADMIN_PASSWORD:-}" ] || [ -z "${HARBOR_DB_PASSWORD:-}" ]; then
-          echo "錯誤：custom/.env 要先填好 HARBOR_ADMIN_PASSWORD / HARBOR_DB_PASSWORD（見 custom/.env.example）——harbor.yml 無條件渲染進 ISO，即使是 is_dev 的靶場也要填" >&2
-          exit 1
-        fi
+        # HYPERVISOR_* 不需要（is_dev 的 playbook 分支完全不會用到）。
+        # HARBOR_ADMIN_PASSWORD/HARBOR_DB_PASSWORD 都不在這裡檢查——兩個
+        # 都已經整個離開 `.env`，改成 harbor-install.yml 執行期用
+        # ansible.builtin.password 現場生成（admin 密碼之後交給 OpenBao
+        # 接管），見 playbook/control-panel/debian/var/harbor.yaml、
+        # var/openbao.yaml 開頭的說明。
 
         # 跟上面同一個理由——docker-hub 這個 proxy registry endpoint 無條件
         # 建立，即使是 is_dev 的靶場也要填，不然 Harbor 只能匿名拉 Docker Hub。

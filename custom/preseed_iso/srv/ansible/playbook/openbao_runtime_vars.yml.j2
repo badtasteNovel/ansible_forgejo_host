@@ -1,0 +1,24 @@
+# openbao-install.yml 要用的值——裝機前在控制節點就全部知道，這裡整份渲染好
+# 注入 ISO，openbao-install.yml 用 vars_files 讀這個檔案，不用自己猜/寫死。
+# 跟 harbor_runtime_vars.yml 同一個道理，平放在 playbook/ 底下，沒有自己的
+# 子目錄——openbao-install.yml 沒有額外的共用 fragment 需要靠子目錄路徑才能
+# 被 ansible-runner 自動掛進去，見 CLAUDE.md 裡 forgejo-install.yml 那條
+# 踩過的坑。
+openbao_user: "{{ openbao_user }}"
+openbao_image: "{{ openbao_image }}" # 完整 registry/repo:tag，來自 var/images.yaml（全專案服務 image 集中宣告處，見該檔案開頭的說明）
+openbao_data_mount_path: "{{ openbao_data_mount_path }}"
+openbao_secrets_dir: "{{ openbao_secrets_dir }}"
+openbao_api_port: {{ openbao_api_port }}
+# docker_account/docker_pat：這組是外部憑證（Docker Hub PAT），OpenBao沒辦法
+# 「生成」別人家的憑證，openbao-install.yml 只是把這裡的既有值原封不動存一份
+# 進 OpenBao 的 KV 當備存查詢（不是權威來源），完整理由見 var/openbao.yaml
+# 開頭的說明。從 custom/.env 來，build time 就知道。
+docker_account: "{{ docker_account }}"
+docker_pat: "{{ docker_pat }}"
+# harbor_local_account 不是密碼，寫死常數（ci-daemon-push），build time
+# 就知道——這份檔案帶這個值只是方便 openbao-install.yml 寫 KV 時知道帳號
+# 名稱該填什麼，不涉及任何密碼。harbor_local_password 不在這裡——跟
+# harbor_admin_password 同一個待遇，openbao-install.yml 自己在執行期讀
+# harbor-install.yml 留下的臨時密碼檔案，不是 build time 就知道的東西，
+# 見 var/harbor.yaml 開頭的說明。
+harbor_local_account: "{{ harbor_local_account }}"

@@ -47,6 +47,8 @@
     - var/caddy-proxy.yaml
     - var/forgejo.yaml
     - var/rustfs.yaml
+    - var/ci-daemon.yaml
+    - var/openbao.yaml
     - var/wireguard.yaml
     - var/images.yaml # 全專案服務 image 的集中宣告處，見該檔案自己開頭的說明（範圍只收這個專案自己能選版本的服務 image，EE base image/Harbor 自己綁死的子 image 不在內）
     - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml" # CPU/記憶體/磁碟大小，依 hardware_profile 動態選擇 dev 還是 production 這兩份檔案之一（見該目錄下兩份檔案開頭的說明）；task build:debian 用 gum choose 現場問、預設 dev，經 --extra-vars 傳進來，沒傳就照這裡的 default 落在 dev
@@ -253,21 +255,12 @@
           NAS 上實際存在的 share 名稱，改好 nas_path 再重新 build。
       when: use_nas | bool and nas_probe_result is defined and nas_probe_result.rc != 0
 
-    - name: '確認 custom/.env 的 PUSH_ACCOUNT/PUSH_PASSWORD 符合 Harbor 自己的格式要求——Harbor 的 robot CreateRobot API 在呼叫當下才驗證這兩個值（name 用 ^[a-z0-9]+(?:[._-][a-z0-9]+)*$ 這條 regex，不合法直接 400；secret 的 8-128 字元/大小寫字母各一個/數字一個這條規則只在「改密碼」那個 PUT API 上強制驗證，CreateRobot 本身不驗證，但既然這組密碼是人填的固定值、不是 Harbor 自動生成，這裡仍然先擋掉格式錯誤，不要等開機跑 harbor-install.yml 才在 VM 上被 Harbor 拒絕——harbor_local_account/harbor_local_password 的 regex 跟驗證時機是直接讀 Harbor 原始碼 src/server/v2.0/handler/robot.go 的 validateName()/IsValidSec() 確認過的，不是猜的）'
-      ansible.builtin.assert:
-        that:
-          - harbor_local_account is regex('^[a-z0-9]+([._-][a-z0-9]+)*$')
-          - harbor_local_password | length >= 8
-          - harbor_local_password | length <= 128
-          - harbor_local_password is regex('[A-Z]')
-          - harbor_local_password is regex('[a-z]')
-          - harbor_local_password is regex('[0-9]')
-        fail_msg: >-
-          custom/.env 的 PUSH_ACCOUNT 必須全小寫，只能用 a-z0-9，中間可以用單個
-          . _ - 當分隔符（不能開頭/結尾/連續兩個）；PUSH_PASSWORD 必須是
-          8-128 字元，且至少各含一個大寫字母、小寫字母、數字——這是 Harbor
-          robot 帳號 API 自己的格式要求，不符合會在開機跑 harbor-install.yml
-          時被 Harbor 拒絕（HTTP 400），而不是在這裡先失敗
+    # 這裡曾經有一個驗證 custom/.env 的 PUSH_ACCOUNT/PUSH_PASSWORD 格式的
+    # task——harbor_local_account/harbor_local_password 現在整個離開
+    # `.env`（帳號是寫死常數 ci-daemon-push，密碼是 harbor-install.yml
+    # 執行期用 ansible.builtin.password 現場生成的臨時值，見
+    # var/openbao.yaml 開頭的說明），不再是人填的值，這個驗證因此整個
+    # 失去存在理由，直接刪掉，不是遺漏。
 
     - name: '確保 custom/generated/keys/、custom/generated/preseed/、custom/generated/iso/ 目錄存在'
       ansible.builtin.file:
@@ -522,6 +515,24 @@
         dest: "{{ preseed_srv_output_dir }}/ansible/playbook/rustfs_runtime_vars.yml"
         mode: "0600"
 
+    - name: '渲染 ci_daemon_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 ci-daemon-install.yml playbook 要用的少數幾個值——image tag、埠號這種），跟 rustfs_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/，不是像 forgejo 那樣開一個子目錄（ci-daemon-install.yml 目前沒有額外的共用 fragment 需要靠子目錄路徑才能被 ansible-runner 自動掛進去，見 CLAUDE.md 裡 forgejo-install.yml 那條踩過的坑）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/ci_daemon_runtime_vars.yml.j2"
+        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/ci_daemon_runtime_vars.yml"
+        mode: "0600"
+
+    - name: '渲染 ci-daemon.caddy（caddy-proxy 的 site 設定）——跟 harbor.caddy.j2/forgejo.caddy.j2 不一樣，這份故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：ci-daemon 沒有任何表單才問得到的值（沒有 hostname，見該樣板開頭的說明），裝機前就能算出完整內容，沒有理由多等一輪'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/ci-daemon.caddy.j2"
+        dest: "{{ preseed_srv_output_dir }}/caddy/sites.d/ci-daemon.caddy"
+        mode: "0644"
+
+    - name: '渲染 openbao_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 openbao-install.yml playbook 要用的少數幾個值——image tag、埠號、docker/harbor 的既有憑證這種），跟 rustfs_runtime_vars.yml/ci_daemon_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/，不是像 forgejo 那樣開一個子目錄'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/openbao_runtime_vars.yml.j2"
+        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/openbao_runtime_vars.yml"
+        mode: "0600"
+
     - name: '渲染 rclone-setup.sh（late_command 直接呼叫，裝機當下把 /etc/rclone/rclone.conf 寫好——跟 firewall.sh.j2 一樣需要 vars，不能只靠上面「整個 srv/ 資料夾」那個 copy task。use_nas 為 true 用 nas_host/nas_username/nas_password 寫 NAS 的 SMB 設定、密碼用 rclone obscure 處理過才寫進去；為 false 寫本機 local backend，改同步到 vm_rustfs_endpoint_mount_path——見該樣板開頭的完整說明）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/rclone-setup.sh.j2"
@@ -537,6 +548,9 @@
         - ansible/playbook/harbor_runtime_vars.yml.j2
         - ansible/playbook/forgejo/forgejo_runtime_vars.yml.j2
         - ansible/playbook/rustfs_runtime_vars.yml.j2
+        - ansible/playbook/ci_daemon_runtime_vars.yml.j2
+        - caddy/sites.d/ci-daemon.caddy.j2
+        - ansible/playbook/openbao_runtime_vars.yml.j2
         - init/firewall.sh.j2
         - init/rclone-setup.sh.j2
 
@@ -682,4 +696,4 @@
       ansible.builtin.debug:
         msg:
           - "6. VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要在本機裝 Harbor 還是接一個已經存在的外部 Harbor，這支程式會自己檢查 /srv/harbor/offline-installer/ 存不存在來決定，不會再互動問一次（答案就是你剛剛在這次 build 的表單裡選的「要不要當 Harbor 伺服器」）；裝好/接上之後才會接著裝 caddy-proxy（caddy-proxy 本身是強制功能，但要等這支程式把 Harbor 這塊決定完才會真的執行安裝，這樣 caddy-proxy 自己要拉的 image 才吃得到 Harbor 的 pull-through cache）。"
-          - "   本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，admin 密碼就是 custom/.env 的 HARBOR_ADMIN_PASSWORD）——這個值現在是開機後才決定，裝機前不知道。caddy-proxy 現在同時接 WireGuard 隧道跟同一個 LAN 網段（見 firewall.sh.j2），但兩種情況都沒有自動 DNS：連線端自己的 hosts 檔案要先加一行指到正確的 IP——走 WireGuard 的指到 {{ wireguard_cluster_vm_address }}，純 LAN 直連的指到這台 VM 當下的 LAN IP（DHCP 動態的，開機後才知道），名字都填表單當時選的那個。"
+          - "   本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，admin 密碼交給 OpenBao 管，裝完之後 VM 本機 sudo /srv/scripts/decode/openbao.sh 查）——這個值現在是開機後才決定，裝機前不知道。caddy-proxy 現在同時接 WireGuard 隧道跟同一個 LAN 網段（見 firewall.sh.j2），但兩種情況都沒有自動 DNS：連線端自己的 hosts 檔案要先加一行指到正確的 IP——走 WireGuard 的指到 {{ wireguard_cluster_vm_address }}，純 LAN 直連的指到這台 VM 當下的 LAN IP（DHCP 動態的，開機後才知道），名字都填表單當時選的那個。"
