@@ -539,6 +539,13 @@
     # 密碼現在交給 OpenBao 管，完整理由跟最終設計見下面渲染 nas-clone 那個
     # task、preseed.cfg.j2 裡 rclone-backup.service 那段的說明。
 
+    - name: "確保 {{ preseed_usr_local_bin_output_dir }} 存在（ansible.builtin.template 不會自動建缺少的上層目錄，實測確認過——跟 harbor_secrets_dir 那個 copy task 需要先手動建目錄同一個理由；srv/bootstrap 底下的巢狀路徑不需要這一步，是因為那些目錄已經被「整個資料夾」的 bulk copy task 先建出來了，這個新的 usr/local/bin/ 目前只有 nas-clone 這一個檔案，沒有對應的 bulk copy，必須自己先建）"
+      ansible.builtin.file:
+        path: "{{ preseed_usr_local_bin_output_dir }}"
+        state: directory
+        mode: "0755"
+      when: use_nas | bool
+
     - name: '渲染 nas-clone，放進 ISO 注入資料夾對齊 /usr/local/bin（只有 use_nas=true 才需要——rclone-backup.service 的 ExecStart 用這支取代直接呼叫 /usr/bin/rclone，每次備份前才向 OpenBao 問一次目前的 NAS 密碼、用 rclone 的 connection string 語法即時組出 remote，密碼從頭到尾不落地成任何檔案，見該樣板開頭的完整說明。use_nas=false 時這個 task 直接跳過，ISO 裡不會有這個檔案——本機備份是單純的路徑對路徑 sync，不需要它）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/usr/local/bin/nas-clone.j2"
