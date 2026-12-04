@@ -1,6 +1,6 @@
 {
   "debian": {
-    "iso-path": "debian/debian-13.7.0-amd64-netinst.iso",
+    "iso-path": "/debian/debian-13.8.0-amd64-DVD-1.iso",
     "build-path": "playbook/control-panel/debian/debian.yml"
   }
 }
