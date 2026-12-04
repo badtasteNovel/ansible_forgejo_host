@@ -15,6 +15,9 @@ uname -m
 task verify-iso
 ```
 ![verify-iso步驟](./docs/picture/verify-iso-step.png)
+```text
+如果是從鏡像站網站，就填入鏡像站的網址而非直接按下enter
+```
 # Debian VM 自動化建置（ESXi standalone host）
 ![Build status](https://img.shields.io/badge/ansible-automation-blue)
 ![Target](https://img.shields.io/badge/target-Debian_13_(trixie)-red)
