@@ -67,6 +67,23 @@
 # 完全照抄：把 / 掛載改成 shared propagation，containerd 建立
 # mountPropagation: HostToContainer 的 hostPath 掛載時才不會被拒絕；同樣
 # 裝成開機自動套用的 systemd service，排在 k3s/k3s-agent 之前。
+#
+# ---------- /etc/resolv.conf（不完全依靠 dnsTunneling）----------
+#
+# 直接覆蓋 /etc/resolv.conf，寫死 nameserver（168.95.1.1、1.1.1.1、
+# 8.8.8.8）。背景：.wslconfig 的 dnsTunneling（Windows 11 WSL2 mirrored
+# 模式的選項）開著時，DNS 查詢會被攔截、透過 hvsocket 轉給 Windows 本機
+# 的 resolver 處理再送回來，這個中間跳點本身就是不穩的來源（見上面
+# ephemeral port range 那段的註解，127.0.0.53 連不到、要先繞道 1.1.1.1
+# 才能用的症狀就是這裡）。
+#
+# dnsTunneling 本身要不要關掉是使用者自己在 Windows 端 .wslconfig 決定
+# 的事，這支 playbook 不動那個檔案——這裡只保證 /etc/resolv.conf 的內容
+# 是對的。注意：只要 dnsTunneling 還開著，WSL 的 init 就會在每次開機時
+# 把這個檔案蓋回 tunnel 用的位址，這個 task 寫的內容就會失效，要靠
+# dnsTunneling 真的關掉才會持久——跟 ip rule／root mount shared 那兩個
+# 「即使修復了，重開機也會還原、所以要裝開機腳本」的情境不一樣，這裡
+# 不裝開機腳本，單純每次跑這支 playbook 就覆蓋一次。
 
 - name: '這台 WSL2 控制端的網路/防火牆設定（ip rule 修復 + k3s agent 用的防火牆/掛載）'
   hosts: localhost
@@ -191,6 +208,18 @@
           會讓 Windows/WSL2 的連接埠對應脫鉤、導致連線卡住。目前沒有已知
           的安全修法，詳見 repo 根目錄的 TODO.md）
       when: (wsl_ephemeral_range.stdout.split() | first | int) <= 32767
+
+    # ---------- /etc/resolv.conf ----------
+
+    - name: '覆蓋 /etc/resolv.conf，寫死 nameserver（見上面「不完全依靠 dnsTunneling」的說明）'
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf
+        mode: "0644"
+        content: |
+          nameserver 168.95.1.1
+          nameserver 1.1.1.1
+          nameserver 8.8.8.8
 
     # ---------- firewall:agent 的 Linux/ufw 分支：不搬 ----------
     #

@@ -38,10 +38,33 @@
   gather_facts: false
 
   vars_files:
-    - /srv/ansible/playbook/harbor_runtime_vars.yml
+    # 這四份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。docker_account/docker_pat（harbor.yaml 裡用 lookup('env', ...)
+    # 宣告的）要能在這裡正確求值，仰賴 config.sh 的 run_navigator() 先
+    # source /srv/ansible/runtime.env、ansible-navigator.yml 的
+    # environment-variables.pass 把它們傳進這個 EE 容器，見那兩份檔案
+    # 自己的說明。
+    - /srv/ansible/var/harbor.yaml
+    - /srv/ansible/var/images.yaml # harbor_version
+    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_vm_address
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
 
   vars:
-    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 harbor_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行 URL。這是給 client 端看的值
+    # var/harbor.yaml 裡原本的 harbor_internal_http_port: "{{ harbor_meta.
+    # registry.port }}" 在這裡被蓋掉——harbor_meta 是只有控制端才算得出來
+    # 的 lookup('file', playbook_dir + '/../../../meta.json')，VM 上重新
+    # 求值會找不到檔案。play 層級的 vars: 永遠贏過 vars_files: 提供的值
+    # （Ansible 變數優先順序），所以這裡直接改成讀 debian.yml 在控制端算
+    # 好、寫進 /srv/ansible/var/config.yaml 的已解析字面值（這個值不是
+    # 機密，純粹一個埠號，不走 runtime.env/environment-variables.pass那套
+    # 給真正帳密用的機制，見 debian.yml「寫 config.yaml」那個 task 的
+    # 說明）。var/harbor.yaml 裡那行原始的 harbor_meta 相關宣告從此不會被
+    # 真正求值（Ansible 的 vars_files: 是惰性求值，沒被引用就不會 render），
+    # 留著無害。
+    harbor_internal_http_port: "{{ (lookup('file', '/srv/ansible/var/config.yaml') | from_yaml).harbor_internal_http_port }}"
+    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，這裡只拿來組最後印出來的那行 URL。這是給 client 端看的值
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 harbor.caddy 的 site 設定要用這個值，不是 caddy_proxy_https_port——見 caddy-proxy-install.yml/firewall.sh.j2 自己的說明，443→8443 的轉換是 root 身份的 nat REDIRECT 做掉的
     # harbor_installer_cache 現在只給 rotate/harbor-update.yml 的下載流程用
     # （這支 install playbook 本身已經不會再下載任何東西了，見下面「offline
@@ -631,25 +654,18 @@
           - "robot 拉取帳號存在 {{ harbor_secrets_dir }}/robot-name、{{ harbor_secrets_dir }}/robot-secret（root-only 可讀）"
           - "自製 image project：{{ harbor_local_project_name }}——帳號 robot${{ harbor_local_account }}，密碼同樣是現場生成的臨時值，openbao-install.yml 會換成正式值並存進 OpenBao"
 
-    # 這裡曾經拿掉過「刪掉 harbor_runtime_vars.yml/harbor-install.yml」的
-    # 清理 task，原因是：這支 playbook 成功時自刪，跟 apply.sh 整體成不
-    # 成功無關——如果 Harbor 裝完之後、同一次 apply.sh 呼叫鏈裡更後面的
-    # 步驟（例如 forgejo.sh）失敗，apply.sh 自己的設計是「使用者修完問題
-    # 後可以直接重跑這支腳本」，但重跑一開始就會在 harbor_install() 這一步
-    # 死掉——harbor-install.yml 已經不在了。
+    # 只刪 harbor-install.yml 自己：harbor.sh 的 harbor_install() 用這個
+    # 檔案還存不存在判斷「要不要重裝」——不存在就代表上一輪已經成功裝過，
+    # 直接跳過 run_navigator，不會再跑到這支檔案裡「渲染完就刪」的
+    # harbor.yml.j2/harbor.caddy.j2 那兩個一次性 task（這是曾經撞過的真正
+    # bug，已經修掉，見 harbor.sh 自己的說明）。
     #
-    # 現在重新加回來，但只刪 harbor-install.yml 自己，不刪
-    # harbor_runtime_vars.yml：harbor.sh 的 harbor_install() 現在會先檢查
-    # $HARBOR_PLAYBOOK 這個檔案還存不存在——不存在就代表上一輪已經成功
-    # 裝過，直接跳過 run_navigator，不會再跑到這支檔案裡「渲染完就刪」
-    # 的 harbor.yml.j2/harbor.caddy.j2 那兩個一次性 task，上面那個真正的
-    # bug 因此不會再發生。harbor_runtime_vars.yml 刻意留著不刪——跳過
-    # 重裝之後，harbor.sh 自己獨立的健康檢查（harbor_healthcheck()，見該
-    # 檔案的說明；故意不跟「要不要重裝」這段判斷塞在一起，不管這次是真的
-    # 裝還是跳過都會執行）還要讀裡面的 harbor_internal_http_port 才能組
-    # 要 curl 的網址。這份檔案的明文密碼因此跟 caddy_proxy_runtime_vars.yml/
-    # forgejo_runtime_vars.yml 一樣，待在磁碟上直到整條鏈成功為止——跟
-    # 其他兩個服務的既有風險等級一致，不是新增的曝露。
+    # 不像改版前還要考慮「要不要連 harbor_runtime_vars.yml 一起留著」——
+    # 那份檔案已經整個拿掉了（見 debian.yml「/srv/ansible/var/」那段的
+    # 完整說明）：harbor.sh 的健康檢查現在讀的是 /srv/ansible/var/
+    # config.yaml/harbor.yaml，這兩份是永久共用基礎設施，不是這支 playbook
+    # 自己的一次性產物，從頭到尾都不受這支 playbook 刪不刪自己影響，不需要
+    # 再額外考慮「要留到跳過重裝那條路徑還能讀到」這件事。
 
     - name: '刪掉 harbor-install.yml（playbook 自己——apply.sh 用這個檔案還在不在判斷「要不要重裝」，見 harbor.sh 的說明）'
       ansible.builtin.file:

@@ -20,12 +20,13 @@ source /srv/ansible/config.sh
 # 見該函式自己的說明）把 forgejo/forgejo-db 兩個 image 透過 Harbor 的
 # pull-through cache 拉下來、存成 tar 放進 /srv/podman-svc/images/——
 # forgejo-install.yml 裡面只會 podman load 這兩份 tar，自己完全不連
-# Harbor、也沒有讀憑證的權限。image 名稱直接讀已經烘焙進 ISO 的
-# forgejo_runtime_vars.yml（跟 forgejo-install.yml 自己讀的是同一份，
-# 來源是 var/images.yaml，見該檔案開頭的說明），不用另外重複宣告一次。
+# Harbor、也沒有讀憑證的權限。image 名稱直接讀 /srv/ansible/var/
+# images.yaml（跟 forgejo-install.yml 自己 vars_files 讀的是同一份，原封
+# 不動複製自 var/images.yaml，見 control-panel/debian/debian.yml「/srv/
+# ansible/var/」那段的說明），不用另外重複宣告一次。
 echo "==> 以 ansible-runner 的身份透過 Harbor pull-through cache，把 Forgejo 要用的 image 先拉下來、存成 tar..." >&2
-forgejo_image=$(yq '.forgejo_image' /srv/ansible/playbook/forgejo/forgejo_runtime_vars.yml)
-forgejo_db_image=$(yq '.forgejo_db_image' /srv/ansible/playbook/forgejo/forgejo_runtime_vars.yml)
+forgejo_image=$(yq '.forgejo_image' /srv/ansible/var/images.yaml)
+forgejo_db_image=$(yq '.forgejo_db_image' /srv/ansible/var/images.yaml)
 pull_and_save_via_harbor "$forgejo_image" /srv/podman-svc/images/forgejo.tar
 pull_and_save_via_harbor "$forgejo_db_image" /srv/podman-svc/images/forgejo-db.tar
 

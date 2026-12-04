@@ -10,7 +10,7 @@ caddy_proxy_home: /srv/caddy
 caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠（單一埠 + hostname 分流，不是一個服務一個埠）——這是給「人/client 端」看的值，從頭到尾沒變過
 caddy_proxy_internal_port: 8443 # Caddy 容器自己實際監聽的埠（>1024），不是 443——rootless 的 caddy-proxy 用 podman -p 發布埠時，實際在主機這邊 bind 的是 podman 自己的 rootlessport 這支 helper，一樣是 unprivileged 身份，bind <1024 的特權埠一樣會被擋。443→8443 的轉換改成在 firewall.sh.j2 用 root 身份的 nat REDIRECT 規則做掉（進到 wg-cluster/wg-basic、目標埠 443 的封包，在 kernel 層直接轉成 8443），不需要放寬 net.ipv4.ip_unprivileged_port_start 這個系統層級設定，安全姿態跟 k3s 的 Traefik 一樣：沒有任何 unprivileged 行程真的去 bind 特權埠。caddy-proxy-install.yml 的 podman -p、firewall.sh.j2 的 ufw allow、harbor-install.yml/forgejo-install.yml 渲染各自 site 設定用的監聽埠都是這個值，不是 caddy_proxy_https_port
 caddy_proxy_internal_http_port: 8080 # force-https 用的明文 HTTP 監聽埠，跟 caddy_proxy_internal_port（8443，TLS）待遇一樣是寫死常數——不能讓 80 也轉去 8443：8443 上的 Caddy listener 已經設定成只收 TLS handshake，明文 HTTP 請求打進同一個 socket 會被當成畸形 TLS record 直接斷線，不會變成 redirect。所以 80 要轉去另一個獨立的高位埠，Caddy 在這個埠上跑一個純 HTTP 的 site（sites.d/force-https.caddy），只回 308 redirect 到 https，瀏覽器收到之後另外開一條全新連線打 443（走既有的 443→8443 那組 NAT 規則，跟這個新埠完全無關）。firewall.sh.j2 的 ufw allow/nat REDIRECT、caddy-proxy-install.yml 的 podman -p 都要用這個值，三個地方要保持一致，改了要一起改
-caddy_proxy_ci_daemon_port: 8444 # ci-daemon（buildkitd）專用的獨立埠，跟上面兩個共用的 443/80 入口不一樣——這個不走 hostname 分流，是整台 VM 唯一一個「只對 wg-cluster（10.105.0.0/24）開放」的埠（見 firewall.sh.j2），跟其他服務共用的 443 一視同仁對 LAN 開放不一樣，不能共用同一個 ufw 規則，所以要是獨立的埠號。不需要走 443→8443 那種特權埠轉換（8444 本身已經是 >1024 的高位埠），caddy-proxy 容器直接 -p 發布這個埠，沒有 NAT REDIRECT。sites.d/ci-daemon.caddy（純靜態，沒有變數）跟 caddy-proxy-install.yml 自己的 vars: 都要寫這個值，三個地方要保持一致，改了要一起改——跟 caddy_proxy_internal_port/caddy_proxy_internal_http_port 待遇一樣，不走 caddy_proxy_runtime_vars.yml.j2
+caddy_proxy_ci_daemon_port: 8444 # ci-daemon（buildkitd）專用的獨立埠，跟上面兩個共用的 443/80 入口不一樣——這個不走 hostname 分流，是整台 VM 唯一一個「只對 wg-cluster（10.105.0.0/24）開放」的埠（見 firewall.sh.j2），跟其他服務共用的 443 一視同仁對 LAN 開放不一樣，不能共用同一個 ufw 規則，所以要是獨立的埠號。不需要走 443→8443 那種特權埠轉換（8444 本身已經是 >1024 的高位埠），caddy-proxy 容器直接 -p 發布這個埠，沒有 NAT REDIRECT。sites.d/ci-daemon.caddy（純靜態，沒有變數）跟 caddy-proxy-install.yml 自己的 vars: 都要寫這個值，三個地方要保持一致，改了要一起改——跟 caddy_proxy_internal_port/caddy_proxy_internal_http_port 待遇一樣，是寫死常數
 caddy_proxy_openbao_port: 8445 # k3s cluster 之後要能遠端讀 OpenBao 的 secret（例如 secret/harbor/local-robot 這組 Harbor push 憑證，argo-ci 的 buildctl/其他 pipeline 自己要用），不是只有這台 VM 本機能碰（本機的 encode.sh/decode.sh 一直都是直接打 127.0.0.1:{{ openbao_api_port }}，不受這個埠影響）。待遇跟 caddy_proxy_ci_daemon_port 幾乎一樣——獨立高位埠、不走 443/80 那組 hostname 分流+NAT REDIRECT、firewall.sh.j2 只准 wg-cluster（10.105.0.0/24）連——但刻意比 ci-daemon 的埠還窄：ci-daemon 的信任邊界是「wg-cluster 子網本身」，OpenBao 這裡除了子網邊界之外，應用層還有一個 scoped token 當第二層（見 /srv/scripts/jobs/openbao/issue-k3s-token.sh），因為這個埠後面直接是整個 OpenBao API，身份邊界只靠網路層不夠——secret 比起單一服務的建置埠更不該只靠「連得到就等於有權限」這一層。sites.d/openbao.caddy（純靜態，沒有變數，跟 ci-daemon.caddy 同一個道理——沒有 hostname 這種表單才問得到的值）跟 caddy-proxy-install.yml 自己的 vars: 都要寫這個值，三個地方要保持一致，改了要一起改。
 
 # caddy-proxy 用 slirp4netns:allow_host_loopback=true 連回這台 VM 自己的
@@ -34,10 +34,11 @@ caddy_proxy_openbao_port: 8445 # k3s cluster 之後要能遠端讀 OpenBao 的 s
 # 確認過裝了 netaddr，不值得為了省一行手算 IP 多引入一個不確定的依賴。
 #
 # 這兩個值必須保持同步：gateway 永遠等於 cidr 的網段位址 + 2，改一個要
-# 連帶改另一個。caddy_proxy_runtime_vars.yml.j2 把 cidr 這個值渲染給
-# caddy-proxy-install.yml 自己的 podman run 用；harbor/forgejo/rustfs
-# 各自的 runtime_vars.yml.j2 把 gateway 這個值渲染給各自的 *.caddy.j2
-# 當 reverse_proxy 目標用——四份檔案共用同一個源頭，以後如果真的要跟著
-# slirp4netns 未來版本的行為調整，只要改這一個地方。
+# 連帶改另一個。這份檔案本身原封不動複製進 /srv/ansible/var/caddy-proxy.
+# yaml（見 debian.yml「/srv/ansible/var/」那段的完整說明），
+# caddy-proxy-install.yml 自己的 podman run 讀 cidr 那半；harbor/forgejo/
+# rustfs/perses 各自的 *.caddy.j2 讀 gateway 那半當 reverse_proxy 目標用
+# ——全部直接 vars_files 讀同一份檔案，不是各自一份渲染出來的拷貝，以後
+# 如果真的要跟著 slirp4netns 未來版本的行為調整，只要改這一個地方。
 caddy_proxy_loopback_cidr: "10.80.0.0/24"
 caddy_proxy_loopback_gateway: "10.80.0.2" # = 10.80.0.0/24 的網段位址 + 2，見上面的完整說明

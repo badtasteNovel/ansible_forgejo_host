@@ -43,8 +43,9 @@
 # 完整說明見 podman-network.sh「為什麼沒有第三個具名網路」跟
 # caddy-proxy-install.yml 自己的說明。{{ caddy_proxy_loopback_gateway }}
 # 這個值現在不是這份檔案自己寫死的字面值，是集中宣告在
-# var/caddy-proxy.yaml、經 harbor_runtime_vars.yml.j2 渲染進來的常數，
-# 完整說明見該檔案。
+# var/caddy-proxy.yaml、原封不動複製進 /srv/ansible/var/caddy-proxy.yaml、
+# 由 harbor-install.yml 的 vars_files 讀進來的常數，完整說明見該檔案跟
+# debian.yml「/srv/ansible/var/」那段。
 #
 # reverse_proxy 不需要像 nginx 的 proxy_pass 那樣手動補
 # X-Forwarded-For/X-Forwarded-Proto/X-Forwarded-Host 這些 header——Caddy

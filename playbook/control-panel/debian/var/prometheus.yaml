@@ -1,0 +1,28 @@
+---
+# Prometheus + node-exporter 相關常數——跟 debian.yml 自己的 vars_files: 串起來。
+# 這是第 7、8 個從 k3s 搬進這台 VM 的 podman 服務，跟 Perses（var/perses.yaml）
+# 是一組，功能上綁在一起（Perses 的圖表完全依賴這裡的 Prometheus 當資料源），
+# 但各自是獨立的 Quadlet 容器，不是同一個 compose project。
+#
+# k3s 版（/var/projects/lg-laravel 的 bootstrap-infra.yaml monitoring task）
+# 裝的是整套 kube-prometheus-stack（Helm chart，含一堆 k3s 專屬的
+# ServiceMonitor/PodMonitor/一個自訂的 local-path-pvc-usage DaemonSet）——
+# 這台機器沒有 K8s，這些全部不適用，這裡只留「Prometheus 本體 +
+# node-exporter」這一組最小必要的主機資源監控，之後真的部署 k3s 時，
+# cluster 自己會裝一套獨立的 Prometheus/Perses 監控叢集資源，跟這裡完全
+#無關（這裡永遠只負責「這台 VM 自己」的主機層級指標）。retention 15d
+# 沿用 k3s 版 kube-prometheus-stack values 的設定值。
+#
+# 跟 RustFS 的 S3 API/web 主控台同一個模式：Prometheus 跟 node-exporter是
+# 同一個 rootless 使用者底下的兩個獨立 Quadlet 容器（不是 podman-compose，
+# 這個專案目前唯一用 compose 的是 Harbor/Forgejo 那種多容器還需要 secrets/
+# networks 進階語法的情境，單純「兩個容器、同一個使用者預設 bridge 就能
+# 互相用容器名稱解析」不需要 compose）。node-exporter 完全不對外發布、
+# 不進 ansible-navigator.yml 的掛載清單、不需要任何持久化資料——它只是讀
+# 唯讀的 /proc、/sys，沒有要保存的狀態。
+prometheus_user: prometheus # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟其他服務使用者彼此隔離
+prometheus_home: /srv/prometheus # bundle 目錄，跟 harbor_home/caddy_proxy_home/openbao_home 同一個命名慣例
+prometheus_data_dir: "{{ prometheus_home }}/data" # Prometheus 自己的 TSDB 持久化目錄
+prometheus_port: 9090 # Prometheus 官方標準埠，-p 127.0.0.1:... 發布——Perses 透過自己那個 slirp4netns:allow_host_loopback 的 loopback gateway（見 var/perses.yaml 的 perses_loopback_gateway）摸到這個埠，跟 caddy-proxy 摸 Harbor/Forgejo/RustFS 同一招，待遇見 perses-install.yml 自己的說明
+prometheus_retention: 15d # 沿用 k3s 版 kube-prometheus-stack values 的設定值，這台機器資料量遠比叢集小，沒有理由另挑一個數字
+node_exporter_port: 9100 # node-exporter 官方標準埠，不對外發布（不進 ansible-navigator.yml 的掛載清單、不綁 127.0.0.1）——只有同一個 rootless 使用者底下的 Prometheus 容器會透過預設 bridge 的容器名稱 DNS（node-exporter:9100）連得到，見 prometheus-install.yml 裡寫 prometheus.yml 那個 task 的說明

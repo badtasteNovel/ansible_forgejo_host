@@ -211,6 +211,12 @@ ansible-navigator:
       - src: /home/openbao
         dest: /home/openbao
         options: rw
+      - src: /home/prometheus
+        dest: /home/prometheus
+        options: rw
+      - src: /home/perses
+        dest: /home/perses
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
       # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/
@@ -230,13 +236,15 @@ ansible-navigator:
       # rootless_podman_user_setup.yml 也帶進去，不需要另外處理。
       #
       # forgejo-install.yml 搬進自己的 playbook/forgejo/ 子目錄之後（見該
-      # 檔案自己開頭的說明——為了跟 forgejo_runtime_vars.yml、一份獨立的
-      # var/volumes.yaml 放在一起），這個自動機制現在只精確掛到
-      # /srv/ansible/playbook/forgejo/——forgejo_runtime_vars.yml.j2 跟著
-      # forgejo-install.yml 一起搬進了這個子目錄，所以它們兩個（連同
-      # var/volumes.yaml）都還是會被這個自動機制一起帶到，不需要特別處理。
-      # 唯一還留在上一層、沒有跟著搬的是 rootless_podman_user_setup.yml
-      # （harbor-install.yml/caddy-proxy-install.yml/forgejo-install.yml 三支
+      # 檔案自己開頭的說明——為了跟一份獨立的 var/volumes.yaml 放在一起），
+      # 這個自動機制現在只精確掛到 /srv/ansible/playbook/forgejo/——
+      # var/volumes.yaml 跟著 forgejo-install.yml 一起放在這個子目錄，
+      # 所以會被這個自動機制一起帶到，不需要特別處理。forgejo-install.yml
+      # 真正讀的那幾份常數檔（var/forgejo.yaml/images.yaml/wireguard.yaml/
+      # caddy-proxy.yaml）不在這裡——它們在 /srv/ansible/var/ 底下，是
+      # 下面另一條明確掛的路徑，跟這個自動機制完全無關，見 debian.yml
+      # 「/srv/ansible/var/」那段的完整說明。唯一還留在上一層、沒有跟著搬
+      # 的是 rootless_podman_user_setup.yml（harbor-install.yml/caddy-proxy-install.yml/forgejo-install.yml 三支
       # 共用的同一份片段，不屬於任何一支，不會為了 forgejo 一支就搬動）——
       # forgejo-install.yml 用 include_tasks 讀它，但它本身在
       # /srv/ansible/playbook/ 這一層，不在 /srv/ansible/playbook/forgejo/
@@ -265,6 +273,15 @@ ansible-navigator:
       # /srv/ansible/playbook/forgejo/，摸不到上一層）。
       - src: /srv/ansible/playbook/rootless_podman_user_setup.yml
         dest: /srv/ansible/playbook/rootless_podman_user_setup.yml
+        options: ro
+      # /srv/ansible/var——每支 *-install.yml 的 vars_files: 共用的來源
+      # 目錄（原封不動複製自 playbook/control-panel/debian/var/*.yaml，見
+      # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+      # vars_files 來源」那段的完整說明）。這是 /srv/ansible/playbook/ 的
+      # 同層兄弟目錄，不是巢狀在它底下，所以不會被「自動掛 playbook 自己
+      # 的 dirname」那個機制帶到，必須像這樣明確列一條。
+      - src: /srv/ansible/var
+        dest: /srv/ansible/var
         options: ro
       #
       # /srv/harbor、/srv/caddy 是跟 playbook 不同層的獨立子目錄，不會被
@@ -328,6 +345,18 @@ ansible-navigator:
       - src: /srv/ci-daemon
         dest: /srv/ci-daemon
         options: rw
+      # /srv/prometheus、/srv/perses——同一個理由，prometheus-install.yml/
+      # perses-install.yml 裡「寫 prometheus.yml/config.yaml/provisioning
+      # 資源檔」這幾個 task 都沒有 delegate_to，直接在這個 EE 容器裡執行，
+      # 要掛進來才能讓這些寫入真的落在主機上的真實路徑，跟上面 /srv/ci-daemon
+      # 同一個模式（CLAUDE.md 裡「新增 /srv/<service> 路徑」checklist 的
+      # 第 2 步）。
+      - src: /srv/prometheus
+        dest: /srv/prometheus
+        options: rw
+      - src: /srv/perses
+        dest: /srv/perses
+        options: rw
       # 原本這裡還有 /var/lib/harbor（vm_harbor_mount_path，Harbor 的持久
       # 資料卷，FHS 慣例路徑，不是放在 /srv 底下的東西）——現在整條拿掉了。
       # 這個路徑原本要掛進來，純粹是因為 rootless_podman_user_setup.yml
@@ -357,6 +386,29 @@ ansible-navigator:
     # delegate_to 到真正的 host 去了），但這是對 http_proxy/https_proxy
     # 的標準防禦性搭配，成本幾乎是零。
     environment-variables:
+      # pass：把呼叫 ansible-navigator 那個 shell process 自己已經有的
+      # 環境變數，原封不動傳進 EE 容器、設成同名變數——直接查過本機
+      # `pip download` 下來的 ansible-navigator 原始碼
+      # （configuration_subsystem/navigator_configuration.py 的
+      # pass_environment_variable 設定項）確認這個 key 真的存在、語義
+      # 正確，不是猜的。config.sh 的 run_navigator() 在每次呼叫
+      # ansible-navigator 之前，會先 source /srv/ansible/runtime.env
+      # 把這幾個變數匯出成真正的環境變數（見 control-panel/debian/
+      # debian.yml「寫 runtime.env」那個 task 的完整說明）——這裡列的
+      # 名字要跟那份檔案裡的 key 一致。目的：讓 var/harbor.yaml、
+      # var/rustfs.yaml 裡原本只有控制端才能正確求值的
+      # `lookup('env', 'DOCKER_ACCOUNT')` 這類運算式，在 EE 容器裡（VM
+      # 上，harbor-install.yml/rustfs-install.yml/openbao-install.yml
+      # 執行時）重新求值也能讀到正確的值，不會悄悄變成空字串。只收真正的
+      # 機密/帳密——use_nas/harbor_internal_http_port 這兩個非機密值不走
+      # 這裡，改放一份普通檔案（/srv/ansible/var/config.json），見
+      # debian.yml「寫 config.json」那個 task 的說明。
+      pass:
+        - DOCKER_ACCOUNT
+        - DOCKER_PAT
+        - NAS_HOST
+        - NAS_USERNAME
+        - NAS_PASSWORD
       set:
         http_proxy: "http://10.90.0.1:3128"
         https_proxy: "http://10.90.0.1:3128"

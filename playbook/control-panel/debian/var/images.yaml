@@ -36,3 +36,6 @@ harbor_version: v2.15.4 # 下次要裝成什麼版本；跟 harbor_cfg_version �
 rustfs_image: "docker.io/rustfs/rustfs:1.0.7" # 直接查 Docker Hub API 現場確認過存在，撰寫這份檔案當下的最新穩定版（也是 latest 指到的版本）
 ci_daemon_image: "docker.io/moby/buildkit:v0.32.2" # 版本號沿用 /var/projects/lg-laravel 的 k3s 版 ci-daemon（deploy/helm/infra/ci-daemon/values.yaml 的 buildkitVersion），但**不是** -rootless 這個 tag——實機撞出 rootless image 自己內部再疊一層 rootlesskit 跟這個專案 subuid/subgid 額度衝突的真正 bug 之後改的，見 ci-daemon-install.yml 自己的完整說明；這裡的 ci-daemon 本來就已經是 rootless podman 帳號在跑，不需要 image 自己再做一次同樣的事
 openbao_image: "docker.io/openbao/openbao:2.4.1" # 沒有實機跑過，版本號先寫一個目前（撰寫這份檔案時）合理的穩定版，待遇跟 caddy_proxy_image 當初的情況一樣——之後有需要再調整
+prometheus_image: "docker.io/prom/prometheus:v3.13.6" # 直接查 Docker Hub API 現場確認過存在的穩定版，不是猜的
+node_exporter_image: "docker.io/prom/node-exporter:v1.13.1" # 同上，直接查 Docker Hub API 現場確認過存在
+perses_image: "docker.io/persesdev/perses:v0.55.1" # 同上，直接查 Docker Hub API 現場確認過存在；官方 docker run 範例固定用這個 image 名稱（persesdev/perses，不是 perses/perses）

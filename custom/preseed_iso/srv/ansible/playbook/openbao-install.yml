@@ -49,12 +49,18 @@
 # 跟這裡的生成/交接機制無關（apply.sh/openbao.sh 只傳 install_harbor 這
 # 一個布林值，不是帳密本身）。
 #
-# install_harbor/harbor_internal_http_port 是 openbao.sh 用 --extra-vars
-# 傳進來的（跟 harbor.sh 自己組 harbor_port 同一招：grep
-# harbor_runtime_vars.yml），不經過 openbao_runtime_vars.yml——那份檔案
-# 只收「跟 Harbor 完全無關、build time 就確定」的值，見該檔案自己的說明。
-# harbor_internal_http_port 在 install_harbor=false 時不會被傳，下面用到
-# 的地方都包在 when: install_harbor 底下，不會因為這個變數沒定義而噴錯。
+# install_harbor 是 openbao.sh 用 --extra-vars 傳進來的，純布林值，跟這次
+# 的重構無關。harbor_internal_http_port 不再靠 openbao.sh 的 --extra-vars
+# ——改成跟 harbor-install.yml 同一套機制：這個值是 debian.yml 在控制端
+# 算好（var/harbor.yaml 的 harbor_meta.registry.port），寫進
+# /srv/ansible/runtime.env，透過 ansible-navigator.yml 的
+# environment-variables.pass 傳進這個 EE 容器，下面 vars: 直接
+# lookup('env', 'HARBOR_INTERNAL_HTTP_PORT') 讀，完整理由見 debian.yml
+# 「寫 runtime.env」那個 task 的說明。install_harbor=false 時這個值是
+# 空字串（harbor_meta 底下根本沒有真正的 Harbor），下面用到的地方都包在
+# when: install_harbor 底下，install_harbor=false 時這個值即使有真正的
+# 數字（meta.json 本身不分 install_harbor 答案是什麼，永遠有這個欄位）
+# 也不會被用到，不會造成任何問題。
 #
 # X-Vault-Token 這個 header 名稱：OpenBao 是 HashiCorp Vault 的 fork，API
 # 相容，沿用同一個 header 名稱（沒有在這台機器上實際驗證過，待遇跟這個
@@ -138,12 +144,37 @@
   gather_facts: false
 
   vars_files:
-    - /srv/ansible/playbook/openbao_runtime_vars.yml
+    # 這四份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。docker_account/docker_pat（harbor.yaml）、nas_host/
+    # nas_username/nas_password（rustfs.yaml）這幾個用 lookup('env', ...)
+    # 宣告的值，要能在這裡正確求值，仰賴 config.sh 的 run_navigator() 先
+    # source /srv/ansible/runtime.env、ansible-navigator.yml 的
+    # environment-variables.pass 把它們傳進這個 EE 容器，見那兩份檔案
+    # 自己的說明。
+    - /srv/ansible/var/openbao.yaml
+    - /srv/ansible/var/images.yaml # openbao_image
+    - /srv/ansible/var/harbor.yaml # docker_account/docker_pat/harbor_local_account
+    - /srv/ansible/var/rustfs.yaml # nas_host/nas_username/nas_password
 
   vars:
     openbao_addr: "http://127.0.0.1:{{ openbao_api_port }}"
     harbor_secrets_dir: /srv/harbor/secrets # 跟 harbor-install.yml 自己宣告的同一個路徑，寫死常數——兩支是獨立的 playbook，沒有共用變數的機制，待遇跟 caddy-proxy_home 在 harbor-install.yml/caddy-proxy-install.yml 兩邊各自寫死同一個字串一樣
-    harbor_api_base: "http://127.0.0.1:{{ harbor_internal_http_port | default('') }}/api/v2.0" # harbor_internal_http_port 只有 install_harbor=true 才會被 --extra-vars 傳進來，這裡用 default('') 避免 install_harbor=false 時這個 vars: 區塊本身就先噴 undefined——這個值本身只會在 when: install_harbor 底下的 task 被用到
+    # harbor_internal_http_port/use_nas 都不是機密（一個埠號、一個布林
+    # 值），不走 runtime.env/environment-variables.pass 那套給真正帳密用
+    # 的機制——debian.yml 把這兩個值寫進一份普通、誰都讀得到的
+    # /srv/ansible/var/config.yaml（已經在這支 playbook自己的 vars_files
+    # 掛的同一個 /srv/ansible/var/ 目錄底下，不需要再多一條掛載），這裡
+    # 直接用 lookup('file', ...) | from_yaml 讀一次、拆成兩個變數。
+    # harbor_internal_http_port 這行同時也蓋掉了 /srv/ansible/var/
+    # harbor.yaml 裡原本的 harbor_internal_http_port: "{{ harbor_meta.
+    # registry.port }}"——跟 harbor-install.yml 同一個理由（見該檔案自己
+    # 這行的完整說明），play 層級的 vars: 永遠贏過 vars_files: 提供的值。
+    build_time_config: "{{ lookup('file', '/srv/ansible/var/config.yaml') | from_yaml }}"
+    harbor_internal_http_port: "{{ build_time_config.harbor_internal_http_port }}"
+    use_nas: "{{ build_time_config.use_nas }}"
+    harbor_api_base: "http://127.0.0.1:{{ harbor_internal_http_port }}/api/v2.0" # 這個值現在無條件存在（見上面那行），不需要 default('') 擋 undefined 了——install_harbor=false 時這個組出來的網址本身不會被用到（下面的 task 都包在 when: install_harbor 底下），但變數本身永遠有值
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────

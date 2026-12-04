@@ -25,10 +25,10 @@ ci_daemon_user: ci-daemon # rootless 專屬系統使用者，容器逃逸拿不�
 # 任何網段開放，跟 caddy_proxy_ci_daemon_port（真正對 wg-cluster 開放的
 # 那個埠，見 var/caddy-proxy.yaml）是兩個不同層級的東西，不要混在一起改。
 # 這裡集中宣告、不是分別寫死在 ci-daemon-install.yml 跟
-# sites.d/ci-daemon.caddy.j2 兩個地方——這兩份檔案都要等裝機前（build
-# time）才會被 Ansible 填值（ci-daemon-install.yml 透過
-# ci_daemon_runtime_vars.yml.j2、sites.d/ci-daemon.caddy.j2 由
-# debian.yml 直接渲染，見兩份檔案自己的說明），改一個數字只要改這裡
-# 一個地方，不會有兩處字面值各自維護、忘記同步的風險。
+# sites.d/ci-daemon.caddy.j2 兩個地方——這份檔案原封不動複製進
+# /srv/ansible/var/ci-daemon.yaml，ci-daemon-install.yml 直接 vars_files
+# 讀；sites.d/ci-daemon.caddy.j2 由 debian.yml 在 build time 直接渲染
+# （見兩份檔案自己的說明），改一個數字只要改這裡一個地方，不會有兩處
+# 字面值各自維護、忘記同步的風險。
 ci_daemon_buildkit_port: 1234 # 任意挑選的高位埠，不是 buildkit 的任何標準值
 ci_daemon_home: /srv/ci-daemon # bundle 目錄，跟 harbor_home/caddy_proxy_home/openbao_home 同一個命名慣例；目前唯一用途是 {{ ci_daemon_home }}/buildkit-cache，持久化 buildkitd 的 build cache（原本刻意不持久化，見 ci-daemon-install.yml 開頭的說明——改用 Type=notify 的 systemd unit 之後順便補上）

@@ -1,0 +1,44 @@
+---
+# Perses 相關常數——跟 debian.yml 自己的 vars_files: 串起來。跟 Prometheus
+# （var/prometheus.yaml）是一組，但各自獨立的 Quadlet 容器/rootless 使用者。
+#
+# k3s 版（/var/projects/lg-laravel 的 bootstrap-infra.yaml perses task）用
+# perses-operator + 一堆 PersesDashboard/PersesDatasource CRD，靠 operator
+# watch K8s API 動態 reconcile 出 Deployment/StatefulSet。這台機器沒有 K8s、
+# 沒有 operator，改用 Perses 本身就支援的「本機檔案 provisioning」機制
+# （config.yaml 的 provisioning.folders，定期從磁碟重新讀一批 kind: Project/
+# Datasource/Dashboard 的純資源檔同步進它自己的檔案型資料庫）——語義跟 CRD
+# 版一致（宣告式、檔案是唯一真相來源），只是不需要 operator/K8s API 這一層。
+#
+# 圖表大幅精簡：k3s 版的 perses chart 裡 harbor.yaml（監視 Harbor 專用分割區）
+# 跟 storage.yaml（k3s PVC + RustFS/MinIO 用量）都跳過不搬——這兩份依賴的是
+# 「這台機器同時是 k3s node」這個語境，跟這裡「只監視這台獨立 VM 自己的主機
+# 資源」的範圍不符，之後真的有 k3s cluster 了，那個 cluster 自己的 Perses
+# 才該接這些。只保留 node-resources.yaml（CPU/記憶體/磁碟/負載/網路，見
+# perses-install.yml 裡寫 dashboard 那個 task），把 k3s 版用 .Values.
+# dashboard.defaultNode 鎖定單一節點的邏輯拿掉——這裡的 $node 變數改成讓
+# Perses 自己列出 node_uname_info 回報的所有值（反正從頭到尾只有這台 VM
+# 自己一個 node，不需要預選）。
+#
+# 沒有應用層的使用者認證——跟 RustFS 的 web 主控台一樣，現階段只讀 dashboard，
+# 存取控制交給 caddy-proxy 的 TLS 終止 + WireGuard/LAN 子網邊界這一層，不是
+# 疏漏（Perses 官方預設本來就是免登入；要加認證是之後的獨立決定）。
+perses_user: perses # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟其他服務使用者彼此隔離
+perses_home: /srv/perses # bundle 目錄，跟 harbor_home/caddy_proxy_home/prometheus_home 同一個命名慣例
+perses_data_dir: "{{ perses_home }}/data" # Perses 自己的檔案型資料庫（database.file 這個 backend，存 dashboard/datasource 等資源）
+perses_provisioning_dir: "{{ perses_home }}/provisioning" # provisioning.folders 指到的資料夾——perses-install.yml 自己寫進這裡的 project.yaml/datasource.yaml/node-resources.yaml 三個純資源檔，不是跟著 custom/preseed_iso/srv/ 樹裝機前就 ship 進去的（跟 config.hcl 待遇一樣，見 openbao-install.yml 的說明：這個專案的慣例是「內容完全在 build time 就能確定」的設定檔，也一律由安裝 playbook 在執行期用 inline content 寫進去，不是另外開一個 debian.yml 的渲染 task）
+perses_port: 9091 # 任意挑選的高位埠（避開 caddy_proxy_internal_http_port 用掉的 8080），-p 127.0.0.1:...:8080 發布（persesdev/perses image 內部固定監聽 8080，官方 docker run 範例是這麼寫的，不是猜的）——caddy-proxy 透過自己既有的 slirp4netns:allow_host_loopback 的 loopback gateway（var/caddy-proxy.yaml 的 caddy_proxy_loopback_gateway）摸到這個埠，跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2 同一招
+# Perses 自己的容器要反過來連 Prometheus 發布在 127.0.0.1 的那個埠
+# （var/prometheus.yaml 的 prometheus_port）——這是另一個獨立的 rootless
+# 使用者（perses 跟 prometheus 不是同一個帳號，彼此的 rootless podman 預設
+# bridge 網路互不相通，見 caddy-proxy-install.yml 開頭「曾經短暫改版、後來
+# 證實走不通」那段的完整說明：不同 rootless 使用者的具名/預設網路天生就是
+# 互相隔離的 network namespace）。解法沿用 caddy-proxy 自己已經驗證過的
+# 同一招：Perses 的 Quadlet 容器也掛 slirp4netns:allow_host_loopback=true,
+# cidr=...，連這個 cidr 算出來的 gateway 位址就等於連主機的 loopback。
+# cidr 特意挑一個跟 caddy_proxy_loopback_cidr（10.80.0.0/24）不同的區段，
+# 純粹是讓兩邊設定檔不會看起來像同一個東西（slirp4netns 的網路本質上是
+# 每個容器各自私有的，哪怕撞成同一個子網字面值也不會真的互相干擾，見
+# caddy-proxy-install.yml 的完整說明，這裡只是為了設定檔本身的可讀性）。
+perses_loopback_cidr: "10.81.0.0/24"
+perses_loopback_gateway: "10.81.0.2" # = perses_loopback_cidr 的網段位址 + 2，跟 caddy_proxy_loopback_gateway 同一個算法/理由，見 var/caddy-proxy.yaml 開頭的完整說明

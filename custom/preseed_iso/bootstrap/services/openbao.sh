@@ -15,20 +15,14 @@ source /srv/ansible/config.sh
 # （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
-# install_harbor/harbor_internal_http_port 用 --extra-vars 傳進去，不經過
-# openbao_runtime_vars.yml——跟 Harbor 完全無關的值才走那份檔案，見
-# openbao-install.yml 開頭的說明。harbor_internal_http_port 只有
-# INSTALL_HARBOR=true 時才去抓（跟 harbor.sh 自己組 harbor_port 同一招：
-# grep harbor_runtime_vars.yml），install_harbor=false 時這個值永遠不會被
-# openbao-install.yml 用到（它自己的 when: install_harbor 擋掉了），這裡
-# 給空字串即可，不用另外判斷。
-harbor_internal_http_port=""
-if [ "$INSTALL_HARBOR" = "true" ]; then
-  harbor_internal_http_port=$(grep -oP '^harbor_internal_http_port:\s*\K[0-9]+' /srv/ansible/playbook/harbor_runtime_vars.yml)
-fi
+# install_harbor 用 --extra-vars 傳進去，純布林值。harbor_internal_http_port
+# 不再由這支腳本傳——openbao-install.yml 自己現在直接 lookup('env',
+# 'HARBOR_INTERNAL_HTTP_PORT') 讀（run_navigator() 已經把 runtime.env
+# source 進這個 shell process，見 config.sh 自己的說明），這支腳本不用再
+# 自己 grep 任何檔案。
 
 echo "==> 開始安裝 OpenBao（ansible-navigator run openbao-install.yml）..." >&2
-run_navigator "$OPENBAO_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR harbor_internal_http_port=$harbor_internal_http_port"
+run_navigator "$OPENBAO_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"
 
 # 沒有另外的獨立健康檢查——openbao-install.yml 自己那個 wait_for 已經
 # delegate_to: ansible_runner_host 量測過 TCP 狀態，跟 rustfs.sh/

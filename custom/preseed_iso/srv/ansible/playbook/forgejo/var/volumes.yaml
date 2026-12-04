@@ -16,9 +16,8 @@
 # 這份檔案不在 forgejo-install.yml 結尾的「清掉一次性檔案」清單裡——故意
 # 留著不刪，因為它存在的意義就是給「這支之外」的東西讀（現在只有
 # forgejo-install.yml 自己在讀，但 RustFS 相關的 playbook 以後也要能讀
-# 到同一份）。forgejo_runtime_vars.yml 跟 forgejo-install.yml 本身則相反，
-# 一個是用完即刪的明文密碼、一個是一次性裝機 playbook，兩者都會被刪掉，
-# 跟這份檔案的生命週期不一樣。
+# 到同一份）。forgejo-install.yml 本身則相反，是一次性裝機 playbook，
+# 跑完就會刪掉自己，跟這份檔案的生命週期不一樣。
 
 forgejo_data_volume: forgejo_data
 forgejo_db_data_volume: forgejo_db_data

@@ -113,13 +113,14 @@ harbor_install() {
       echo "==> $HARBOR_PLAYBOOK 已經不存在（上次已經成功裝過 Harbor），跳過重裝..."
     fi
 
-    # harbor_internal_http_port 這個值從 harbor_runtime_vars.yml 讀——這份
-    # 檔案故意不像 harbor-install.yml 自己那樣會被刪掉（見 harbor-install.yml
-    # 結尾的說明），所以這裡隨時都讀得到。純粹是組網址要用的區域變數，
-    # 不像 harbor_registry/harbor_username/harbor_password 那樣需要留給
-    # 呼叫端看到，宣告成 local。
+    # harbor_internal_http_port 這個值從 /srv/ansible/var/config.yaml
+    # 讀——debian.yml 在控制端算好（var/harbor.yaml 的 harbor_meta.
+    # registry.port）、寫進這份檔案，不是機密，直接用這個專案已經在用的
+    # yq 讀（跟 forgejo.sh 讀 forgejo_image 同一招）。純粹是組網址要用的
+    # 區域變數，不像 harbor_registry/harbor_username/harbor_password 那樣
+    # 需要留給呼叫端看到，宣告成 local。
     local harbor_port
-    harbor_port=$(grep -oP '^harbor_internal_http_port:\s*\K[0-9]+' /srv/ansible/playbook/harbor_runtime_vars.yml)
+    harbor_port=$(yq '.harbor_internal_http_port' /srv/ansible/var/config.yaml)
     harbor_healthcheck "http://127.0.0.1:${harbor_port}"
 
     # HARBOR_HOSTNAME 是 bootstrap-services 表單問出來的，由 apply.sh 設成

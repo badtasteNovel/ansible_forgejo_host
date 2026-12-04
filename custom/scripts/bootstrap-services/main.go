@@ -68,6 +68,7 @@ type answers struct {
 	HarborPassword  string `json:"harbor_password"`
 	ForgejoHostname string `json:"forgejo_hostname"`
 	RustfsHostname  string `json:"rustfs_hostname"`
+	PersesHostname  string `json:"perses_hostname"`
 }
 
 // /srv/init/software-install.sh（透過自己的 systemd unit）在背景把
@@ -304,6 +305,48 @@ func main() {
 	rustfsDnsApplyCmd.Stdout = os.Stderr
 	rustfsDnsApplyCmd.Stderr = os.Stderr
 	if err := rustfsDnsApplyCmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
+		os.Exit(1)
+	}
+
+	// Perses 是強制功能，跟 RustFS 同一級——無條件問 hostname 就好，沒有
+	// 「要不要裝」的分支。裝的順序永遠排在 ci-daemon 後面（見 apply.sh 的
+	// 編排說明：prometheus.sh/perses.sh 不依賴任何既有服務，放在鏈尾，
+	// perses.sh 本身又要排在 prometheus.sh 之後）。
+	//
+	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname/
+	// forgejo_hostname/rustfs_hostname 同一個道理：perses.caddy 這個樣板
+	// 是 perses-install.yml 在 VM 上才渲染的，問的當下樣板根本還不存在，
+	// 沒有「真實值」可以讀。預設值選 perses-host.internal（不是單純
+	// perses.internal）——特意標明「只監視主機」，之後真的有 k3s cluster
+	// 自己另外一套 Perses 時，兩個 hostname 不會看起來像同一種東西。
+	ans.PersesHostname = "perses-host.internal"
+
+	persesHostnameForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("本機 Perses（只監視主機資源）要用的 hostname（caddy-proxy 後面的 vhost 名稱）").
+				Description("已經帶入預設值，直接 Enter 接受就好，或自己改。").
+				Value(&ans.PersesHostname),
+		),
+	)
+	if err := persesHostnameForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(ans.PersesHostname) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 Perses 的 hostname，不會做任何變更")
+		os.Exit(1)
+	}
+
+	// 跟 forgejo_hostname/rustfs_hostname 同一個理由、同一支腳本。不傳
+	// prefer-basic——這台 VM 自己的主機監控是這個 cluster 自己的東西，跟
+	// Forgejo/RustFS 一樣一律走 wg-cluster，不是 wg-basic 那種多個 cluster
+	// 共用的基礎設施。
+	persesDnsApplyCmd := exec.Command(dnsApplyScript, ans.PersesHostname)
+	persesDnsApplyCmd.Stdout = os.Stderr
+	persesDnsApplyCmd.Stderr = os.Stderr
+	if err := persesDnsApplyCmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
 		os.Exit(1)
 	}

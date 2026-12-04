@@ -1,0 +1,19 @@
+# Perses 的 site 設定——跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2
+# 一樣，這份檔案本身是裝機前就跟著 ISO 注入的（.j2 原始樣板，不是渲染好的
+# 版本），真正渲染成這個同名、無 .j2 的檔案是在 VM 開機後、perses-install.yml
+# 執行時才做的——perses_hostname 是表單填的值，裝機當下還不知道，等不到
+# build 時渲染。
+#
+# tls internal：跟 harbor.caddy/forgejo.caddy/rustfs.caddy 共用同一張 Caddy
+# 自己內建的本地 CA（見 Caddyfile 的 storage file_system 設定）。
+#
+# reverse_proxy 目標是 {{ caddy_proxy_loopback_gateway }}:{{ perses_port }}
+# ——跟 rustfs.caddy 同一個理由（見該檔案自己的完整說明）：caddy-proxy 用
+# slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }}，
+# {{ caddy_proxy_loopback_gateway }} 是這個 cidr 算出來的固定 gateway 位址，
+# 連這個位址等於連主機的 loopback；{{ perses_port }} 是 perses-install.yml
+# 把容器發布到 127.0.0.1 的那個 host 端埠。
+{{ perses_hostname }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ perses_port }}
+}

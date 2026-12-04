@@ -4,7 +4,8 @@ set -euo pipefail
 # 裝 ci-daemon——跟 caddy.sh/forgejo.sh/rustfs.sh 一樣沒有條件判斷（ci-daemon
 # 是強制功能，不是使用者表單選出來的分支），不需要任何表單值——沒有
 # hostname 這種要問的東西，ci-daemon-install.yml 要用的值全部 build time
-# 就渲染進 ci_daemon_runtime_vars.yml 了（見該檔案開頭的說明）。apply.sh
+# 就原封不動複製進 /srv/ansible/var/ 底下了（見 debian.yml「/srv/ansible/
+# var/」那段的完整說明）。apply.sh
 # 排在 rustfs.sh 之後才呼叫這支：ci-daemon 本身不依賴 harbor/caddy-proxy/
 # forgejo/rustfs 任何東西（它唯一要透過 caddy-proxy 的是對外曝露，而
 # sites.d/ci-daemon.caddy 是裝機前就渲染好的靜態檔案，caddy-proxy 容器

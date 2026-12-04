@@ -39,11 +39,11 @@
 # 容器透過 slirp4netns 的 loopback gateway 摸得到，見 caddy-proxy-install.yml
 # 自己對這個機制的完整說明；對外的 TLS 完全交給 caddy-proxy 的
 # sites.d/ci-daemon.caddy.j2 處理）。這個值跟這支 playbook 其他要用到的值
-# 一樣，單一源頭集中宣告在 var/ci-daemon.yaml，裝機前由
-# ci_daemon_runtime_vars.yml.j2 渲染進 ISO，這支用 vars_files 讀進來（跟
-# rustfs-install.yml 讀 rustfs_runtime_vars.yml 同一個道理）——不是自己寫死
-# 一份、sites.d/ci-daemon.caddy.j2 又寫死另一份：兩邊都讀同一個源頭，改
-# 數字只要改 var/ci-daemon.yaml 一個地方，見該檔案開頭的完整說明。
+# 一樣，單一源頭集中宣告在 var/ci-daemon.yaml，裝機前原封不動複製進
+# /srv/ansible/var/ci-daemon.yaml，這支用 vars_files 直接讀（見 debian.yml
+# 「/srv/ansible/var/」那段的完整說明）——不是自己寫死一份、
+# sites.d/ci-daemon.caddy.j2 又寫死另一份：兩邊都讀同一個源頭，改數字只要
+# 改 var/ci-daemon.yaml 一個地方，見該檔案開頭的完整說明。
 #
 # **改用一般版（非 -rootless）的 moby/buildkit image，不是 rootless 標籤的
 # 那顆**——這是實機撞出真正的 bug 之後才改的，不是預先設計：rootless 標籤
@@ -102,7 +102,17 @@
   gather_facts: false
 
   vars_files:
-    - /srv/ansible/playbook/ci_daemon_runtime_vars.yml
+    # 這五份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。var/harbor.yaml 只是為了 harbor_local_account 這個寫死常數
+    # （不是密碼）才列進來，裡面的 docker_account/docker_pat/harbor_meta
+    # 這支 playbook 完全不會引用，留著沒用也無害。
+    - /srv/ansible/var/ci-daemon.yaml
+    - /srv/ansible/var/images.yaml # ci_daemon_image
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_ci_daemon_port
+    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_peer_subnet
+    - /srv/ansible/var/harbor.yaml # harbor_local_account
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────

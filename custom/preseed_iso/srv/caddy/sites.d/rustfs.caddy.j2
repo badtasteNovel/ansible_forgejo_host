@@ -30,8 +30,10 @@
 # IP 10.80.0.4），後來發現那個方向在 rootless 多使用者隔離下原理上就
 # 走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有第三
 # 個具名網路」。{{ caddy_proxy_loopback_gateway }} 這個值現在不是這份
-# 檔案自己寫死的字面值，是集中宣告在 var/caddy-proxy.yaml、經
-# rustfs_runtime_vars.yml.j2 渲染進來的常數，完整說明見該檔案。
+# 檔案自己寫死的字面值，是集中宣告在 var/caddy-proxy.yaml、原封不動複製
+# 進 /srv/ansible/var/caddy-proxy.yaml、由 rustfs-install.yml 的
+# vars_files 讀進來的常數，完整說明見該檔案跟 debian.yml「/srv/ansible/
+# var/」那段。
 {{ rustfs_hostname }}:{{ caddy_proxy_internal_port }} {
 	tls internal
 	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ rustfs_console_port }}

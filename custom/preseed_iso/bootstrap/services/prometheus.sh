@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+# 裝 Prometheus——跟 caddy.sh/rustfs.sh/ci-daemon.sh 一樣沒有條件判斷
+# （Prometheus 是強制功能），不需要任何表單值——沒有 hostname 這種要問的
+# 東西，prometheus-install.yml 要用的值全部 build time 就原封不動複製進
+# /srv/ansible/var/ 底下了（見 debian.yml「/srv/ansible/var/」那段的
+# 完整說明）。apply.sh 排在
+# perses.sh 之前才呼叫這支——Perses 的 datasource 要連的是 Prometheus
+# 發布在 127.0.0.1 的那個埠，Prometheus 得先存在。
+
+# shellcheck source=/srv/ansible/config.sh
+source /srv/ansible/config.sh
+
+# /home/prometheus 已經在 apply.sh 裡跟其他使用者一起集中建好了
+# （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
+# 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
+
+echo "==> 開始安裝 Prometheus（ansible-navigator run prometheus-install.yml）..." >&2
+run_navigator "$PROMETHEUS_PLAYBOOK"
+
+# 沒有另外的獨立健康檢查——prometheus-install.yml 自己那個 wait_for 已經
+# delegate_to: ansible_runner_host 量測過 TCP 狀態，跟 rustfs.sh/ci-daemon.sh
+# 同一個理由，這裡不用再交叉驗證一次。

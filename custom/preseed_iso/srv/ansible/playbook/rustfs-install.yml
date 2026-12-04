@@ -76,7 +76,20 @@
   gather_facts: false
 
   vars_files:
-    - /srv/ansible/playbook/rustfs_runtime_vars.yml
+    # 這三份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。nas_host/nas_username/nas_password（rustfs.yaml 裡用
+    # lookup('env', ...) 宣告的）要能在這裡正確求值，仰賴 config.sh 的
+    # run_navigator() 先 source /srv/ansible/runtime.env、
+    # ansible-navigator.yml 的 environment-variables.pass 把它們傳進這個
+    # EE 容器，見那兩份檔案自己的說明——雖然這支 playbook 自己其實不用到
+    # nas_host/nas_username/nas_password（那是 rclone-backup.service 走
+    # nas-clone 自己現場向 OpenBao 要，不經過這裡，見那兩份檔案開頭的
+    # 說明），複製整份檔案進來純粹圖方便，留著沒用也無害。
+    - /srv/ansible/var/rustfs.yaml
+    - /srv/ansible/var/images.yaml # rustfs_image
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
 
   vars:
     rustfs_s3_port: 9000 # S3 API，寫死常數——跟 caddy_proxy_internal_port 待遇一樣，查官方文件得到的標準埠，不是每台 VM 不一樣的東西
@@ -225,7 +238,7 @@
           - "root 帳密交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
           - "資料存在 {{ vm_rustfs_storage_mount_path }}（bucket 資料夾裝機時就已經建好）"
 
-    - name: '刪掉 rustfs-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；故意不刪 rustfs_runtime_vars.yml，萬一之後要加獨立的健康檢查腳本還能讀到裡面的 port 常數，見 harbor-install.yml 結尾的說明）'
+    - name: '刪掉 rustfs-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；不需要再額外考慮要不要留一份 runtime_vars.yml 給之後的健康檢查腳本讀——var/rustfs.yaml/images.yaml/caddy-proxy.yaml 現在是 /srv/ansible/var/ 底下的永久共用基礎設施，從頭到尾不受這支 playbook 刪不刪自己影響，見 debian.yml「/srv/ansible/var/」那段的完整說明）'
       ansible.builtin.file:
         path: /srv/ansible/playbook/rustfs-install.yml
         state: absent

@@ -1,0 +1,191 @@
+---
+# Prometheus 安裝 playbook——跟 caddy-proxy/rustfs/ci-daemon 一樣是強制功能，
+# 不是 bootstrap-services 表單裡選出來的分支，每台 VM 都裝。用 ansible-navigator
+# 執行（見 ansible-navigator.yml/Containerfile），跑在 VM 自己身上
+# （hosts: localhost, connection: local）。
+#
+# 完整的設計背景、跟 k3s 版 kube-prometheus-stack 的範圍差異，見
+# var/prometheus.yaml 開頭的說明——這裡只放這支 playbook 自己的實作細節。
+#
+# 全程以 prometheus 這個 rootless 專屬系統使用者的身份跑 podman（容器逃逸
+# 拿不到主機 root，也跟其他服務使用者彼此隔離），rootless 使用者設置那段跟
+# 其他服務共用同一份 rootless_podman_user_setup.yml。改用 Quadlet
+# （.container 檔案），完整理由見 openbao-install.yml 開頭的說明。
+#
+# 兩個獨立的 Quadlet 容器，同一個使用者：Prometheus 本體 + node-exporter。
+# 沒有用 podman-compose——這個專案目前只有 Harbor/Forgejo 這種需要 secrets/
+# 自訂 networks 之類進階語法的多容器服務才用 compose；這裡純粹是「兩個容器、
+# 同一個預設 bridge 就能互相用容器名稱解析」，Quadlet 原生就夠，不需要多引入
+# compose 這層。沒有明確寫 Network=——用 rootless podman 的預設行為（這幾個
+# 帳號都已經在 preseed.cfg.j2 分配過 subuid/subgid 範圍，走的是 netavark +
+# aardvark-dns 的具名 bridge，不是 slirp4netns），同一個使用者底下的容器
+# 天生就能互相用 ContainerName= 當 DNS 名稱連線——這跟 forgejo/forgejo-db
+# 用 compose service name 互連是同一個底層機制（aardvark-dns），只是這裡
+# 不經過 compose 這一層語法。**這一招還沒有實機驗證過**：如果這台機器的
+# rootless podman 实際上退回 slirp4netns（例如 subuid 配置有什麼意外），
+# node-exporter:9100 這個名稱就連不到，需要改成 node-exporter 也發布到
+# 127.0.0.1 再讓 Prometheus 直接打 127.0.0.1:9100。
+#
+# node-exporter 唯讀掛 /proc、/sys（官方文件建議的最小權限容器化部署方式，
+# 不需要 --pid=host/--privileged），用 --path.procfs/--path.sysfs 告訴它
+# 這兩個掛載點掛在哪裡（不是容器原生的 /proc、/sys，避免跟容器自己的
+# /proc 混淆、量到的是容器自己而不是主機的數據）。沒有掛 rootfs（/:/rootfs:ro）
+# ——這一輪只需要 CPU/記憶體/磁碟/負載/網路這幾類指標，都不需要
+# --path.rootfs，等以後真的需要更細的 filesystem collector 再補。
+#
+# Prometheus 官方 image（prom/prometheus）Dockerfile 直接 USER nobody（容器
+# 啟動時就是這個身份，不是像 OpenBao 的 image 那樣入口腳本內部才二次
+# su-exec），所以 bind mount 加 :U 讓 podman 根據 Config.User 自動 chown
+# 預期會直接算對，不需要像 openbao-install.yml 那樣另外跑 su-exec 探測
+# UID/GID 的兩個 task——**這個假設還沒有實機驗證過**，如果錯了，症狀會跟
+# openbao 當初一樣是權限被拒，修法也一樣（探測真正的 runtime UID/GID，
+# 改成 User=<uid>:<gid> 明確指定）。
+#
+# 沒有接 caddy-proxy——Prometheus 本身不是要給人看的 UI（那是 Perses 的
+# 工作），只對 127.0.0.1 服務，沒有 hostname、沒有 site 設定要渲染。
+
+- name: '在 VM 上把 Prometheus 架起來（podman，rootless，這台 VM 自己的主機資源監控）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    # 原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。
+    - /srv/ansible/var/prometheus.yaml
+    - /srv/ansible/var/images.yaml # prometheus_image/node_exporter_image
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 prometheus 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ prometheus_user }}"
+        rootless_service_dirs:
+          - "{{ prometheus_home }}"
+          - "{{ prometheus_data_dir }}"
+
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: 'pull Prometheus/node-exporter image'
+      ansible.builtin.command: "podman pull {{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ prometheus_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - "{{ prometheus_image }}"
+        - "{{ node_exporter_image }}"
+
+    - name: '寫 prometheus.yml（scrape config：自己 + node-exporter）'
+      ansible.builtin.copy:
+        dest: "{{ prometheus_home }}/prometheus.yml"
+        owner: "{{ prometheus_user }}"
+        group: "{{ prometheus_user }}"
+        mode: "0644"
+        content: |
+          global:
+            scrape_interval: 15s
+          scrape_configs:
+            - job_name: prometheus
+              static_configs:
+                - targets: ["localhost:{{ prometheus_port }}"]
+            - job_name: node
+              static_configs:
+                - targets: ["node-exporter:{{ node_exporter_port }}"]
+
+    - name: '建 ~prometheus/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.file:
+        path: "/home/{{ prometheus_user }}/.config/containers/systemd"
+        state: directory
+        owner: "{{ prometheus_user }}"
+        group: "{{ prometheus_user }}"
+        mode: "0750"
+
+    - name: '裝 Quadlet .container 檔案（~prometheus/.config/containers/systemd/prometheus.container）'
+      ansible.builtin.copy:
+        dest: "/home/{{ prometheus_user }}/.config/containers/systemd/prometheus.container"
+        owner: "{{ prometheus_user }}"
+        group: "{{ prometheus_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prometheus (rootless podman — host-resource metrics for this standalone VM)
+          After=network-online.target
+          RequiresMountsFor={{ prometheus_data_dir }}
+
+          [Container]
+          ContainerName=prometheus
+          Image={{ prometheus_image }}
+          PublishPort=127.0.0.1:{{ prometheus_port }}:{{ prometheus_port }}
+          Volume={{ prometheus_home }}/prometheus.yml:/etc/prometheus/prometheus.yml:z,ro
+          Volume={{ prometheus_data_dir }}:/prometheus:z,rw,U
+          Exec=--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time={{ prometheus_retention }} --web.listen-address=0.0.0.0:{{ prometheus_port }}
+
+          [Service]
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=default.target
+
+    - name: '裝 Quadlet .container 檔案（~prometheus/.config/containers/systemd/node-exporter.container）'
+      ansible.builtin.copy:
+        dest: "/home/{{ prometheus_user }}/.config/containers/systemd/node-exporter.container"
+        owner: "{{ prometheus_user }}"
+        group: "{{ prometheus_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=node-exporter (rootless podman — 給 Prometheus 刮 CPU/記憶體/磁碟/負載/網路指標用)
+          After=network-online.target
+
+          [Container]
+          ContainerName=node-exporter
+          Image={{ node_exporter_image }}
+          Volume=/proc:/host/proc:ro
+          Volume=/sys:/host/sys:ro
+          Exec=--path.procfs=/host/proc --path.sysfs=/host/sys --web.listen-address=0.0.0.0:{{ node_exporter_port }}
+
+          [Service]
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=default.target
+
+    - name: 'systemctl --user daemon-reload + start prometheus.service/node-exporter.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ prometheus_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start node-exporter.service
+        - systemctl --user start prometheus.service
+
+    - name: '確認 Prometheus 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——127.0.0.1 這是 loopback，EE 容器自己的網路看不到，只能在真正的 host 上執行，跟 rustfs-install.yml 那組 wait_for 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ prometheus_port }}"
+        timeout: 300
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-prometheus 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "Prometheus 已就緒：127.0.0.1:{{ prometheus_port }}（只給 Perses 自己讀，沒有接 caddy-proxy）"
+          - "node-exporter 已就緒，只有同一個 rootless 使用者底下的 Prometheus 容器摸得到"
+
+    - name: '刪掉 prometheus-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/prometheus-install.yml
+        state: absent

@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+
+# 裝 Perses——跟 caddy.sh/rustfs.sh 一樣沒有條件判斷（Perses 是強制功能），
+# 只有 perses_hostname 這一個表單問出來的值要傳進去（跟 forgejo.sh 傳
+# forgejo_hostname 同一個模式）。apply.sh 排在 prometheus.sh 之後才呼叫
+# 這支——Perses 的 datasource 要連的是 Prometheus 發布在 127.0.0.1 的那個
+# 埠，Prometheus 得先存在。
+
+# shellcheck source=/srv/ansible/config.sh
+source /srv/ansible/config.sh
+
+# /home/perses 已經在 apply.sh 裡跟其他使用者一起集中建好了
+# （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
+# 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
+
+echo "==> 開始安裝 Perses（ansible-navigator run perses-install.yml）..." >&2
+run_navigator "$PERSES_PLAYBOOK" --extra-vars "perses_hostname=$PERSES_HOSTNAME"
+
+# 沒有另外的獨立健康檢查——perses-install.yml 自己那個 wait_for 已經
+# delegate_to: ansible_runner_host 量測過 TCP 狀態，跟 rustfs.sh 同一個
+# 理由，這裡不用再交叉驗證一次。

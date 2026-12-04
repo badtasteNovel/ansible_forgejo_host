@@ -1,0 +1,509 @@
+---
+# Perses 安裝 playbook——跟 Prometheus 一樣是強制功能，不是 bootstrap-services
+# 表單裡選出來的分支，但 hostname（caddy-proxy 後面的 vhost 名稱）是表單問
+# 出來的值，跟 harbor_hostname/forgejo_hostname/rustfs_hostname 同一個模式，
+# 由 perses.sh 用 --extra-vars 傳進來。apply.sh 排在 prometheus.sh 之後才
+# 呼叫這支——Perses 的 datasource 要連的是 Prometheus 發布在 127.0.0.1 的
+# 那個埠，Prometheus 得先存在。
+#
+# 完整的設計背景、跟 k3s 版 perses-operator/CRD 的範圍差異，見
+# var/perses.yaml 開頭的說明——這裡只放這支 playbook 自己的實作細節。
+#
+# 全程以 perses 這個 rootless 專屬系統使用者的身份跑 podman，rootless 使用者
+# 設置那段跟其他服務共用同一份 rootless_podman_user_setup.yml。改用 Quadlet，
+# 完整理由見 openbao-install.yml 開頭的說明。
+#
+# 本機檔案 provisioning（取代 k3s 版的 perses-operator + CRD）：Perses 的
+# config.yaml 設定 provisioning.folders 指到 {{ perses_provisioning_dir }}，
+# Perses 自己定期（interval）重新讀這個資料夾底下的純資源檔（kind: Project/
+# Datasource/Dashboard，不是 K8s CRD 的 PersesProject/PersesDashboard），
+# 同步進它自己 database.file 這個檔案型後端。這三份資源檔跟 config.yaml
+# 一樣，內容在 build time 就完全確定，所以沿用這個專案一路的慣例（跟
+# config.hcl/Caddyfile 待遇一樣，見 openbao-install.yml 的說明）：由這支
+# playbook 在執行期用 inline content 寫進去，不是另外在 debian.yml 開一個
+# build-time 渲染 task、也不是跟著 custom/preseed_iso/srv/ 樹裝機前 ship
+# 進去的靜態檔案。
+#
+# Perses 容器網路：要連 Prometheus 發布在主機 127.0.0.1 的那個埠，但
+# perses 跟 prometheus 是兩個完全獨立的 rootless 使用者，彼此的 podman
+# 預設網路互不相通（完整理由見 caddy-proxy-install.yml 開頭「曾經短暫改版、
+# 後來證實走不通」那段）——解法直接複用 caddy-proxy 自己已經驗證過的同一招：
+# Network=slirp4netns:allow_host_loopback=true,cidr={{ perses_loopback_cidr }}，
+# 連這個 cidr 算出來的 gateway 位址（{{ perses_loopback_gateway }}）就等於
+# 連主機的 loopback。
+#
+# config.yaml 沒有寫 security: 區塊——Perses 官方預設（不寫這個區塊）就是
+# 免登入模式，跟 var/perses.yaml 開頭說明的「存取控制交給網路層」一致，
+# 不是遺漏。
+#
+# --config 這個 CLI 旗標名稱是 Perses 常見的 Go CLI 慣例（跟它的 Helm chart
+# 範例一致），這一輪沒有再另外重新驗證過官方文件（避免重複打同一個網站），
+# 如果實機撞到旗標名稱不對，看 podman logs 的啟動錯誤訊息應該會直接點名。
+#
+# persesdev/perses image 內部實際用哪個 UID 跑，這一輪沒有查到確認資訊——
+# {{ perses_data_dir }}（唯一需要寫入的目錄）加 :U 讓 podman 嘗試自動
+# chown，跟 prometheus-install.yml 對 Prometheus 官方 image 的假設一樣，
+# 都還沒有實機驗證過；config.yaml/provisioning 這兩個只需要讀取的掛載改成
+# 檔案本身開 0644、資料夾開 0751（o+x，不開 r，跟 rootless_podman_user_setup.yml
+# 的服務目錄慣例一致），不靠 :U 猜 UID，任何 UID 都讀得到。
+
+- name: '在 VM 上把 Perses 架起來（podman，rootless，Prometheus 的 dashboard UI）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    # 這四份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。caddy_proxy_internal_port 現在直接從 var/caddy-proxy.yaml
+    # 來（渲染 perses.caddy 要用），不用再像以前那樣在這裡另外寫一個
+    # 重複的 vars: 字面值。
+    - /srv/ansible/var/perses.yaml
+    - /srv/ansible/var/images.yaml # perses_image
+    - /srv/ansible/var/prometheus.yaml # prometheus_port
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway/caddy_proxy_internal_port
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 perses 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ perses_user }}"
+        rootless_service_dirs:
+          - "{{ perses_home }}"
+          - "{{ perses_data_dir }}"
+          - "{{ perses_provisioning_dir }}"
+
+    # ────────────────────────── 渲染 provisioning 資源檔 ──────────────────────────
+
+    - name: '寫 config.yaml（database.file + provisioning.folders）'
+      ansible.builtin.copy:
+        dest: "{{ perses_home }}/config.yaml"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          database:
+            file:
+              folder: /perses/data
+              extension: yaml
+          provisioning:
+            folders:
+              - /perses/provisioning
+            interval: 1h
+
+    - name: '寫 provisioning/project.yaml（Datasource/Dashboard 都要掛在這個 Project 底下）'
+      ansible.builtin.copy:
+        dest: "{{ perses_provisioning_dir }}/project.yaml"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          kind: Project
+          metadata:
+            name: standalone
+
+    - name: '寫 provisioning/datasource.yaml（連 Prometheus，跟 Harbor 的 datasource 同一個 HTTPProxy 手法——瀏覽器自己連不到 {{ perses_loopback_gateway }} 這種容器內部位址，要靠 Perses server 端幫忙轉發）'
+      ansible.builtin.copy:
+        dest: "{{ perses_provisioning_dir }}/datasource.yaml"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          kind: Datasource
+          metadata:
+            name: prometheus
+            project: standalone
+          spec:
+            default: true
+            display:
+              name: "Prometheus"
+            plugin:
+              kind: PrometheusDatasource
+              spec:
+                proxy:
+                  kind: HTTPProxy
+                  spec:
+                    url: "http://{{ perses_loopback_gateway }}:{{ prometheus_port }}"
+                    allowedEndpoints:
+                      - endpointPattern: "/api/v1/labels"
+                        method: "POST"
+                      - endpointPattern: "/api/v1/series"
+                        method: "POST"
+                      - endpointPattern: "/api/v1/metadata"
+                        method: "GET"
+                      - endpointPattern: "/api/v1/query"
+                        method: "POST"
+                      - endpointPattern: "/api/v1/query_range"
+                        method: "POST"
+                      - endpointPattern: "/api/v1/label/([a-zA-Z0-9_-]+)/values"
+                        method: "GET"
+
+    - name: '寫 provisioning/node-resources.yaml（主機資源 dashboard——從 /var/projects/lg-laravel 的 k3s 版 perses chart node-resources.yaml 翻譯過來：kind 從 PersesDashboard 改成 Dashboard，拿掉 .Values.dashboard.defaultNode 那段鎖定單一節點的邏輯，因為這台 VM 永遠只有一個 node，不需要預選；查詢內容本身原樣沿用，標準 node_exporter 指標，跟 K8s 無關）'
+      ansible.builtin.copy:
+        dest: "{{ perses_provisioning_dir }}/node-resources.yaml"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          kind: Dashboard
+          metadata:
+            name: node-resources
+            project: standalone
+          spec:
+            display:
+              name: "主機資源"
+            duration: 1h
+            variables:
+              - kind: ListVariable
+                spec:
+                  name: node
+                  display:
+                    name: "主機"
+                  allowAllValue: false
+                  allowMultiple: false
+                  plugin:
+                    kind: PrometheusLabelValuesVariable
+                    spec:
+                      labelName: nodename
+                      matchers:
+                        - node_uname_info
+                      datasource:
+                        kind: PrometheusDatasource
+                        name: prometheus
+              - kind: ListVariable
+                spec:
+                  name: mountpoint
+                  display:
+                    name: "磁碟掛載點"
+                  allowAllValue: false
+                  allowMultiple: false
+                  plugin:
+                    kind: PrometheusLabelValuesVariable
+                    spec:
+                      labelName: mountpoint
+                      matchers:
+                        - 'node_filesystem_size_bytes{nodename="$node", fstype=~"ext4|xfs|btrfs|vfat"}'
+                      datasource:
+                        kind: PrometheusDatasource
+                        name: prometheus
+            panels:
+              cpuPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "CPU 使用率 (%)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: 100 - (avg by (nodename) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
+                            seriesNameFormat: '{{ "{{nodename}}" }}'
+              memoryPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "記憶體使用率 (%)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100
+                            seriesNameFormat: '{{ "{{nodename}}" }}'
+              diskPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "硬碟使用率 (%) - $mountpoint"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: 100 - (node_filesystem_avail_bytes{nodename="$node", mountpoint="$mountpoint"} / node_filesystem_size_bytes{nodename="$node", mountpoint="$mountpoint"} * 100)
+                            seriesNameFormat: "$mountpoint"
+              loadPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "系統負載 (Load Average)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_load1
+                            seriesNameFormat: '{{ "{{nodename}}" }} - 1m'
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_load5
+                            seriesNameFormat: '{{ "{{nodename}}" }} - 5m'
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_load15
+                            seriesNameFormat: '{{ "{{nodename}}" }} - 15m'
+              diskIOPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "硬碟讀寫流量"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: sum by (nodename) (rate(node_disk_read_bytes_total{device=~"sd[a-z]$"}[5m]))
+                            seriesNameFormat: '{{ "{{nodename}}" }} 讀取'
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: sum by (nodename) (rate(node_disk_written_bytes_total{device=~"sd[a-z]$"}[5m]))
+                            seriesNameFormat: '{{ "{{nodename}}" }} 寫入'
+              networkPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "網路流量"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: sum by (nodename) (rate(node_network_receive_bytes_total{device!="lo"}[5m]))
+                            seriesNameFormat: '{{ "{{nodename}}" }} 下載'
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: sum by (nodename) (rate(node_network_transmit_bytes_total{device!="lo"}[5m]))
+                            seriesNameFormat: '{{ "{{nodename}}" }} 上傳'
+            layouts:
+              - kind: Grid
+                spec:
+                  display:
+                    title: "核心指標"
+                    collapse:
+                      open: true
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 12
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/cpuPanel"
+                    - x: 12
+                      y: 0
+                      width: 12
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/memoryPanel"
+              - kind: Grid
+                spec:
+                  display:
+                    title: "硬碟使用率"
+                    collapse:
+                      open: true
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/diskPanel"
+                      repeatVariable:
+                        value: mountpoint
+                        alignment: horizontal
+                        maxPer: 3
+              - kind: Grid
+                spec:
+                  display:
+                    title: "進階指標"
+                    collapse:
+                      open: false
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/loadPanel"
+                    - x: 8
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/diskIOPanel"
+                    - x: 16
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/networkPanel"
+
+    - name: 'provisioning 資料夾本身額外加 o+x（Perses 容器內部實際用哪個 UID 跑還沒確認過，跟 rootless_podman_user_setup.yml 的服務目錄慣例一樣，只開「可以經過」，不開讀取；資料夾底下每個檔案本身已經是 0644，world-readable，不靠這一層開讀取權限）'
+      ansible.builtin.file:
+        path: "{{ perses_provisioning_dir }}"
+        state: directory
+        mode: "o+x"
+
+    # ────────────────────────── 渲染 perses.caddy ──────────────────────────
+    # 跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2 同一個模式——
+    # perses_hostname 是表單填的值，裝機前渲染不到，等這支執行時才真正渲染。
+
+    - name: '渲染 perses.caddy（perses_hostname 是 perses.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到）'
+      ansible.builtin.template:
+        src: /srv/caddy/sites.d/perses.caddy.j2
+        dest: /srv/caddy/sites.d/perses.caddy
+        mode: "0644"
+
+    - name: '刪掉 perses.caddy.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定）'
+      ansible.builtin.file:
+        path: /srv/caddy/sites.d/perses.caddy.j2
+        state: absent
+
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: 'pull Perses image'
+      ansible.builtin.command: podman pull {{ perses_image }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ perses_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: '建 ~perses/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.file:
+        path: "/home/{{ perses_user }}/.config/containers/systemd"
+        state: directory
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0750"
+
+    - name: '裝 Quadlet .container 檔案（~perses/.config/containers/systemd/perses.container）——Network= 直接塞完整的 slirp4netns 字串，跟 caddy-proxy-install.yml 同一招'
+      ansible.builtin.copy:
+        dest: "/home/{{ perses_user }}/.config/containers/systemd/perses.container"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Perses (rootless podman — dashboard UI for the Prometheus 主機資源監控)
+          After=network-online.target
+          RequiresMountsFor={{ perses_data_dir }}
+
+          [Container]
+          ContainerName=perses
+          Image={{ perses_image }}
+          Network=slirp4netns:allow_host_loopback=true,cidr={{ perses_loopback_cidr }}
+          PublishPort=127.0.0.1:{{ perses_port }}:8080
+          Volume={{ perses_home }}/config.yaml:/etc/perses/config.yaml:z,ro
+          Volume={{ perses_data_dir }}:/perses/data:z,rw,U
+          Volume={{ perses_provisioning_dir }}:/perses/provisioning:z,ro
+          Exec=--config /etc/perses/config.yaml
+
+          [Service]
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=default.target
+
+    - name: 'systemctl --user daemon-reload + start perses.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ perses_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start perses.service
+
+    - name: '確認 Perses 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ perses_port }}"
+        timeout: 300
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-perses 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "Perses 已就緒：https://{{ perses_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
+          - "目前只有一個 dashboard：主機資源（CPU/記憶體/磁碟/負載/網路）"
+
+    - name: '刪掉 perses-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/perses-install.yml
+        state: absent

@@ -78,10 +78,11 @@
 #
 # cidr/gateway 這兩個值後來不再直接寫死在這支檔案裡——集中宣告到
 # var/caddy-proxy.yaml 的 caddy_proxy_loopback_cidr/caddy_proxy_loopback_
-# gateway（build time 經 caddy_proxy_runtime_vars.yml.j2 渲染成這支
-# playbook 下面 ExecStart 真正吃到的 {{ caddy_proxy_loopback_cidr }}；
-# harbor/forgejo/rustfs 各自的 *.caddy.j2 也是讀同一組常數的 gateway
-# 半邊），理由跟兩個值必須永遠保持「gateway = cidr 網段位址 + 2」同步
+# gateway（裝機前原封不動複製進 /srv/ansible/var/caddy-proxy.yaml，這支
+# playbook 下面 Network= 真正吃到的 {{ caddy_proxy_loopback_cidr }} 就是
+# 從這裡 vars_files 讀進來的；harbor/forgejo/rustfs 各自的 *.caddy.j2 也是
+# 讀同一組常數的 gateway 半邊，見 debian.yml「/srv/ansible/var/」那段的
+# 完整說明），理由跟兩個值必須永遠保持「gateway = cidr 網段位址 + 2」同步
 # 一致：四份檔案各自寫一份字面值，以後要調整容易漏改一處，集中成一個
 # 源頭只要改一個地方。完整說明見 var/caddy-proxy.yaml 自己開頭的註解。
 #
@@ -118,7 +119,13 @@
   gather_facts: false
 
   vars_files:
-    - /srv/ansible/playbook/caddy_proxy_runtime_vars.yml
+    # 原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。
+    - /srv/ansible/var/caddy-proxy.yaml
+    - /srv/ansible/var/images.yaml # caddy_proxy_image
+    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_vm_address
 
   vars:
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh、harbor-install.yml 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 caddy_proxy_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行訊息。這是給 client 端看的值，caddy-proxy 容器自己不監聽這個埠
@@ -129,7 +136,7 @@
     caddy_proxy_sites_dir: "{{ caddy_proxy_home }}/sites.d"
     caddy_proxy_data_dir: "{{ caddy_proxy_home }}/data" # Caddy 自己的資料目錄（CA 私鑰、自動簽發的憑證、OCSP staple），見 Caddyfile 的 storage file_system 設定——一定要是持久、容器重啟後還在的路徑，不然每次重啟都會生出一張新的 CA，之前信任過的人全部要重新信任一次
     # caddy_proxy_image 不在這裡——全專案服務 image 現在統一宣告在
-    # var/images.yaml，經 caddy_proxy_runtime_vars.yml 烘焙進 ISO，這支
+    # var/images.yaml，原封不動複製進 /srv/ansible/var/images.yaml，這支
     # playbook 從 vars_files 讀，不再自己寫死
 
   tasks:

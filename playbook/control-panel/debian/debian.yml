@@ -49,6 +49,8 @@
     - var/rustfs.yaml
     - var/ci-daemon.yaml
     - var/openbao.yaml
+    - var/prometheus.yaml
+    - var/perses.yaml
     - var/wireguard.yaml
     - var/images.yaml # 全專案服務 image 的集中宣告處，見該檔案自己開頭的說明（範圍只收這個專案自己能選版本的服務 image，EE base image/Harbor 自己綁死的子 image 不在內）
     - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml" # CPU/記憶體/磁碟大小，依 hardware_profile 動態選擇 dev 還是 production 這兩份檔案之一（見該目錄下兩份檔案開頭的說明）；task build:debian 用 gum choose 現場問、預設 dev，經 --extra-vars 傳進來，沒傳就照這裡的 default 落在 dev
@@ -492,47 +494,104 @@
         dest: "{{ preseed_srv_output_dir }}/init/firewall.sh"
         mode: "0700"
 
-    - name: '渲染 caddy_proxy_runtime_vars.yml，放進 ISO 注入資料夾（caddy-proxy-install.yml 要用的少數幾個值）——放進 preseed_srv_output_dir/ansible/playbook/，直接對齊最終 /srv/ansible/playbook/ 的結構。caddy-proxy 本身不再需要這裡生成任何 CA/憑證——Caddy 用 tls internal，是 runtime 第一次處理 site 時才自己現場生成本地 CA（見 caddy-proxy-install.yml），跟這支 build-time playbook 完全無關'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/caddy_proxy_runtime_vars.yml.j2"
-        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/caddy_proxy_runtime_vars.yml"
-        mode: "0600"
+    # ────────────────────────── /srv/ansible/var/：VM 側共用的 vars_files 來源 ──────────────────────────
+    # 這整塊取代了原本每個服務各自一份 `*_runtime_vars.yml.j2` 的做法——
+    # 使用者發現那些 .j2 裡每一行都只是「key: {{ 同名 key }}」，沒有任何
+    # 真正的渲染/運算，純粹是把 var/*.yaml 的值原樣抄一遍，根本不需要一個
+    # 模板檔案才能做到。改成：debian.yml 把每份 var/*.yaml 原封不動（一個
+    # bytes-for-bytes 的複製，不經過 Jinja）複製進 preseed_srv_output_dir/
+    # ansible/var/，跟著整個 ISO 一起進去；每支 *-install.yml 的
+    # vars_files: 直接指到這裡的同名檔案（可以列好幾個，見各檔案自己的
+    # vars_files: 說明）。跟 ansible/playbook/ 分開開一個新目錄，不是塞進
+    # 同一層——vars 檔案跟 playbook 檔案是兩種不同性質的東西，混在一起也會
+    # 讓 ansible-runner「自動掛 playbook 自己的 dirname」這個機制模糊掉
+    # 這兩者的界線（forgejo-install.yml 當初被迫搬進自己的子目錄，就是這個
+    # 自動掛載機制精確到「只掛 playbook 檔案自己那一層」造成的，見該檔案
+    # 開頭的說明）——這個新目錄完全不靠那個自動機制，是
+    # ansible-navigator.yml 明確掛的一條新路徑（見該檔案自己的說明），跟
+    # playbook 放在哪個子目錄完全無關，harbor/forgejo/所有服務都能用同一套。
+    #
+    # **為什麼 var/harbor.yaml、var/rustfs.yaml 現在也能直接整份複製**：
+    # 這兩份檔案裡混了 `lookup('env', 'DOCKER_ACCOUNT')`/`lookup('env',
+    # 'NAS_HOST')` 這類只有在控制端才讀得到 `.env` 的運算式——如果照舊整份
+    # 複製、讓 VM 上的 Ansible 重新求值，這幾個值會在 VM 上悄悄解析成空
+    # 字串（VM 沒有這個環境變數，lookup('env', ...) 查不到不會報錯，只會
+    # 傳回空字串），不是明顯的錯誤，是更危險的「悄悄錯」。解法是下面
+    # 「寫 runtime.env」那個 task：把這幾個值（docker_account/docker_pat/
+    # nas_host/nas_username/nas_password/use_nas）集中寫進一份刻意窄範圍
+    # 的 dotenv 檔案（不是整份 `.env`——那會把 HYPERVISOR_PASSWORD 這種跟
+    # VM 完全無關的機密也一起烘焙進 ISO，是真正的安全倒退），config.sh 的
+    # run_navigator() 在每次呼叫 ansible-navigator 之前先 source 這份檔案、
+    # export 這幾個變數，ansible-navigator.yml 的
+    # execution-environment.environment-variables.pass 再把它們原封不動
+    # 傳進 EE 容器——這樣 VM 上重新求值 lookup('env', 'DOCKER_ACCOUNT') 時，
+    # 讀到的就是正確的值，不再是空字串。這個機制直接查過本機
+    # `pip download` 下來的 ansible-navigator 原始碼確認過真的存在
+    # （execution-environment.environment-variables.pass，官方說明：
+    # "Specify an existing environment variable to be passed through to
+    # and set within the execution environment"），不是猜的。
+    #
+    # harbor.yaml/rustfs.yaml 裡還各帶一行跟這次無關的 `playbook_dir`
+    # 相對路徑查詢（`harbor_meta`、`forgejo_volumes`，專門給控制端其他
+    # build-time task 用——`harbor-install.yml`/`rustfs-install.yml` 從來
+    # 不會引用這兩個 key）。Ansible 的 vars_files: 是惰性求值——沒有任何
+    # task 真的引用到這個 key，就不會真的去 render 它底下的 Jinja 表達式
+    # ——照這個行為，這兩行留在複製過去的檔案裡應該是無害的死碼，但這是
+    # 根據 Ansible 一般行為的判斷，還沒有在這個專案的真實 VM 上跑過驗證，
+    # 標記為尚未實機驗證。
+    - name: "確保 {{ preseed_srv_output_dir }}/ansible/var 存在（ansible.builtin.copy 不會自動建缺少的上層目錄，跟 harbor_secrets_dir 那個 copy task 同一個理由）"
+      ansible.builtin.file:
+        path: "{{ preseed_srv_output_dir }}/ansible/var"
+        state: directory
+        mode: "0750"
 
-    - name: '渲染 harbor_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 harbor-install.yml playbook 要用的少數幾個值——admin 密碼、port 這種——不用回頭解析 harbor.yml 才拿得到）——放進 preseed_srv_output_dir/ansible/playbook/，直接對齊最終 /srv/ansible/playbook/ 的結構。harbor.yml/harbor.caddy 這兩個樣板故意不在這裡渲染——harbor_hostname 現在是開機後表單填的值，裝機前渲染不到，這兩個 .j2 原始樣板會原封不動跟著上面「整個 srv/ 資料夾」那個 copy task 一起搬進 ISO，等 harbor-install.yml 在 VM 上執行時才真正渲染（見該檔案開頭的說明）'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/harbor_runtime_vars.yml.j2"
-        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/harbor_runtime_vars.yml"
+    - name: '把 var/*.yaml 原封不動複製進 {{ preseed_srv_output_dir }}/ansible/var/——每支 *-install.yml 的 vars_files: 直接指到這裡的同名檔案'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/var/{{ item }}"
+        dest: "{{ preseed_srv_output_dir }}/ansible/var/{{ item }}"
         mode: "0600"
+      loop:
+        - harbor.yaml
+        - caddy-proxy.yaml
+        - forgejo.yaml
+        - rustfs.yaml
+        - ci-daemon.yaml
+        - openbao.yaml
+        - wireguard.yaml
+        - images.yaml
+        - prometheus.yaml
+        - perses.yaml
 
-    - name: '渲染 forgejo_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 forgejo-install.yml playbook 要用的少數幾個值——admin/db 密碼、image tag、port 這種），跟 harbor_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/forgejo/（跟 forgejo-install.yml 自己放在同一個 forgejo/ 子目錄底下，不是跟 harbor_runtime_vars.yml 一樣平放在 playbook/，見 forgejo-install.yml 開頭的說明）。caddy/sites.d/forgejo.caddy.j2 故意不在這裡渲染——forgejo_hostname 是開機後表單填的值，裝機前渲染不到，留著 .j2 原封不動搬進 ISO，等 forgejo-install.yml 在 VM 上執行時才真正渲染（見該檔案開頭的說明）'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/forgejo/forgejo_runtime_vars.yml.j2"
-        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/forgejo/forgejo_runtime_vars.yml"
-        mode: "0600"
+    - name: '寫 runtime.env（docker_account/docker_pat/nas_host/nas_username/nas_password——真正的機密/帳密，只存在於控制端的 lookup(env)，不是可以原封不動複製的字面值，VM 上的 playbook 要透過 lookup(''env'', ...) 重新讀到它們，得先讓這些值以真正的環境變數形式存在於呼叫 ansible-navigator 的那個 shell process 裡——config.sh 的 run_navigator() 負責 source 這份檔案，ansible-navigator.yml 的 environment-variables.pass 再把它們傳進 EE 容器，完整理由見上面的說明。quote 這個 filter（等同 shlex.quote）確保任何值裡出現的特殊字元都不會把這份檔案的 shell 語法弄壞。mode 0500（唯讀+可執行，沒有寫入權限）——這份檔案寫完就是定案的最終內容，之後只會被 source，不應該再被任何人任何東西改動，不給寫入權限直接在檔案系統層面表達這件事，不是靠「大家都不要寫」的默契'
+      ansible.builtin.copy:
+        dest: "{{ preseed_srv_output_dir }}/ansible/runtime.env"
+        mode: "0500"
+        content: |
+          DOCKER_ACCOUNT={{ docker_account | quote }}
+          DOCKER_PAT={{ docker_pat | quote }}
+          NAS_HOST={{ nas_host | quote }}
+          NAS_USERNAME={{ nas_username | quote }}
+          NAS_PASSWORD={{ nas_password | quote }}
 
-    - name: '渲染 rustfs_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 rustfs-install.yml playbook 要用的少數幾個值——access key/secret key、image tag 這種），跟 harbor_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/，不是像 forgejo 那樣開一個子目錄（rustfs-install.yml 目前沒有額外的共用 fragment 需要靠子目錄路徑才能被 ansible-runner 自動掛進去，見 CLAUDE.md 裡 forgejo-install.yml 那條踩過的坑）'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/rustfs_runtime_vars.yml.j2"
-        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/rustfs_runtime_vars.yml"
-        mode: "0600"
-
-    - name: '渲染 ci_daemon_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 ci-daemon-install.yml playbook 要用的少數幾個值——image tag、埠號這種），跟 rustfs_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/，不是像 forgejo 那樣開一個子目錄（ci-daemon-install.yml 目前沒有額外的共用 fragment 需要靠子目錄路徑才能被 ansible-runner 自動掛進去，見 CLAUDE.md 裡 forgejo-install.yml 那條踩過的坑）'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/ci_daemon_runtime_vars.yml.j2"
-        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/ci_daemon_runtime_vars.yml"
-        mode: "0600"
+    - name: '寫 config.yaml（use_nas/harbor_internal_http_port——這兩個不是機密，只是「只存在於控制端的表單 extra-vars/harbor_meta（meta.json）這類 build-time-only 運算」才跟 runtime.env 歸在一起考慮過，但不該因此被鎖進那份 0500、只給 root 的檔案——拆成一份普通、誰都讀得到的純資料檔，放進已經明確掛進 EE 容器的 /srv/ansible/var/ 底下（不需要再多開一條 ansible-navigator.yml 的掛載）。寫成 .yaml 不是 .json——這個專案裡所有常數檔都是 YAML、每個值都附一段註解解釋為什麼，JSON 不支援註解，沒理由為了這兩個值破例；VM 上的 playbook 用 lookup(''file'', ...) | from_yaml 讀，bash 側（harbor.sh）用這個專案已經在用的 yq 讀，不透過環境變數/environment-variables.pass）'
+      ansible.builtin.copy:
+        dest: "{{ preseed_srv_output_dir }}/ansible/var/config.yaml"
+        mode: "0644"
+        content: |
+          ---
+          # VM 上各支 *-install.yml/bootstrap/services/*.sh 要用的少數幾個
+          # 非機密 build-time-only 值——跟 /srv/ansible/var/*.yaml（原封
+          # 不動複製自 playbook/control-panel/debian/var/ 的那幾份）不一樣，
+          # 這份檔案是 debian.yml 自己現場組出來的，不是任何一份 var/*.yaml
+          # 的原樣複製，見該檔案「寫 config.yaml」這個 task 自己的說明。
+          use_nas: {{ (use_nas | bool) | lower }} # 來自 build:debian 表單當下的 --extra-vars，不是任何 var/*.yaml 裡的靜態值
+          harbor_internal_http_port: {{ harbor_internal_http_port }} # 來自 var/harbor.yaml 的 harbor_meta.registry.port（lookup('file', playbook_dir + '/../../../meta.json')），只有控制端算得出來，VM 上不能重新求值
 
     - name: '渲染 ci-daemon.caddy（caddy-proxy 的 site 設定）——跟 harbor.caddy.j2/forgejo.caddy.j2 不一樣，這份故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：ci-daemon 沒有任何表單才問得到的值（沒有 hostname，見該樣板開頭的說明），裝機前就能算出完整內容，沒有理由多等一輪'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/ci-daemon.caddy.j2"
         dest: "{{ preseed_srv_output_dir }}/caddy/sites.d/ci-daemon.caddy"
         mode: "0644"
-
-    - name: '渲染 openbao_runtime_vars.yml，放進 ISO 注入資料夾（VM 上那支 openbao-install.yml playbook 要用的少數幾個值——image tag、埠號、docker/harbor 的既有憑證這種），跟 rustfs_runtime_vars.yml/ci_daemon_runtime_vars.yml 同一個道理——放進 preseed_srv_output_dir/ansible/playbook/，不是像 forgejo 那樣開一個子目錄'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/ansible/playbook/openbao_runtime_vars.yml.j2"
-        dest: "{{ preseed_srv_output_dir }}/ansible/playbook/openbao_runtime_vars.yml"
-        mode: "0600"
 
     - name: '渲染 openbao.caddy（caddy-proxy 的 site 設定）——跟 ci-daemon.caddy.j2 同一個理由，故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：OpenBao 這個 site 沒有任何表單才問得到的值（沒有 hostname），裝機前就能算出完整內容，沒有理由多等一輪。讓 k3s cluster 之後能遠端讀 OpenBao 的 secret（例如 Harbor 的 push 憑證），見 var/caddy-proxy.yaml 的 caddy_proxy_openbao_port 說明'
       ansible.builtin.template:
@@ -564,13 +623,7 @@
         path: "{{ preseed_srv_output_dir }}/{{ item }}"
         state: absent
       loop:
-        - ansible/playbook/caddy_proxy_runtime_vars.yml.j2
-        - ansible/playbook/harbor_runtime_vars.yml.j2
-        - ansible/playbook/forgejo/forgejo_runtime_vars.yml.j2
-        - ansible/playbook/rustfs_runtime_vars.yml.j2
-        - ansible/playbook/ci_daemon_runtime_vars.yml.j2
         - caddy/sites.d/ci-daemon.caddy.j2
-        - ansible/playbook/openbao_runtime_vars.yml.j2
         - caddy/sites.d/openbao.caddy.j2
         - init/firewall.sh.j2
 

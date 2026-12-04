@@ -67,9 +67,10 @@
 #
 # {{ forgejo_image }}/{{ forgejo_db_image }} 這兩個完整的 image 參照
 # （registry/repo:tag）不是寫死在這支檔案裡，是從 var/images.yaml 集中
-# 宣告、經 forgejo_runtime_vars.yml 烘焙進 ISO 讀進來的——使用者要求全
-# 專案的服務 image 統一在那一份檔案宣告，不要分散在各自的 playbook/var
-# 裡，見該檔案開頭的說明。forgejo 用的是官方 rootless 變體（容器內部
+# 宣告、原封不動複製進 /srv/ansible/var/images.yaml 讀進來的（見
+# debian.yml「/srv/ansible/var/」那段的完整說明）——使用者要求全專案的
+# 服務 image 統一在那一份檔案宣告，不要分散在各自的 playbook/var 裡。
+# forgejo 用的是官方 rootless 變體（容器內部
 # 固定用非 root 的 UID 1000 跑），postgres 是官方版本。
 #
 # 這兩個 image 不是在這支檔案裡直接 podman pull/podman-compose pull 的
@@ -96,16 +97,25 @@
   gather_facts: false
 
   vars_files:
-    - /srv/ansible/playbook/forgejo/forgejo_runtime_vars.yml
+    # 原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
+    # 檔案。/srv/ansible/var/ 是明確掛的獨立路徑（ansible-navigator.yml），
+    # 跟這支 playbook 搬進自己的 forgejo/ 子目錄這件事完全無關，不會被
+    # 「自動掛 playbook 自己 dirname」那個機制影響。
+    - /srv/ansible/var/forgejo.yaml
+    - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
+    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_vm_address
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
     # forgejo_data_volume/forgejo_db_data_volume——這兩個 podman named
-    # volume 的名字，拆成獨立檔案的理由見該檔案自己開頭的說明（跟
-    # forgejo_runtime_vars.yml 不一樣：這個不是機密、不是裝機時才渲染出來
-    # 的，是跟著整棵 srv/ 樹原封不動搬進 ISO 的靜態常數，而且故意不會被
-    # 這支檔案結尾的清理步驟刪掉，留著給以後的 RustFS 相關 playbook 讀）。
+    # volume 的名字，拆成獨立檔案的理由見該檔案自己開頭的說明：這個不是
+    # 機密、不是裝機時才渲染出來的，是跟著整棵 srv/ 樹原封不動搬進 ISO 的
+    # 靜態常數，而且故意不會被這支檔案結尾的清理步驟刪掉，留著給以後的
+    # RustFS 相關 playbook 讀。
     - var/volumes.yaml
 
   vars:
-    caddy_proxy_user: caddy-proxy # 寫死常數，跟 harbor-install.yml 裡 caddy_proxy_https_port/caddy_proxy_internal_port 待遇一樣，不需要透過 forgejo_runtime_vars.yml 渲染進來
+    caddy_proxy_user: caddy-proxy # 寫死常數，跟 harbor-install.yml 裡 caddy_proxy_https_port/caddy_proxy_internal_port 待遇一樣，不需要透過 vars_files 讀進來
     caddy_proxy_internal_port: 8443
     # 刻意不叫 docker-compose.yml——這個專案從頭到尾沒有用過 docker（連
     # EE image 都是純 podman build/run），只是 compose 這個格式本身的
@@ -584,10 +594,7 @@
           - "Forgejo 已就緒：https://{{ forgejo_hostname }}（透過 caddy-proxy 連）"
           - "admin 帳號：administrator，密碼交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
 
-    - name: '清掉這支 playbook 自己用過的一次性檔案（forgejo_runtime_vars.yml 裡有明文密碼，用完就刪；forgejo-install.yml 自己也是一次性的，裝完就沒用了——兩個檔案都在 playbook/forgejo/ 這同一層，共用一個 prefix。var/volumes.yaml 故意不在這個清單裡——那個檔案是刻意留著的，見它自己開頭的說明）'
+    - name: '刪掉 forgejo-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；不再有一份專屬的 forgejo_runtime_vars.yml 要一起清掉——var/forgejo.yaml/images.yaml/wireguard.yaml/caddy-proxy.yaml 現在是 /srv/ansible/var/ 底下的永久共用基礎設施，見 debian.yml「/srv/ansible/var/」那段的完整說明。var/volumes.yaml 一樣不動，刻意留著給以後的 RustFS 相關 playbook 讀，見它自己開頭的說明）'
       ansible.builtin.file:
-        path: "/srv/ansible/playbook/forgejo/{{ item }}"
+        path: /srv/ansible/playbook/forgejo/forgejo-install.yml
         state: absent
-      loop:
-        - forgejo_runtime_vars.yml
-        - forgejo-install.yml

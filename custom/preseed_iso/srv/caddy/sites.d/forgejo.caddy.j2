@@ -23,8 +23,10 @@
 # 固定 IP 10.80.0.3），後來發現那個方向在 rootless 多使用者隔離下原理上
 # 就走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有
 # 第三個具名網路」。{{ caddy_proxy_loopback_gateway }} 這個值現在不是
-# 這份檔案自己寫死的字面值，是集中宣告在 var/caddy-proxy.yaml、經
-# forgejo_runtime_vars.yml.j2 渲染進來的常數，完整說明見該檔案。
+# 這份檔案自己寫死的字面值，是集中宣告在 var/caddy-proxy.yaml、原封不動
+# 複製進 /srv/ansible/var/caddy-proxy.yaml、由 forgejo-install.yml 的
+# vars_files 讀進來的常數，完整說明見該檔案跟 debian.yml「/srv/ansible/
+# var/」那段。
 {{ forgejo_hostname }}:{{ caddy_proxy_internal_port }} {
 	tls internal
 	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ forgejo_internal_http_port }}

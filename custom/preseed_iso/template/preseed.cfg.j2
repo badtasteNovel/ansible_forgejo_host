@@ -323,7 +323,7 @@ d-i preseed/late_command string \
   echo '#!/bin/bash' > /target/root/setup-rootless-users.sh; \
   echo 'set -euo pipefail' >> /target/root/setup-rootless-users.sh; \
   echo 'groupadd podman-svc' >> /target/root/setup-rootless-users.sh; \
-  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }} {{ ci_daemon_user }} {{ openbao_user }}; do' >> /target/root/setup-rootless-users.sh; \
+  echo 'for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }} {{ ci_daemon_user }} {{ openbao_user }} {{ prometheus_user }} {{ perses_user }}; do' >> /target/root/setup-rootless-users.sh; \
   echo '  useradd --system --shell /usr/sbin/nologin --create-home --password "*" "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  usermod -aG podman-svc "$u"' >> /target/root/setup-rootless-users.sh; \
   echo '  NEXT=$(awk -F: "BEGIN{m=100000}{e=\$2+\$3; if(e>m)m=e}END{print m}" /etc/subuid)' >> /target/root/setup-rootless-users.sh; \
@@ -423,6 +423,13 @@ d-i preseed/late_command string \
 ### ci-daemon-install.yml 自己用 Ansible 的 file 模組建——那個 task 執行
 ### 時機已經太晚了。
   mkdir -p /target/srv/ci-daemon; \
+### /srv/prometheus、/srv/perses——同一個理由（CLAUDE.md「新增 /srv/<service>
+### 路徑」checklist 的第 1 步）：這兩個路徑雖然已經各自帶了一個 data/.gitkeep
+### 讓上面的 cp -r 順便建出來，但這裡還是明確補一行 mkdir -p，不依賴那個
+### 間接機制——跟 harbor-installer-cache/forgejo/ci-daemon 待遇一致，不要讓
+### 「這個目錄存不存在」這件事只靠一份有沒有放 .gitkeep 的隱性安排。
+  mkdir -p /target/srv/prometheus; \
+  mkdir -p /target/srv/perses; \
 ### /srv/done/ 專門放下面四個 unit（podman-network/firewall/software-install/
 ### finalizer）各自的完成標記（.done 空檔案，見各自 ConditionPathExists/
 ### ExecStart 的說明）。故意獨立於 /srv/init 之外，不會被 finalizer.sh 的
