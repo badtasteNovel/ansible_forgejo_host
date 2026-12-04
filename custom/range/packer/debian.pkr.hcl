@@ -98,6 +98,11 @@ variable "disk_size_mb" {
   default = 30720 # 30GB，跟 vm_disk_system_gb 預設值一致——靶場只需要系統碟，資料碟/Harbor 碟不是每次都需要，用不到就不先建
 }
 
+variable "compression_level" {
+  type    = number
+  default = 0 # vagrant post-processor 封裝 box 時的壓縮等級（0-9），0 = 不壓縮——靶場是拋棄式環境，封裝速度比 box 檔案大小重要
+}
+
 source "hyperv-iso" "debian_range" {
   vm_name   = var.vm_name
   cpus      = var.cpus
@@ -227,5 +232,6 @@ build {
   post-processor "vagrant" {
     output             = "../output/${var.vm_name}.box"
     provider_override  = "hyperv"
+    compression_level  = var.compression_level
   }
 }

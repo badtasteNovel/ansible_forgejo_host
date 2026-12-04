@@ -148,5 +148,5 @@
         msg:
           - "範本/ISO/金鑰都已經複製好、checksum 也算好了，接下來請在 Windows 開一個「系統管理員」身分的 PowerShell 視窗，執行："
           - "  cd {{ range_windows_dir }}"
-          - "  packer build -force -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" debian.pkr.hcl"
+          - "  packer build -force -var \"iso_path={{ range_windows_iso_path }}\" -var \"switch_name={{ range_switch_name }}\" -var \"ssh_private_key_file={{ range_windows_dir }}\\charlie_ed25519\" -var \"iso_checksum=sha256:{{ iso_sha256.stdout | trim }}\" -var \"compression_level=0\" debian.pkr.hcl"
           - "（完整 preseed 無人值守安裝，通常十幾分鐘到半小時；-force 是因為上一輪沒清乾淨就重跑會撞到 'Output directory exists: output-debian_range'，加這個旗標讓 Packer 自己覆蓋舊的輸出目錄；跑完會在 {{ range_windows_dir }}\\output\\debian-range.box 產出 Vagrant box，之後跑 task range:up）"
