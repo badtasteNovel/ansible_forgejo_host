@@ -40,7 +40,7 @@ prometheus、perses
 otel-collecter (為了蒐集 rustfs 資源使用狀況與 prometheus、perses 同屬 monitor service)
 dex
 ```
-=======================================================================================================================
+=======================================================================
 ```text
 firewall redirect 和 service firewall 
 dns 紀錄填寫
