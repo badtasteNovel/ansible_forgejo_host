@@ -1,0 +1,80 @@
+#!/bin/bash
+set -euo pipefail
+
+# day1-setup.deb 的 postinst——dpkg 把套件裡的檔案（srv/ 除了 init/ 以外
+# 的所有內容、bootstrap/ 的兩支二進位檔、usr/local/bin/nas-clone）解壓
+#到位之後，才會呼叫這支腳本做「檔案到位還不夠、需要額外動作」的部分：
+# 建 day-1 服務的 rootless 使用者、修正 /srv 底下的擁有者/權限、套用
+# firewall-day1、建 WireGuard 的 symlink。debian.yml（Stage 2）用
+# ansible.builtin.template 現場渲染這支腳本（harbor_user 之類帳號常數、
+# is_basic_host 這個旗標都在渲染時代入），打包進 day1.deb 的
+# DEBIAN/postinst，透過 Packer 的 shell provisioner 跑
+# `apt-get install -y day1.deb` 來觸發——跟 day-0 的 /srv/init/*.sh
+# 是同一個「裝好之後還要跑東西」的精神，差別只是觸發機制從 systemd
+# unit 換成 dpkg 的套件生命週期掛勾（postinst），因為這些檔案現在是
+# 透過一個真正的 .deb 套件安裝進去，不是裝機時 late_command 的 cp -r。
+#
+# dpkg 呼叫 postinst 時固定傳 "configure" 當第一個參數（還有第二個參數
+# ——前一個已設定的版本號，這裡永遠是全新安裝，沒有「前一版」可言，不用
+# 管）；只在這個 case 底下才做事，避免 dpkg 在其他生命週期階段
+# （abort-upgrade 之類）誤觸發這整套邏輯。
+
+case "${1:-}" in
+  configure)
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+
+### day-1 服務的 rootless 使用者——跟以前 preseed.cfg.j2 的
+### setup-rootless-users.sh 同一套邏輯（現有最大 subuid/subgid +1 動態
+### 算），差別是 podman-svc 這個群組已經在 day-0 建好了（見
+### day0-preseed.cfg.j2），這裡只需要 usermod -aG，不用 groupadd。
+for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }} {{ ci_daemon_user }} {{ openbao_user }} {{ prometheus_user }} {{ perses_user }}; do
+  useradd --system --shell /usr/sbin/nologin --create-home --password '*' "$u"
+  usermod -aG podman-svc "$u"
+  NEXT=$(awk -F: 'BEGIN{m=100000}{e=$2+$3; if(e>m)m=e}END{print m}' /etc/subuid)
+  usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" "$u"
+done
+
+### /srv 底下的擁有者/權限——day-0 已經把 /srv 本身跟 /srv/init 設好了
+### （chgrp podman-svc /srv、chmod 710）。這幾個 day-1 子目錄
+### （harbor-installer-cache/forgejo/podman-svc/images/ci-daemon/
+### prometheus/perses）本身已經是 day1.deb payload 的一部分（debian.yml
+### 在打包前就先建好這些空目錄，dpkg 原生支援打包/安裝空目錄，不需要
+### 在這裡 mkdir——這裡只做「名字要在目標機器上才能解析」的 chown/chgrp，
+### 見這支腳本開頭的說明）。
+chgrp podman-svc /srv/podman-svc
+chmod 710 /srv/podman-svc
+chown ansible-runner:podman-svc /srv/podman-svc/images
+chmod 750 /srv/podman-svc/images
+
+### home/{{ vm_user }}/bootstrap、home/{{ vm_user }}/scripts——dpkg 已經
+### 把檔案放到位，這裡補擁有者（.deb 裡的檔案預設是 root:root）。
+chown -R {{ vm_user }}:{{ vm_user }} /home/{{ vm_user }}/bootstrap /home/{{ vm_user }}/scripts
+chmod -R 700 /home/{{ vm_user }}/bootstrap /home/{{ vm_user }}/scripts
+
+### WireGuard 的 symlink——/srv/network/<segment>/ 底下的 show.sh/
+### add-peer.sh/remove-peer.sh 靠這個連結用相對路徑讀寫 /etc/wireguard/
+### <segment>/wg-*.conf，見 preseed.cfg.j2 原本同一段的完整說明。這個
+### symlink 的目標（/etc/wireguard/cluster/wg-cluster.conf）要等 Packer
+### 的 shell provisioner 把真正的 .conf 內容放上去才存在，但 ln -sf
+### 本身不要求目標已經存在，先建好連結沒問題。
+ln -sf /etc/wireguard/cluster/wg-cluster.conf /srv/network/cluster/wg-cluster.conf
+{% if is_basic_host %}
+ln -sf /etc/wireguard/basic/wg-basic.conf /srv/network/basic/wg-basic.conf
+{% endif %}
+
+### firewall-day1——day-0 的 firewall-day0.sh 已經在 day0 建置時跑過一次
+### （這次 Stage 2 的 Packer shell provisioner 也會用真正的
+### is_basic_host/is_dev 重新渲染、restart 一次，見 debian.pkr.hcl 自己
+### 的說明），這裡接著套用 day-1 的規則（caddy-proxy/ci-daemon/openbao
+### 的埠、NAT redirect）——firewall-day1.sh 本身就在這個套件的 srv/init/
+### 底下（day1_payload 的一部分，渲染時機跟這支 postinst 一樣是
+### debian.yml 現場渲染好的），這裡只負責呼叫它。
+bash /srv/init/firewall-day1.sh
+
+echo "day-1 設置完成。"
+
+exit 0

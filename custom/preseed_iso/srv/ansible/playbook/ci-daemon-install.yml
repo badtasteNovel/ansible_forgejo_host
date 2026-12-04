@@ -112,7 +112,7 @@
     - /srv/ansible/var/ci-daemon.yaml
     - /srv/ansible/var/images.yaml # ci_daemon_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_ci_daemon_port
-    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_peer_subnet
+    - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_peer_subnet
     - /srv/ansible/var/harbor.yaml # harbor_local_account
 
   tasks:

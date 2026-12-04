@@ -1,0 +1,12 @@
+[Unit]
+Description=分割/格式化/掛載這台 VM 的額外磁碟（Harbor/RustFS/data……），只在真正接上這些磁碟的那次開機跑一次
+ConditionPathExists=!/srv/done/extra-disks.done
+After=network.target
+[Service]
+Type=oneshot
+ExecStart=/srv/init/format-extra-disks.sh
+ExecStart=/usr/bin/mkdir -p /srv/done
+ExecStart=/usr/bin/touch /srv/done/extra-disks.done
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

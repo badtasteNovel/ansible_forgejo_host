@@ -1,48 +1,55 @@
 ---
-# 這支 playbook 完全不透過 vSphere/ESXi API（不裝 pyvmomi、不用 community.vmware），
-# 只靠純 SSH + scp + ESXi 自己的本地 CLI 工具（vmkfstools）：
-#   1. 產生兩組 SSH 金鑰：client 端（charlie 登入用）跟 VM 自己的 host key
-#      （host key 預先產生、透過 ISO 塞進去蓋掉 openssh-server 開機時自動生成的那組，
-#      這樣 fingerprint 在裝機前就已經知道，不用等 VM 開機、SSH 起來才去 scan）
-#   2. 產生 VM 自己的 WireGuard 金鑰，這台 VM 一定會被設成 WireGuard server
-#      （這也是它被叫做 control-panel 的原因）——不是選用功能。另外固定產生
-#      一組「WSL2 專用」的身分（見 wireguard_keys/wsl_peer.yml）——這是唯一
-#      需要在 build 時就決定好的 peer，之後任何其他機器（例如原生 Windows）
-#      都是透過 WSL2 接通的隧道，在 playbook/windows/add-peer.yml 裡用 SSH + wg set
-#      即時動態加入，不需要 build 時預先知道/決定「總共會有幾台機器」。接著
-#      掃描 custom/generated/keys/wireguard-keys/wireguard_peers/ 底下目前存在
-#      的 peer（現在永遠只有 "wsl" 這一個），讀出公鑰/PresharedKey/IP，動態
-#      組出 wg-cluster.conf 的 [Peer] 區塊
-#   3. 渲染 preseed.cfg、重新封裝 ISO（跟之前一樣，remaster-iso.sh 完全沒變邏輯）
-#   4. 渲染 .vmx
-#   5. SSH 進 hypervisor：建資料夾、scp 傳 ISO、scp 傳 .vmx、用 vmkfstools 建兩顆虛擬磁碟
-#      （系統碟 + 資料碟，資料碟 preseed 裝機時會自動格式化、掛載到 vm_data_mount_path）
+# Stage 2：把 day0.yml 建好的 qcow2（不含任何 VM 身分）變成這台真正 VM
+# 的最終磁碟——整套 day-1 設置（8 個 podman 管理的服務：帳號、srv/ 底下
+# 除了 init/ 以外的所有內容、caddy site 設定、firewall-day1，連同這台
+# VM 專屬的身分：SSH host key、WireGuard、hostname）全部在**建置期間**
+# 透過 Packer 的 SSH provisioner 裝好、設定好，不是留給真正部署目標的
+# 第一次開機才做——這是使用者明確要的「無人值守：開機完就全部裝好」，
+# 跟 d-i 的 preseed 完全不需要用在這裡：preseed/late_command 只在
+# debian-installer 真正跑裝機那一刻才存在（day0.yml 用的那次），這支
+# 要處理的是「已經裝好系統、直接開機」的磁碟，根本沒有 d-i chroot 可以
+# 寫，所以用 Packer 的 qemu builder 的 disk_image 模式（開一顆現成磁碟，
+# 不裝機）+ file/shell provisioner（SSH 進去真的做事）取代。
 #
-# 到這裡自動化就結束——VM 的「註冊」（register）跟「開機」刻意留給人工在 Host Client
-# 網頁介面上做，自動化程式碼完全不碰 ESXi 的管理層（inventory）。
+# day-1 的內容打包成一個 .deb（day1.deb，見 custom/day1/deb/
+# control.j2/postinst.j2），不是逐個檔案推——1 個套件對應這次建置的
+# 全部 day-1 檔案，postinst 負責「檔案到位後還要做的事」（建帳號、修
+# 權限、套 firewall-day1、建 symlink）。這個套件只給這次建置自己用，
+# 不是要散布的東西。
 #
-# 注意：.vmx 檔案格式、vmkfstools 語法是依 VMware 官方文件的一般知識寫的，
-# 沒有真實 ESXi 環境測過，實際跑之前請注意。
+# 流程：
+#   1. qemu-img create -b 從 day0.qcow2 clone 出一份工作副本（copy-on-
+#      write，不動 day0 本尊——day0 要能重複被很多台 VM 的 Stage 2 各自
+#      拿去用）
+#   2. day0 build 完成時，Packer 的 shutdown_command 已經把 charlie 的
+#      authorized_keys 清空過（避免每台 clone 共用同一把建置用的金鑰）
+#      ——這裡用 virt-customize 離線（不開機）注入一把這次建置專用的
+#      臨時金鑰，才能讓下面的 Packer 連得進去
+#   3. 打包 day1.deb
+#   4. 用 custom/day1/packer/debian.pkr.hcl（disk_image 模式）開這顆
+#      工作副本，SSH provisioner 裝 day1.deb、寫入這台 VM 真正的身分，
+#      shutdown_command 把臨時金鑰換回真正的 charlie 身分、關機
+#   5. 把這份已經 100% 裝好的最終 qcow2 轉成部署目標需要的格式（ESXi
+#      吃 vmdk、range 的 Hyper-V/Vagrant 吃 vhdx），上傳/clone 到目標
+#
+# 這支完全不碰 ESXi 的 vSphere/vCenter API，只靠 SSH + scp + ESXi 自己
+# 的本地 CLI（vmkfstools）。VM 的「註冊」跟「開機」仍然刻意留給人工在
+# Host Client 網頁介面上做。
+#
+# 額外磁碟（Harbor/RustFS/data……）例外：這些磁碟在 Stage 2 的 Packer
+# build 當下根本不存在（它們是這支 playbook 之後才用 vmkfstools -c 在
+# ESXi 上另外建的空磁碟），不可能在 build time 就分割格式化好。
+# format-extra-disks.sh/.service（見 custom/day1/packer/ 底下兩個檔案）
+# 一樣在 Stage 2 build time 裝進最終 image，但只會在這台 VM 真正開機、
+# 這些磁碟真的被接上去的那一次才會真的執行（ConditionPathExists 擋住
+# 之後每次開機重複跑）——這是整個流程裡唯一一塊無法在 build time 完成、
+# 必須留給真正部署目標第一次開機時自動（不是手動）處理的部分。
 
-- name: '產生 Debian VM 所需的所有檔案，上傳到 hypervisor 的 datastore'
+- name: '把 day0 的 qcow2 clone 成這台 VM 的最終磁碟（Packer SSH provisioner 裝 day1.deb + 寫入身分），上傳到 hypervisor 的 datastore'
   hosts: localhost
   connection: local
   gather_facts: false
 
-  # 每個服務自己的常數（Harbor、caddy-proxy、Forgejo……）都拆到 var/ 底下
-  # 各自一個檔案，不是全部塞在這支 playbook 自己的 vars: 裡——這份 vars:
-  # 本來只有 Harbor 一個服務的時候還好，Harbor/caddy-proxy/WireGuard/
-  # Forgejo 一路疊加之後開始難讀，而且這幾組值彼此幾乎不互相依賴，放在
-  # 同一個 dict 裡純粹是「歷史上就這樣加下去了」。以後再加新服務，就是
-  # 「var/ 底下多一個檔案 + 這裡多一行」，不用再回去改一個越長越難讀的
-  # vars: dict。這裡選 YAML + Ansible 原生的 vars_files:，不是 JSON——
-  # 這份檔案的風格是「每個值都附一段註解解釋為什麼」，JSON 完全不支援
-  # 註解，搬過去等於把這些說明全部丟掉（根目錄原本有一份 meta.json 就是
-  # 用 JSON 走這條路，後來發現從頭到尾沒有第二個服務真的用上，已經整個
-  # 拿掉，見 var/harbor.yaml 的 harbor_internal_http_port 那一行的說明）。
-  # 留在這支 playbook 自己 vars: 裡的，是真正屬於「這支 playbook 自己的
-  # 建置流程」的東西（VM 規格、各種路徑、hypervisor 連線資訊），不是任何
-  # 一個服務專屬的設定。
   vars_files:
     - var/harbor.yaml
     - var/caddy-proxy.yaml
@@ -52,110 +59,51 @@
     - var/openbao.yaml
     - var/prometheus.yaml
     - var/perses.yaml
-    - var/preseed-packages.yaml # d-i pkgsel/include 要裝的套件清單（preseed_packages/preseed_packages_dev_extra），單一事實來源——preseed.cfg.j2 的 pkgsel/include 那一行、debian.yml 自己下載本地快取那段都讀這份檔案，見該檔案自己開頭的說明
-    - var/wireguard.yaml
-    - var/images.yaml # 全專案服務 image 的集中宣告處，見該檔案自己開頭的說明（範圍只收這個專案自己能選版本的服務 image，EE base image/Harbor 自己綁死的子 image 不在內）
-    - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml" # CPU/記憶體/磁碟大小，依 hardware_profile 動態選擇 dev 還是 production 這兩份檔案之一（見該目錄下兩份檔案開頭的說明）；task build:debian 用 gum choose 現場問、預設 dev，經 --extra-vars 傳進來，沒傳就照這裡的 default 落在 dev
+    - var/global/wireguard.yaml
+    - var/images.yaml
+    - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml"
 
   vars:
-    # 沒有 vm_name 的預設值——這是「這次要建的 VM 叫什麼」這種每次 build 的
-    # 輸入參數，不是 ISO/OS 等級的靜態設定，所以不放在 manifest.json 裡，
-    # 也不在這裡寫死。custom/scripts/tasks/go-task/build-vm.yaml 用
-    # custom/scripts/vm-form/debian/main.go（用 huh 寫的互動表單，go run
-    # 現場跑）現場問使用者，再用 --extra-vars 傳進來。刻意不放預設值：
-    # 之前到處各自寫死 "debian-vm" 字串（這裡、Taskfile、
-    # playbook/windows/add-peer.yml、custom/scripts/tasks/ansible/wireguard_keys/vm_key.yml……），
-    # 哪天要加第二台 VM、只改掉其中幾個地方，就會悄悄兜不起來——還真的抓到
-    # 好幾處漏改的。
     vm_user: charlie
-    # vm_cpus/vm_memory_mb/vm_disk_system_gb/vm_extra_disks（除系統碟外
-    # 所有磁碟的完整定義，見下面 vm_data_mount_path）不在這裡——拆到
-    # var/hardware/debian-dev.yml、var/hardware/debian-production.yml 兩份
-    # 檔案，由上面的 vars_files: 依 hardware_profile 動態載入其中一份
-    # （見該目錄下兩份檔案開頭的說明）。
-    vm_data_mount_path: "/data" # vm_extra_disks 的 data 這一項會引用這個值當 mount_path；留在這裡（不是 var/hardware/*.yml）是因為它是這支 playbook 自己的路徑常數，不分 dev/production，兩份硬體檔案可以直接引用同一個值
-    vm_ssh_port: 52222 # 不用預設 22，躲開公開掃描，也避開跟其他服務（例如之後可能裝的 Kubernetes/Cilium）的 port 衝突
+    vm_data_mount_path: "/data"
+    vm_ssh_port: 52222
 
-    keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys" # is_dev（本機 Vagrant/Hyper-V 靶場）跟正式 build:debian 分開放金鑰目錄——拋棄式測試環境跟正式環境本來就不該共用同一把 charlie/host/ansible-runner 私鑰，之前兩邊都落在 custom/generated/keys/ 底下（因為這裡只用 vm_user 這個固定常數當檔名，不是用 vm_name），是真的共用了同一把私鑰，才拆開；is_dev 本身一定有值（var/wireguard.yaml 預設 false），這裡才能安心引用
-    wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys" # custom/generated/keys/ 底下按用途分的子資料夾之一
-    wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers" # 每個 peer 一個子目錄，現在固定只有 "wsl" 這一個，見 custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml
-    ssh_key_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519" # VM 上 charlie 登入用的 client 金鑰
-    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # VM 自己的 host key——放在 known-hosts/ 底下，因為這把金鑰的用途就是 known_hosts 驗證
-    # VM 自己 SSH 回自己 127.0.0.1 用的金鑰——ansible-navigator 的 EE 容器
-    # 透過 podman secret 拿到私鑰，連回 host 的 ansible-runner 帳號（再用
-    # sudo 切到 harbor/caddy-proxy），不是給任何外部機器用的，跟
-    # ssh_key_path（charlie，給人登入用）/ssh_host_key_path（VM 的身分，
-    # 給外部 known_hosts 驗證用）兩個完全不同用途，所以另開一把，不要混用
+    keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys"
+    wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
+    wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
+    ssh_key_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519"
+    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519"
     ansible_runner_key_path: "{{ keys_dir }}/ssh/ansible_runner_ed25519"
     hypervisor_known_hosts_path: "{{ keys_dir }}/known-hosts/hypervisor_known_hosts"
-    # 沒有 known_hosts_path 這個變數——這支 playbook 只負責產生原始金鑰材料，
-    # 不組「可以直接拿來連線用」的 known_hosts 檔案，那是 SSH client 端的設定，
-    # 歸 playbook/wsl/connect.yml 管（正式環境 WSL2 自己那份)/
-    # playbook/windows/add-peer.yml 管（原生 Windows 那份)，見兩份檔案
-    # 開頭的說明。
 
-    generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}" # 跟 keys_dir 同一個理由：is_dev（靶場）的 ISO/preseed 輸出不要跟正式環境的混在一起，落在 custom/range/generated/ 底下，不是 custom/generated/
-    preseed_output_dir: "{{ generated_dir }}/preseed/{{ vm_name }}" # 存放要塞進 ISO 的所有檔案（preseed.cfg + host key）
-    preseed_srv_output_dir: "{{ preseed_output_dir }}/srv" # preseed_output_dir 底下專門放「裝完機最終會進 VM /srv 底下」那些檔案的子目錄，目錄結構直接對齊最終的 /srv 結構（srv/ansible/、srv/harbor/、srv/caddy/...），late_command 才能用一行 cp -r 整個搬過去，不用每個檔案各寫一行 mkdir/cp/chmod
-    preseed_bootstrap_output_dir: "{{ preseed_output_dir }}/bootstrap" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }}/bootstrap 底下的那些一次性檔案（bootstrap-sudo/bootstrap-services/services/——防火牆相關的腳本已經搬到 srv/init/，見 preseed_srv_output_dir）
-    preseed_home_output_dir: "{{ preseed_output_dir }}/home" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }} 底下、但不是一次性的那些檔案（目前只有 scripts/——~/scripts/wireguard/ 的 Taskfile，task/gum 本身已經改成系統全域裝進 /usr/local/bin，見 srv/init/software-install.sh，不在這裡），跟 bootstrap/ 不一樣：bootstrap/ 整組是一次性、跑完會自我刪除，這裡的東西是打算長期留著用的，所以不能也不該放進 bootstrap/
-    preseed_etc_output_dir: "{{ preseed_output_dir }}/etc" # 同一個道理，裝完機最終會進 VM /etc 底下的靜態系統設定檔（目前只有 vim/vimrc.local，修 SSH client 轉發過來的 LANG/LC_* 若這台 VM 沒 generate 過、vim 顯示 UTF-8 內容會亂碼但 cat 不受影響的問題，見該檔案開頭說明）
-    preseed_usr_local_bin_output_dir: "{{ preseed_output_dir }}/usr/local/bin" # 同一個道理，裝完機最終會進 VM /usr/local/bin 底下的系統全域指令（目前只有 nas-clone，見該檔案開頭的說明）——跟 task/gum/yq/rc 這幾個 software-install.sh 執行期裝的工具不一樣，這個是裝機前就渲染好、跟著 ISO 一起進去的，因為它的內容是我們自己寫的腳本，不是要從網路下載的第三方執行檔
-    # is_dev 專用的本地 apt 套件快取——range:build（debian.yml）每次都會
-    # 互動詢問要不要重新下載（trixie 是滾動更新的 suite，套件版本隨時
-    # 可能變，見下面「本地 apt 套件快取」那一整段的說明），選了才會在
-    # 本機用 debian:13-slim 容器下載好、整理成 flat repository 格式，
-    # 固定放在 custom/range/generated/apt-cache/（不分 vm_name，是長期
-    # 保留的 cache，不是每次 build 都清掉重建的暫存，見該腳本自己的
-    # 說明）；preseed_apt_cache_output_dir 對齊最終 ISO 裡的 /cdrom/apt-cache，
-    # 只有 is_dev 才會被下面的 task 填進東西，preseed.cfg.j2 is_dev 那段
-    # apt-setup/local0 設定才讀得到。production 的 build:debian 完全不會
-    # 用到這兩個變數。
-    apt_cache_src_dir: "{{ playbook_dir }}/../../../custom/range/generated/apt-cache"
-    preseed_apt_cache_output_dir: "{{ preseed_output_dir }}/apt-cache"
-    iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}"
-    preseed_output_iso: "{{ iso_output_dir }}/{{ vm_name }}-preseed.iso"
+    generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}"
+    day0_qcow2_path: "{{ playbook_dir }}/../../../custom/generated/day0/debian/disk.qcow2" # day0 跟 is_dev 無關，range 跟正式 build:debian 共用同一份；字面值跟 day0.yml 自己各自獨立宣告，見該檔案開頭的說明
+
+    stage2_build_dir: "{{ generated_dir }}/stage2/{{ vm_name }}" # 這次 build 的暫存：day0 的 COW 工作副本、day1.deb 的 staging、Packer 的輸出，上傳完就整個清掉
+    day1_payload_dir: "{{ stage2_build_dir }}/day1-payload" # day1.deb 的檔案樹本身（含 DEBIAN/ 控制資訊），dpkg-deb --build 直接對這個目錄打包
+    day1_deb_path: "{{ stage2_build_dir }}/day1.deb"
+    day0_work_qcow2_path: "{{ stage2_build_dir }}/day0-work.qcow2"
+    stage2_builder_ssh_key_path: "{{ stage2_build_dir }}/builder_ed25519" # 這次建置用完即丟的金鑰，不會被封進最終 qcow2
+    stage2_packer_output_dir: "{{ stage2_build_dir }}/packer-output"
+    stage2_packer_template: "{{ playbook_dir }}/../../../custom/day1/packer/debian.pkr.hcl"
+    stage2_wg_cluster_conf_path: "{{ stage2_build_dir }}/wg-cluster.conf"
+    stage2_wg_basic_conf_path: "{{ stage2_build_dir }}/wg-basic.conf" # is_basic_host=false 時這個檔案會是空檔案（Packer 的 file provisioner 需要一個真的存在的來源檔案，不能整個跳過這個 provisioner），見下面對應的 task
+    stage2_firewall_day0_path: "{{ stage2_build_dir }}/firewall-day0.sh"
+    stage2_format_extra_disks_path: "{{ stage2_build_dir }}/format-extra-disks.sh"
+
+    iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}" # 這次 build 真正的交付物（.vmx、轉檔好的最終磁碟），沿用舊設計的路徑慣例
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
-    remaster_iso_script: "{{ playbook_dir }}/../../../custom/scripts/remaster-iso/debian.sh" # 獨立宣告成變數，以後要換成別的腳本/工具比較方便改
-    prefetch_apt_cache_script: "{{ playbook_dir }}/../../../custom/scripts/prefetch-apt-cache/debian.sh" # 同一個理由；is_dev 專用，見下面「本地 apt 套件快取」那一段的說明
-
-    # Harbor offline installer——是不是要把這個資料夾下載好、烘焙進 ISO，
-    # 現在取決於 is_basic_host（custom/scripts/vm-form/debian/main.go 問的
-    # 「這台 VM 要當 Harbor 伺服器嗎？」，見該檔案開頭的說明：這題跟
-    # is_basic_host 合併成一題問了）。這個資料夾故意不放在
-    # preseed_output_dir（每次 build 都會被清掉重建的暫存目錄）底下，是直接
-    # 下載到 custom/preseed_iso/srv/harbor/offline-installer/——跟整棵
-    # custom/preseed_iso/srv/ 樹本身一樣，是「長期存在、下次 build 可以直接
-    # 重複用」的工作目錄，不是一次性產物；真正的內容本體被
-    # custom/preseed_iso/srv/harbor/offline-installer/.gitignore 擋掉，不會
-    # 進版控，跟 custom/iso/、custom/generated/ 的既有慣例一致。
-    harbor_offline_installer_src_dir: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/harbor/offline-installer"
-    # 跟 srv/ansible/playbook/harbor-install.yml 自己算 harbor_tgz_name 的
-    # 公式必須一致——那支檔案現在不會再下載這個檔案了（只會讀現成的，見
-    # 它自己開頭的說明），但檔名公式是兩邊各自獨立宣告的常數，不是共用變數
-    # （build-time 的 debian.yml 跟 runtime 的 harbor-install.yml 本來就是
-    # 兩次完全分開的 ansible-playbook 執行，沒有變數可以共用），改版號要兩邊
-    # 一起改，忘了改的話下面「下載」那個 task 會抓到跟 harbor-install.yml
-    # 預期不一樣的檔名，直接在 harbor-install.yml 的 unarchive 那步找不到
-    # 檔案失敗，不會悄悄用錯版本。
-    harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz"
-    harbor_offline_installer_tgz_path: "{{ harbor_offline_installer_src_dir }}/{{ harbor_tgz_name }}"
+    system_disk_format: "{{ 'vhdx' if is_dev else 'vmdk' }}" # production 走 ESXi 吃的 vmdk；range 走 Hyper-V/Vagrant 吃的 vhdx——來源永遠是 Stage 2 Packer build 產出的那份已經裝好 day-1 的最終 qcow2
+    system_disk_converted_path: "{{ iso_output_dir }}/{{ vm_name }}-system.{{ system_disk_format }}"
 
     datastore_vm_dir: "/vmfs/volumes/{{ hypervisor_datastore }}/{{ vm_name }}"
-    datastore_iso_path: "{{ datastore_vm_dir }}/{{ vm_name }}-preseed.iso"
-    datastore_vmx_path: "{{ datastore_vm_dir }}/{{ vm_name }}.vmx"
+    datastore_system_import_vmdk_path: "{{ datastore_vm_dir }}/{{ vm_name }}-system-import.vmdk" # vmkfstools -i 的來源檔名，轉完之後會刪掉，不是最終答案
     datastore_system_vmdk_path: "{{ datastore_vm_dir }}/{{ vm_name }}.vmdk"
-    # 沒有 datastore_data_vmdk_path/datastore_harbor_vmdk_path/
-    # datastore_rustfs_vmdk_path 這幾個變數了——這幾顆碟現在是
-    # var/hardware/debian-{{ hardware_profile }}.yml 的 vm_extra_disks
-    # 清單裡的項目，路徑直接在下面的迴圈 task 裡用 item.name 組出來
-    # （{{ datastore_vm_dir }}/{{ vm_name }}-{{ item.name }}.vmdk），不需要
-    # 每加一顆碟就手動宣告一個新變數。
+    datastore_vmx_path: "{{ datastore_vm_dir }}/{{ vm_name }}.vmx"
 
-    # 沒有 caddy_certs_dir 這個變數——build 時不再生成任何 CA/leaf 憑證。
-    # Caddy 用 tls internal，第一次處理每個 site 時才自己現場生成本地 CA、
-    # 簽發 leaf 憑證，存在它自己掛進去的 /data（見 caddy-proxy-install.yml），
-    # 完全是 runtime 的事，跟這支 build-time playbook 無關。
+    harbor_offline_installer_src_dir: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/harbor/offline-installer"
+    harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz"
+    harbor_offline_installer_tgz_path: "{{ harbor_offline_installer_src_dir }}/{{ harbor_tgz_name }}"
 
     hypervisor_hostname: "{{ lookup('env', 'HYPERVISOR_HOSTNAME') }}"
     hypervisor_username: "{{ lookup('env', 'HYPERVISOR_USERNAME') }}"
@@ -173,13 +121,22 @@
         that:
           - vm_name is defined
           - vm_name | length > 0
-          - iso_path is defined
         fail_msg: >-
-          請確認透過 --extra-vars 傳入 vm_name（custom/scripts/vm-form/debian
-          問出來的值）跟 iso_path（task select-iso 的輸出路徑）——正常透過
-          task build:debian 跑就不用自己管這兩個，Taskfile 會自動帶
+          請確認透過 --extra-vars 傳入 vm_name——正常透過 task build:debian
+          跑就不用自己管這個
 
-    - name: '確認 hypervisor 連線資訊都有值——is_dev 的本機靶場不會跑到後面上傳 hypervisor 的那幾步，不需要這些值，所以跳過這個檢查'
+    - name: '確認 day0 的 qcow2 已經建好'
+      ansible.builtin.stat:
+        path: "{{ day0_qcow2_path }}"
+      register: day0_qcow2_stat
+
+    - name: '擋下「day0 還沒建過」的情況'
+      ansible.builtin.assert:
+        that:
+          - day0_qcow2_stat.stat.exists
+        fail_msg: "{{ day0_qcow2_path }} 不存在——請先跑 task day0:build（久久才需要跑一次，不是每次建 VM 都要做）"
+
+    - name: '確認 hypervisor 連線資訊都有值——is_dev 的本機靶場不會跑到後面上傳 hypervisor 的那幾步，不需要這些值'
       ansible.builtin.assert:
         that:
           - hypervisor_hostname | length > 0
@@ -192,7 +149,7 @@
           跑就不用自己管這個，Taskfile 會自動 source .env
       when: not is_dev
 
-    - name: '確認 use_nas=true 時 NAS 連線資訊/路徑都有值——use_nas=false 的 build 完全不會讀到 nas_host/nas_username/nas_password/nas_path（見 var/rustfs.yaml 的說明），不需要檢查'
+    - name: '確認 use_nas=true 時 NAS 連線資訊/路徑都有值'
       ansible.builtin.assert:
         that:
           - nas_host | length > 0
@@ -202,28 +159,9 @@
           - nas_path.endswith('/')
         fail_msg: >-
           use_nas=true 時，custom/.env 要先填好 NAS_HOST/NAS_USERNAME/
-          NAS_PASSWORD，且表單問的 nas_path 要以 / 結尾——正常透過
-          task build:debian/range:build 跑就不用自己管這個
+          NAS_PASSWORD，且表單問的 nas_path 要以 / 結尾
       when: use_nas | bool
 
-    # 上面那個 assert 只擋格式（空值、結尾要不要有 /），擋不住「nas_path
-    # 開頭那段 share 名稱打錯字」這類錯誤——這種錯誤以前要等 VM 真的裝完、
-    # rclone-backup.service 第一次觸發才會被發現，看到的是 rclone 自己的
-    # SMB 協定層錯誤訊息（例如 "Network Name Not Found"），不會直接告訴
-    # 你是 nas_path 打錯，要先 ssh 進 VM 自己排查。改成在 build time 直接
-    # 用 rclone 真的連一次 NAS，驗證邏輯跟下面 harbor_local_account/
-    # harbor_local_password 那個 assert 同一個精神：能在 build time 擋掉
-    # 的設定錯誤，不要留到 VM 裝完才讓使用者自己猜。
-    #
-    # 用一個跑完就刪的暫存 rclone config（ansible.builtin.tempfile），不
-    # 動 custom/.env 或任何持久檔案；密碼跟 usr/local/bin/nas-clone.j2
-    # 組 connection string 用同一個函式先過 rclone obscure——rclone 的
-    # config 格式本來就要求密碼欄位是 obscure 過的值，直接塞明文會被當成
-    # 「不是合法的 obscured 字串」喊錯，不是真的因為密碼不對。block/always
-    # 整段都掛 no_log，避免 obscure 過程中密碼相關的指令列/輸出被印出來；
-    # 真正要給使用者看的失敗訊息（rclone 自己回報的錯誤文字）在 block 外面
-    # 一個獨立的 fail task 印，那個 task 沒有 no_log，訊息才會真的顯示
-    # 出來。
     - name: 'use_nas=true 時，build time 先用 rclone 真的連一次 NAS，驗證 nas_path 的 share 名稱／連線資訊是對的'
       when: use_nas | bool
       no_log: true
@@ -234,12 +172,12 @@
             suffix: _rclone_nas_probe
           register: nas_probe_config
 
-        - name: '密碼過 rclone obscure（跟 usr/local/bin/nas-clone.j2 組 connection string 的做法一樣）'
+        - name: '密碼過 rclone obscure'
           ansible.builtin.command: rclone obscure {{ nas_password }}
           register: nas_probe_obscured_password
           changed_when: false
 
-        - name: '寫這個暫存 config（這支本機探測用真正的 rclone.conf 格式——跟 VM 上的 nas-clone 不一樣，VM 端現在已經不用設定檔、改用 connection string，但格式上的 [backup]/smb/host/user/pass 欄位定義是一樣的，只是放在本機、用完即丟）'
+        - name: '寫這個暫存 config'
           ansible.builtin.copy:
             dest: "{{ nas_probe_config.path }}"
             mode: "0600"
@@ -256,40 +194,29 @@
           changed_when: false
           failed_when: false
       always:
-        - name: '刪掉剛剛那個暫存 config，不留在本機磁碟'
+        - name: '刪掉剛剛那個暫存 config'
           ansible.builtin.file:
             path: "{{ nas_probe_config.path }}"
             state: absent
           when: nas_probe_config is defined and nas_probe_config.path is defined
 
-    - name: '依照上面 rclone 探測的結果決定要不要擋下這次 build（這個 task 本身沒有 no_log：訊息裡只會出現 host/nas_path/rclone 自己的錯誤文字，密碼不會出現在這裡）'
+    - name: '依照上面 rclone 探測的結果決定要不要擋下這次 build'
       ansible.builtin.fail:
         msg: >-
           nas_path（目前填的是 "{{ nas_path }}"）或 NAS（{{ nas_host }}）的
-          連線資訊看起來不對，build 前用 rclone 連一次 NAS 驗證失敗：
-          {{ nas_probe_result.stderr | default('(沒有 stderr 輸出)') }}
-          最常見的原因是 nas_path 開頭那一段 share 名稱打錯字（例如打成
-          "mesfolder" 但 NAS 上真正的 share 叫 "mes_folder"）——先確認
-          NAS 上實際存在的 share 名稱，改好 nas_path 再重新 build。
+          連線資訊看起來不對：{{ nas_probe_result.stderr | default('(沒有 stderr 輸出)') }}
       when: use_nas | bool and nas_probe_result is defined and nas_probe_result.rc != 0
 
-    # 這裡曾經有一個驗證 custom/.env 的 PUSH_ACCOUNT/PUSH_PASSWORD 格式的
-    # task——harbor_local_account/harbor_local_password 現在整個離開
-    # `.env`（帳號是寫死常數 ci-daemon-push，密碼是 harbor-install.yml
-    # 執行期用 ansible.builtin.password 現場生成的臨時值，見
-    # var/openbao.yaml 開頭的說明），不再是人填的值，這個驗證因此整個
-    # 失去存在理由，直接刪掉，不是遺漏。
-
-    - name: '確保 custom/generated/keys/、custom/generated/preseed/、custom/generated/iso/ 目錄存在'
+    - name: '確保工作目錄存在'
       ansible.builtin.file:
         path: "{{ item }}"
         state: directory
         mode: "0700"
       loop:
         - "{{ keys_dir }}"
-        - "{{ keys_dir }}/ssh" # ssh_key_path 的上層目錄
-        - "{{ keys_dir }}/known-hosts/{{ vm_name }}" # ssh_host_key_path 的上層目錄
-        - "{{ preseed_output_dir }}"
+        - "{{ keys_dir }}/ssh"
+        - "{{ keys_dir }}/known-hosts/{{ vm_name }}"
+        - "{{ day1_payload_dir }}"
         - "{{ iso_output_dir }}"
 
     - name: '產生 SSH 金鑰對（charlie 登入用，若已存在則不重建）'
@@ -309,42 +236,25 @@
         type: ed25519
         comment: "{{ vm_name }}"
 
-    - name: '把 host key 複製進 ISO 注入資料夾（用複製檔案，不把金鑰內容塞進 late_command 字串）'
-      ansible.builtin.copy:
-        src: "{{ item.src }}"
-        dest: "{{ preseed_output_dir }}/{{ item.dest }}"
-        remote_src: true
-        mode: "{{ item.mode }}"
-      loop:
-        - { src: "{{ ssh_host_key_path }}", dest: ssh_host_key, mode: "0600" }
-        - { src: "{{ ssh_host_key_path }}.pub", dest: ssh_host_key.pub, mode: "0644" }
-
     - name: '產生 ansible-runner 的 SSH 金鑰對（VM 連回自己 127.0.0.1 用，若已存在則不重建）'
       community.crypto.openssh_keypair:
         path: "{{ ansible_runner_key_path }}"
         type: ed25519
         comment: "ansible-runner@{{ vm_name }}"
 
-    - name: '讀取 ansible-runner 公鑰內容（要寫進它自己的 authorized_keys）'
+    - name: '讀取 ansible-runner 公鑰內容'
       ansible.builtin.slurp:
         src: "{{ ansible_runner_key_path }}.pub"
       register: ansible_runner_public_key_raw
 
-    - name: '把 ansible-runner 的私鑰複製進 ISO 注入資料夾——公鑰內容直接用變數塞進 late_command 的 authorized_keys 那一行，不需要另外複製 .pub 檔案進去'
-      ansible.builtin.copy:
-        src: "{{ ansible_runner_key_path }}"
-        dest: "{{ preseed_output_dir }}/ansible_runner_key"
-        remote_src: true
-        mode: "0600"
-
-    - name: '確保 VM 自己的 cluster WireGuard 金鑰已經產生（只有 VM 自己的身分，跟 peer 金鑰完全分開）'
+    - name: '確保 VM 自己的 cluster WireGuard 金鑰已經產生'
       ansible.builtin.include_tasks:
         file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/vm_key.yml"
       vars:
         wireguard_keys_dir: "{{ wireguard_keys_base_dir }}"
         wireguard_key_name: cluster
 
-    - name: '確保 VM 自己的 basic WireGuard 金鑰已經產生（跟 cluster 那組完全獨立，見上面兩套身分的說明；只有這台 VM 真的是 basic 的 host 才需要，不是每台 VM 都無條件產生）'
+    - name: '確保 VM 自己的 basic WireGuard 金鑰已經產生（只有這台 VM 真的是 basic 的 host 才需要）'
       ansible.builtin.include_tasks:
         file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/vm_key.yml"
       vars:
@@ -352,7 +262,7 @@
         wireguard_key_name: basic
       when: is_basic_host | bool
 
-    - name: '產生 WSL2 第一次接通 wg-cluster 隧道要用的那組固定 WireGuard 身分（不再是數量可變的匿名 slot，見 wsl_peer.yml 開頭說明；basic 沒有這種機制，見上面的說明）'
+    - name: '產生 WSL2 第一次接通 wg-cluster 隧道要用的那組固定 WireGuard 身分'
       ansible.builtin.include_tasks:
         file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml"
 
@@ -361,19 +271,19 @@
         src: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster"
       register: wireguard_cluster_private_key_raw
 
-    - name: '讀取 VM 自己的 basic WireGuard 私鑰（只有這台 VM 是 host 才存在，見上面產生金鑰那個 task 的 when）'
+    - name: '讀取 VM 自己的 basic WireGuard 私鑰（只有這台 VM 是 host 才存在）'
       ansible.builtin.slurp:
         src: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_basic"
       register: wireguard_basic_private_key_raw
       when: is_basic_host | bool
 
-    - name: '列出目前已經存在的 cluster WireGuard peer 目錄（數量不固定，可能是 0 個；basic 沒有對應的目錄，peer 是開機後用 /srv/network/basic/ 的 shell script 現場加的，不是 build 時列出來的）'
+    - name: '列出目前已經存在的 cluster WireGuard peer 目錄'
       ansible.builtin.find:
         paths: "{{ wireguard_peers_dir }}"
         file_type: directory
       register: wireguard_cluster_peer_dirs
 
-    - name: '讀出每個 cluster peer 的公鑰／PresharedKey／IP，組成清單（給 wg-cluster.conf.j2 的 Peer 迴圈用）'
+    - name: '讀出每個 cluster peer 的公鑰／PresharedKey／IP，組成清單'
       ansible.builtin.set_fact:
         wireguard_cluster_peers: "{{ wireguard_cluster_peers | default([]) + [{
           'name': item.path | basename,
@@ -385,40 +295,21 @@
       loop_control:
         label: "{{ item.path | basename }}"
 
-    - name: '建立 ISO 注入資料夾裡的 wireguard/cluster/ 目錄——wg-cluster.conf／.key 都放這裡，late_command 直接整個目錄 cp -r 到 /etc/wireguard/cluster，不用一個檔案一個檔案搬（跟 bootstrap/、srv/ 整包 copy 進 ISO 是同一個「目錄結構直接對齊最終路徑、late_command 整個 cp -r」慣例，只是這裡是逐步渲染/複製單個檔案進來，所以需要先手動建好目錄，不像 bootstrap/srv 那樣整包 copy 自己就會建好）'
-      ansible.builtin.file:
-        path: "{{ preseed_output_dir }}/wireguard/cluster"
-        state: directory
-        mode: "0700"
-
-    - name: '建立 ISO 注入資料夾裡的 wireguard/basic/ 目錄——只有這台 VM 是 basic host 才需要（見上面兩套 WireGuard 身分的說明）'
-      ansible.builtin.file:
-        path: "{{ preseed_output_dir }}/wireguard/basic"
-        state: directory
-        mode: "0700"
-      when: is_basic_host | bool
-
-    - name: '渲染 VM 的 wg-cluster.conf，放進 ISO 注入資料夾（Peer 區塊數量跟著 wireguard_cluster_peers 走，可能是 0 個）'
+    - name: '渲染 wg-cluster.conf（直接渲染成檔案——這次不用先渲染進 ISO 注入資料夾，是給 Packer 的 file provisioner 直接當來源檔案用）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/template/wireguard_control_panel/wg-cluster.conf.j2"
-        dest: "{{ preseed_output_dir }}/wireguard/cluster/wg-cluster.conf"
+        dest: "{{ stage2_wg_cluster_conf_path }}"
         mode: "0600"
       vars:
         wireguard_private_key: "{{ (wireguard_cluster_private_key_raw.content | b64decode).strip() }}"
         wireguard_vm_address: "{{ wireguard_cluster_vm_address }}"
         wireguard_listen_port: "{{ wireguard_cluster_listen_port }}"
         wireguard_peers: "{{ wireguard_cluster_peers | default([]) }}"
-        # wireguard_cluster_peers 本來就看得到，不需要在這裡用 set_fact 宣告
-        # 成別的名字——理由跟之前 enable_wireguard 那次踩到的坑一樣：task 的
-        # vars: 裡用同名又參照自己會造成無窮遞迴 templating，這裡直接接到
-        # wg-cluster.conf.j2 自己要用的 wireguard_peers 這個名字即可，一個
-        # peer 都沒有時完全不會被 set_fact 設到，是 undefined，不是空字串／
-        # false，套 default([]) 接住就好。
 
-    - name: '渲染 VM 的 wg-basic.conf，放進 ISO 注入資料夾（沒有 Peer 迴圈——basic 的 peer 不是 build 時預先產生的，一律是空的 [Interface]-only 設定，裝機後由 /srv/network/basic/ 的 shell script 現場加；只有這台 VM 是 host 才需要這份檔案。這個檔案的 basename 會直接變成 wg-quick 建出來的 OS 網路介面名稱，原本叫 wg-infrastructure.conf 時 17 個字元超過 Linux IFNAMSIZ 15 字元上限，實機跑 iptables-restore 會直接報錯，見上面 is_basic_host 那段常數註解的完整改名理由）'
+    - name: '渲染 wg-basic.conf（只有這台 VM 是 host 才有真正內容）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/template/wireguard_control_panel/wg-basic.conf.j2"
-        dest: "{{ preseed_output_dir }}/wireguard/basic/wg-basic.conf"
+        dest: "{{ stage2_wg_basic_conf_path }}"
         mode: "0600"
       vars:
         wireguard_private_key: "{{ (wireguard_basic_private_key_raw.content | b64decode).strip() }}"
@@ -426,35 +317,43 @@
         wireguard_listen_port: "{{ wireguard_basic_listen_port }}"
       when: is_basic_host | bool
 
-    - name: '把 VM 自己的 WireGuard 私鑰原始內容也放進 ISO 注入資料夾（跟 .conf 內嵌的那份是同一個值，見 custom/preseed_iso/srv/network/*/show.sh 自己的說明：這份檔案是給 show.sh/peer 認領腳本直接讀取用的，不是重新生成一份不同的金鑰）——cluster 無條件跑，basic 只有這台 VM 是 host 才有對應的金鑰可以複製'
+    - name: '不是 basic host 時，放一個空檔案在同一個路徑——Packer 的 file provisioner 需要一個真的存在的來源檔案，不能整個跳過這個 provisioner（HCL 沒有條件式 provisioner 的語法），空檔案送過去之後 debian.pkr.hcl 自己的 shell provisioner 會用 [ -s ... ] 判斷要不要真的處理'
       ansible.builtin.copy:
-        src: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_{{ item }}"
-        dest: "{{ preseed_output_dir }}/wireguard/{{ item }}/wg-{{ item }}.key"
+        dest: "{{ stage2_wg_basic_conf_path }}"
+        content: ""
         mode: "0600"
-      loop:
-        - cluster
-        - basic
-      when: item == 'cluster' or (is_basic_host | bool)
+      when: not (is_basic_host | bool)
 
-    - name: "編譯 bootstrap-sudo（charlie SSH 進去後可以自己選擇要不要手動執行的一次性救援腳本，見 custom/scripts/bootstrap-sudo/main.go 開頭說明；go run 不適用——這支要跑在 VM 上，VM 不會有 Go 工具鏈、也不會有這份原始碼，所以這裡要交叉編譯成靜態執行檔，直接塞進 ISO）——放進 preseed_bootstrap_output_dir，直接對齊最終 ~{{ vm_user }}/bootstrap/ 的結構"
-      ansible.builtin.command:
-        cmd: go build -o {{ preseed_bootstrap_output_dir }}/bootstrap-sudo .
-        chdir: "{{ playbook_dir }}/../../../custom/scripts/bootstrap-sudo"
-      environment:
-        CGO_ENABLED: "0" # 靜態連結，VM 上不用依賴任何動態函式庫
-        GOOS: linux
-        GOARCH: amd64
-      changed_when: true
+    - name: '渲染 firewall-day0.sh（這次是真正的 is_basic_host/is_dev 值，取代 day0 image 裡那份安全預設值版本）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/firewall-day0.sh.j2"
+        dest: "{{ stage2_firewall_day0_path }}"
+        mode: "0700"
 
-    # ────────────────────────── Harbor offline installer（條件式，見 is_basic_host 的說明） ──────────────────────────
-    # 這一段只在 is_basic_host 為 true 時執行——下載下來的檔案會長期留在
-    # custom/preseed_iso/srv/harbor/offline-installer/（不是當次 build 用完
-    # 就丟的暫存檔，下次 build 同一個版本可以直接重複用，get_url 本身的
-    # checksum 比對會讓已經下載好、checksum 對得上的檔案直接跳過不重下）。
-    # 這段邏輯本來活在 srv/ansible/playbook/harbor-install.yml 裡、VM 開機
-    # 後才現場下載——現在搬到這裡（build 時、控制端），VM 上那支檔案只剩
-    # podman load 現成的檔案，不會再自己下載、也不會再查一次 GitHub API
-    # （見該檔案開頭的說明）。
+    - name: '渲染 format-extra-disks.sh（真正要分割格式化哪些磁碟，依這次 build 的 hardware_profile/use_nas 決定——只有這台 VM 在真正 hypervisor 上開機、這些磁碟真的被接上去的那一次才會真的執行，見該樣板自己的說明）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/day1/packer/format-extra-disks.sh.j2"
+        dest: "{{ stage2_format_extra_disks_path }}"
+        mode: "0700"
+
+    # ────────────────────────── day1.deb 的檔案樹：srv/（除了 init/）+ bootstrap + nas-clone + var/*.yaml ──────────────────────────
+    - name: '把 custom/preseed_iso/srv/ 底下除了 init/ 以外的所有子樹，複製進 day1_payload_dir/srv/——init/ 是 day-0 的內容，已經在 day0 image 裡了'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/{{ item }}"
+        dest: "{{ day1_payload_dir }}/srv/{{ item }}"
+        mode: "0600"
+      loop: "{{ (lookup('ansible.builtin.fileglob', playbook_dir + '/../../../custom/preseed_iso/srv/*', wantlist=True) | map('basename') | reject('equalto', 'init') | list) }}"
+
+    - name: '渲染這台 VM 自己的 firewall-day1.sh，放進 day1_payload_dir/srv/init/——day-1 的規則（caddy-proxy/ci-daemon/openbao 的埠、NAT redirect），day0 image 完全沒有這個檔案'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/firewall-day1.sh.j2"
+        dest: "{{ day1_payload_dir }}/srv/init/firewall-day1.sh"
+        mode: "0700"
+
+    - name: '無條件先刪掉剛剛搬過去的 harbor/offline-installer/（這次 build 如果是 is_basic_host=false，不能讓殘留內容悄悄混進 day1.deb）'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/srv/harbor/offline-installer"
+        state: absent
 
     - name: '查詢 GitHub release 上這個版本 installer 的官方 sha256（digest 欄位）'
       ansible.builtin.uri:
@@ -468,15 +367,15 @@
         harbor_tgz_digest: "{{ harbor_release_info.json.assets | selectattr('name', 'equalto', harbor_tgz_name) | map(attribute='digest') | first }}"
       when: is_basic_host | bool
 
-    - name: '擋下「GitHub API 查不到這個版本/這個檔名」的情況（digest 查不到，後面下載也沒有東西可以校驗，不該悶著頭繼續）'
+    - name: '擋下「GitHub API 查不到這個版本/這個檔名」的情況'
       ansible.builtin.assert:
         that:
           - harbor_tgz_digest is defined
           - harbor_tgz_digest | length > 0
-        fail_msg: "GitHub release {{ harbor_version }} 裡找不到 {{ harbor_tgz_name }} 的官方 sha256，中止安裝（可能是版本號打錯，或 GitHub API 被限流）"
+        fail_msg: "GitHub release {{ harbor_version }} 裡找不到 {{ harbor_tgz_name }} 的官方 sha256，中止安裝"
       when: is_basic_host | bool
 
-    - name: '下載 Harbor offline installer（已快取、checksum 對得上就跳過；get_url 本身會校驗 checksum，對不上直接失敗，不會留下半調子的檔案）'
+    - name: '下載 Harbor offline installer（已快取、checksum 對得上就跳過）'
       ansible.builtin.get_url:
         url: "https://github.com/goharbor/harbor/releases/download/{{ harbor_version }}/{{ harbor_tgz_name }}"
         dest: "{{ harbor_offline_installer_tgz_path }}"
@@ -485,87 +384,62 @@
         timeout: 300
       when: is_basic_host | bool
 
-    - name: '把 custom/preseed_iso/srv/ 整個資料夾放進 ISO 注入資料夾——工作目錄結構直接對齊最終 /srv 的結構，一次性全部搬過去，不用每個檔案各寫一個 task（包含 rootless_podman_user_setup.yml——這是 caddy-proxy-install.yml/harbor-install.yml 在 VM 上都要 include 的共用 task fragment，原始檔跟著這整棵 srv/ 樹放在 custom/preseed_iso/srv/ansible/playbook/ 底下，不是放在 custom/scripts/ 裡：custom/scripts/ 只放工作目錄（控制節點）自己會用到的東西，任何裝機過程會被複製進 VM 的檔案都該放進 custom/preseed_iso/）。裡面幾個 .j2 樣板檔案也會原封不動一起被搬過去，大部分對應的渲染 task 會在同一個目錄下產生渲染好的同名（無 .j2）檔案，渲染完會有一個專門的清理 task 把這些用不到的 .j2 原始樣板刪掉（見下面「清掉 srv/ 底下還留著 .j2 副檔名的原始樣板」）——但 harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2 這兩個故意不在這裡渲染，留著 .j2 原封不動搬進 ISO，等 VM 開機後 harbor-install.yml 執行時才用表單填的 harbor_hostname 現場渲染（見該檔案開頭的說明）。caddy-proxy 本身也不再需要預先建一個 certs/ 目錄——它用 Caddy 的 tls internal，CA/憑證是 runtime 第一次處理 site 時才自己生成，寫進另外掛進去的 /data（見 caddy-proxy-install.yml），不是 build 時就要存在的東西。harbor/offline-installer/ 這個子目錄雖然也會被這個 task 原封不動搬過去，但緊接著下面兩個 task 會先無條件刪掉它、再視 is_basic_host 決定要不要放回來——這個子目錄是不是要出現在 ISO 裡，取決於這次 build 的答案，不是「跟著 srv/ 其他檔案一起無條件進去」，刻意分開同步（見 harbor_offline_installer_src_dir 的說明；VM 開機後 bootstrap-services 直接檢查這個目錄存不存在，見該程式開頭的說明）'
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/"
-        dest: "{{ preseed_srv_output_dir }}/"
-        mode: "0600"
-
-    - name: '無條件先刪掉剛剛整包搬過去的 harbor/offline-installer/（上面那個 task 連 .gitkeep、或者上一次 is_basic_host=true 的 build 留在 custom/preseed_iso/srv/harbor/offline-installer/ 裡的舊 tgz，都會一起原封不動搬過來——這次 build 如果是 is_basic_host=false，不能讓這些殘留內容悄悄混進 ISO，所以先整個刪乾淨，下一個 task 再視情況決定要不要放回來）'
-      ansible.builtin.file:
-        path: "{{ preseed_srv_output_dir }}/harbor/offline-installer"
-        state: absent
-
-    - name: '只有 is_basic_host 為 true，才把下載好的 Harbor offline installer 放回 ISO 注入資料夾（來源是 harbor_offline_installer_src_dir，裡面這次確實下載好的 tgz——跟上面那個 task 合起來，效果等於「這個子目錄整個獨立於 srv/ 其他檔案之外同步」）'
+    - name: '只有 is_basic_host 為 true，才把下載好的 Harbor offline installer 放進 day1_payload_dir——現在直接是 day1.deb 的一部分，不用再像以前那樣「開機後手動 scp 過去」：deb 的檔案透過 Packer file provisioner 走本機 SSH 傳輸，體積大一點也不是問題'
       ansible.builtin.copy:
         src: "{{ harbor_offline_installer_src_dir }}/"
-        dest: "{{ preseed_srv_output_dir }}/harbor/offline-installer/"
+        dest: "{{ day1_payload_dir }}/srv/harbor/offline-installer/"
         mode: "0600"
       when: is_basic_host | bool
 
-    - name: '渲染 srv/init/firewall.sh（late_command 在 d-i chroot 裡套用 ufw 規則不可靠，實測會悄悄 fail-open，見該樣板開頭說明；這支腳本靠 preseed.cfg.j2 寫的 firewall.service 在 VM 真正開機後自動跑一次，才是能安全呼叫 ufw enable 的地方）——上面那個 copy task 已經把原始 .j2 樣板搬過去了，這裡用同一個來源樣板渲染出同名、無 .j2 的正式檔案蓋掉它；跟 podman-network.sh/finalizer.sh 不一樣，這支需要 lan_subnet/wireguard_cluster_listen_port 這些值，不是純文字，所以單獨多一個 template task，不能只靠上面的整包 copy'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/firewall.sh.j2"
-        dest: "{{ preseed_srv_output_dir }}/init/firewall.sh"
-        mode: "0700"
+    - name: "編譯 bootstrap-sudo/bootstrap-services，放進 day1_payload_dir/home/{{ vm_user }}/bootstrap/"
+      ansible.builtin.command:
+        cmd: "go build -o {{ day1_payload_dir }}/home/{{ vm_user }}/bootstrap/{{ item.name }} ."
+        chdir: "{{ playbook_dir }}/../../../custom/scripts/{{ item.dir }}"
+      environment:
+        CGO_ENABLED: "0"
+        GOOS: linux
+        GOARCH: amd64
+      changed_when: true
+      loop:
+        - { dir: bootstrap-sudo, name: bootstrap-sudo }
+        - { dir: bootstrap-services, name: bootstrap-services }
 
-    # ────────────────────────── /srv/ansible/var/：VM 側共用的 vars_files 來源 ──────────────────────────
-    # 這整塊取代了原本每個服務各自一份 `*_runtime_vars.yml.j2` 的做法——
-    # 使用者發現那些 .j2 裡每一行都只是「key: {{ 同名 key }}」，沒有任何
-    # 真正的渲染/運算，純粹是把 var/*.yaml 的值原樣抄一遍，根本不需要一個
-    # 模板檔案才能做到。改成：debian.yml 把每份 var/*.yaml 原封不動（一個
-    # bytes-for-bytes 的複製，不經過 Jinja）複製進 preseed_srv_output_dir/
-    # ansible/var/，跟著整個 ISO 一起進去；每支 *-install.yml 的
-    # vars_files: 直接指到這裡的同名檔案（可以列好幾個，見各檔案自己的
-    # vars_files: 說明）。跟 ansible/playbook/ 分開開一個新目錄，不是塞進
-    # 同一層——vars 檔案跟 playbook 檔案是兩種不同性質的東西，混在一起也會
-    # 讓 ansible-runner「自動掛 playbook 自己的 dirname」這個機制模糊掉
-    # 這兩者的界線（forgejo-install.yml 當初被迫搬進自己的子目錄，就是這個
-    # 自動掛載機制精確到「只掛 playbook 檔案自己那一層」造成的，見該檔案
-    # 開頭的說明）——這個新目錄完全不靠那個自動機制，是
-    # ansible-navigator.yml 明確掛的一條新路徑（見該檔案自己的說明），跟
-    # playbook 放在哪個子目錄完全無關，harbor/forgejo/所有服務都能用同一套。
-    #
-    # **為什麼 var/harbor.yaml、var/rustfs.yaml 現在也能直接整份複製**：
-    # 這兩份檔案裡混了 `lookup('env', 'DOCKER_ACCOUNT')`/`lookup('env',
-    # 'NAS_HOST')` 這類只有在控制端才讀得到 `.env` 的運算式——如果照舊整份
-    # 複製、讓 VM 上的 Ansible 重新求值，這幾個值會在 VM 上悄悄解析成空
-    # 字串（VM 沒有這個環境變數，lookup('env', ...) 查不到不會報錯，只會
-    # 傳回空字串），不是明顯的錯誤，是更危險的「悄悄錯」。解法是下面
-    # 「寫 runtime.env」那個 task：把這幾個值（docker_account/docker_pat/
-    # nas_host/nas_username/nas_password/use_nas）集中寫進一份刻意窄範圍
-    # 的 dotenv 檔案（不是整份 `.env`——那會把 HYPERVISOR_PASSWORD 這種跟
-    # VM 完全無關的機密也一起烘焙進 ISO，是真正的安全倒退），config.sh 的
-    # run_navigator() 在每次呼叫 ansible-navigator 之前先 source 這份檔案、
-    # export 這幾個變數，ansible-navigator.yml 的
-    # execution-environment.environment-variables.pass 再把它們原封不動
-    # 傳進 EE 容器——這樣 VM 上重新求值 lookup('env', 'DOCKER_ACCOUNT') 時，
-    # 讀到的就是正確的值，不再是空字串。這個機制直接查過本機
-    # `pip download` 下來的 ansible-navigator 原始碼確認過真的存在
-    # （execution-environment.environment-variables.pass，官方說明：
-    # "Specify an existing environment variable to be passed through to
-    # and set within the execution environment"），不是猜的。
-    #
-    # rustfs.yaml 裡還帶一行跟這次無關的 `playbook_dir` 相對路徑查詢
-    # （`forgejo_volumes`，專門給控制端 preseed.cfg.j2 的磁碟分割迴圈用
-    # ——`rustfs-install.yml` 從來不會引用這個 key）。Ansible 的
-    # vars_files: 是惰性求值——沒有任何 task 真的引用到這個 key，就不會
-    # 真的去 render 它底下的 Jinja 表達式——照這個行為，這行留在複製過去
-    # 的檔案裡應該是無害的死碼，但這是根據 Ansible 一般行為的判斷，還沒
-    # 有在這個專案的真實 VM 上跑過驗證，標記為尚未實機驗證。
-    # harbor.yaml 原本也有一行同類的 `harbor_meta`（根目錄 meta.json 的
-    # lookup('file', ...)）——已經整個拿掉了，harbor_internal_http_port
-    # 現在直接是字面值，見 var/harbor.yaml 那一行自己的說明。
-    - name: "確保 {{ preseed_srv_output_dir }}/ansible/var 存在（ansible.builtin.copy 不會自動建缺少的上層目錄，跟 harbor_secrets_dir 那個 copy task 同一個理由）"
+    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/{{ item.src }}"
+        dest: "{{ day1_payload_dir }}/{{ item.dest }}"
+        mode: "0700"
+      loop:
+        - { src: "bootstrap/services/", dest: "home/{{ vm_user }}/bootstrap/services/" }
+        - { src: "bootstrap/dns-apply.sh", dest: "home/{{ vm_user }}/bootstrap/dns-apply.sh" }
+        - { src: "home/scripts/", dest: "home/{{ vm_user }}/scripts/" }
+        - { src: "etc/", dest: "etc/" }
+
+    - name: "確保 day1_payload_dir/usr/local/bin 存在"
       ansible.builtin.file:
-        path: "{{ preseed_srv_output_dir }}/ansible/var"
+        path: "{{ day1_payload_dir }}/usr/local/bin"
+        state: directory
+        mode: "0755"
+
+    - name: '渲染 nas-clone，放進 day1_payload_dir——無條件渲染（不管這台 VM 最後 use_nas 是不是 true）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/usr/local/bin/nas-clone.j2"
+        dest: "{{ day1_payload_dir }}/usr/local/bin/nas-clone"
+        mode: "0755"
+
+    - name: "確保 day1_payload_dir/srv/ansible/var（連同 global/）存在"
+      ansible.builtin.file:
+        path: "{{ item }}"
         state: directory
         mode: "0750"
+      loop:
+        - "{{ day1_payload_dir }}/srv/ansible/var"
+        - "{{ day1_payload_dir }}/srv/ansible/var/global"
 
-    - name: '把 var/*.yaml 原封不動複製進 {{ preseed_srv_output_dir }}/ansible/var/——每支 *-install.yml 的 vars_files: 直接指到這裡的同名檔案'
+    - name: '把 var/*.yaml 原封不動複製進 day1_payload_dir/srv/ansible/var/'
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/var/{{ item }}"
-        dest: "{{ preseed_srv_output_dir }}/ansible/var/{{ item }}"
+        dest: "{{ day1_payload_dir }}/srv/ansible/var/{{ item }}"
         mode: "0600"
       loop:
         - harbor.yaml
@@ -574,14 +448,14 @@
         - rustfs.yaml
         - ci-daemon.yaml
         - openbao.yaml
-        - wireguard.yaml
+        - global/wireguard.yaml
         - images.yaml
         - prometheus.yaml
         - perses.yaml
 
-    - name: '寫 runtime.env（docker_account/docker_pat/nas_host/nas_username/nas_password——真正的機密/帳密，只存在於控制端的 lookup(env)，不是可以原封不動複製的字面值，VM 上的 playbook 要透過 lookup(''env'', ...) 重新讀到它們，得先讓這些值以真正的環境變數形式存在於呼叫 ansible-navigator 的那個 shell process 裡——config.sh 的 run_navigator() 負責 source 這份檔案，ansible-navigator.yml 的 environment-variables.pass 再把它們傳進 EE 容器，完整理由見上面的說明。quote 這個 filter（等同 shlex.quote）確保任何值裡出現的特殊字元都不會把這份檔案的 shell 語法弄壞。mode 0500（唯讀+可執行，沒有寫入權限）——這份檔案寫完就是定案的最終內容，之後只會被 source，不應該再被任何人任何東西改動，不給寫入權限直接在檔案系統層面表達這件事，不是靠「大家都不要寫」的默契'
+    - name: '寫 runtime.env（docker_account/docker_pat/nas_host/nas_username/nas_password）'
       ansible.builtin.copy:
-        dest: "{{ preseed_srv_output_dir }}/ansible/runtime.env"
+        dest: "{{ day1_payload_dir }}/srv/ansible/runtime.env"
         mode: "0500"
         content: |
           DOCKER_ACCOUNT={{ docker_account | quote }}
@@ -590,187 +464,140 @@
           NAS_USERNAME={{ nas_username | quote }}
           NAS_PASSWORD={{ nas_password | quote }}
 
-    - name: '寫 config.yaml（use_nas——唯一還留著、真正只存在於控制端表單 extra-vars 的非機密 build-time-only 值，不是任何 var/*.yaml 裡的靜態值，沒有現成的檔案可以直接複製，只能由這支 playbook 自己現場寫出來）——不是機密，不該鎖進 runtime.env 那份 0500、只給 root 的檔案，拆成一份普通、誰都讀得到的純資料檔，放進已經明確掛進 EE 容器的 /srv/ansible/var/ 底下（不需要再多開一條 ansible-navigator.yml 的掛載）。寫成 .yaml 不是 .json，跟這個專案所有常數檔的慣例一致、能附註解；VM 上的 playbook 用 lookup(''file'', ...) | from_yaml 讀，不透過環境變數/environment-variables.pass。harbor_internal_http_port 原本也打算放進這份檔案，後來發現根本不需要——它在 var/harbor.yaml 裡本來就只是從根目錄 meta.json 讀出來的一個數字，而 meta.json 這整個機制從來沒有第二個服務真的用上過，所以直接把這個數字寫成 var/harbor.yaml 自己的字面值、刪掉 meta.json，var/harbor.yaml 原封不動複製進 /srv/ansible/var/ 就自動帶到這個值了，見該檔案自己這一行的說明'
+    - name: '寫 config.yaml（use_nas）'
       ansible.builtin.copy:
-        dest: "{{ preseed_srv_output_dir }}/ansible/var/config.yaml"
+        dest: "{{ day1_payload_dir }}/srv/ansible/var/config.yaml"
         mode: "0644"
         content: |
           ---
-          # VM 上各支 *-install.yml 要用的唯一一個非機密 build-time-only
-          # 值——跟 /srv/ansible/var/*.yaml（原封不動複製進來的）不一樣，
-          # 這個值沒有現成的靜態來源檔案可以直接複製，只能由
-          # debian.yml 自己現場寫出來，見該檔案「寫 config.yaml」這個 task
-          # 自己的說明。
-          use_nas: {{ (use_nas | bool) | lower }} # 來自 build:debian 表單當下的 --extra-vars，不是任何 var/*.yaml 裡的靜態值
+          use_nas: {{ (use_nas | bool) | lower }}
 
-    - name: '渲染 ci-daemon.caddy（caddy-proxy 的 site 設定）——跟 harbor.caddy.j2/forgejo.caddy.j2 不一樣，這份故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：ci-daemon 沒有任何表單才問得到的值（沒有 hostname，見該樣板開頭的說明），裝機前就能算出完整內容，沒有理由多等一輪'
+    - name: '渲染 ci-daemon.caddy/openbao.caddy'
       ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/ci-daemon.caddy.j2"
-        dest: "{{ preseed_srv_output_dir }}/caddy/sites.d/ci-daemon.caddy"
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/{{ item }}.j2"
+        dest: "{{ day1_payload_dir }}/srv/caddy/sites.d/{{ item }}"
         mode: "0644"
+      loop:
+        - ci-daemon.caddy
+        - openbao.caddy
 
-    - name: '渲染 openbao.caddy（caddy-proxy 的 site 設定）——跟 ci-daemon.caddy.j2 同一個理由，故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：OpenBao 這個 site 沒有任何表單才問得到的值（沒有 hostname），裝機前就能算出完整內容，沒有理由多等一輪。讓 k3s cluster 之後能遠端讀 OpenBao 的 secret（例如 Harbor 的 push 憑證），見 var/caddy-proxy.yaml 的 caddy_proxy_openbao_port 說明'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/openbao.caddy.j2"
-        dest: "{{ preseed_srv_output_dir }}/caddy/sites.d/openbao.caddy"
-        mode: "0644"
-
-    # 這裡曾經有一個渲染 rclone-setup.sh 的 task（late_command 裝機當下
-    # 直接把 /etc/rclone/rclone.conf 寫好）——已經拿掉了，不是遺漏。NAS
-    # 密碼現在交給 OpenBao 管，完整理由跟最終設計見下面渲染 nas-clone 那個
-    # task、preseed.cfg.j2 裡 rclone-backup.service 那段的說明。
-
-    - name: "確保 {{ preseed_usr_local_bin_output_dir }} 存在（ansible.builtin.template 不會自動建缺少的上層目錄，實測確認過——跟 harbor_secrets_dir 那個 copy task 需要先手動建目錄同一個理由；srv/bootstrap 底下的巢狀路徑不需要這一步，是因為那些目錄已經被「整個資料夾」的 bulk copy task 先建出來了，這個新的 usr/local/bin/ 目前只有 nas-clone 這一個檔案，沒有對應的 bulk copy，必須自己先建）"
+    - name: '清掉 day1_payload_dir/srv/ 底下還留著 .j2 副檔名的原始樣板'
       ansible.builtin.file:
-        path: "{{ preseed_usr_local_bin_output_dir }}"
-        state: directory
-        mode: "0755"
-      when: use_nas | bool
-
-    - name: '渲染 nas-clone，放進 ISO 注入資料夾對齊 /usr/local/bin（只有 use_nas=true 才需要——rclone-backup.service 的 ExecStart 用這支取代直接呼叫 /usr/bin/rclone，每次備份前才向 OpenBao 問一次目前的 NAS 密碼、用 rclone 的 connection string 語法即時組出 remote，密碼從頭到尾不落地成任何檔案，見該樣板開頭的完整說明。use_nas=false 時這個 task 直接跳過，ISO 裡不會有這個檔案——本機備份是單純的路徑對路徑 sync，不需要它）'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/usr/local/bin/nas-clone.j2"
-        dest: "{{ preseed_usr_local_bin_output_dir }}/nas-clone"
-        mode: "0755"
-      when: use_nas | bool
-
-    - name: '清掉 srv/ 底下還留著 .j2 副檔名的原始樣板（上面「把整個 srv/ 資料夾放進 ISO 注入資料夾」那個 task 連這幾支樣板原始檔也一起搬過來了，這裡已經各自渲染出同名、無 .j2 的正式檔案，原始樣板留著沒用、還可能被誤會成還在生效的設定檔）——harbor/harbor.yml.j2、caddy/sites.d/harbor.caddy.j2、caddy/sites.d/forgejo.caddy.j2 這三個故意不在這份清單裡：它們要留著 .j2，等 harbor-install.yml/forgejo-install.yml 在 VM 上才會真正渲染、也才會自己刪掉原始樣板（見各自檔案開頭的說明），這裡提早刪掉的話那兩支 playbook 會直接找不到樣板可以渲染'
-      ansible.builtin.file:
-        path: "{{ preseed_srv_output_dir }}/{{ item }}"
+        path: "{{ day1_payload_dir }}/srv/{{ item }}"
         state: absent
       loop:
         - caddy/sites.d/ci-daemon.caddy.j2
         - caddy/sites.d/openbao.caddy.j2
-        - init/firewall.sh.j2
+        - init/firewall-day1.sh.j2
 
-    - name: "編譯 bootstrap-services（VM 開機後使用者自己手動執行的互動表單，見 custom/scripts/bootstrap-services/main.go 開頭說明；go run 不適用，道理跟 bootstrap-sudo 一樣——這支要跑在 VM 上，VM 不會有 Go 工具鏈）——放進 preseed_bootstrap_output_dir，直接對齊最終 ~{{ vm_user }}/bootstrap/ 的結構"
+    # harbor-installer-cache/forgejo/podman-svc/images/ci-daemon 這幾個
+    # 空目錄不需要額外的 task 去 mkdir——跟 prometheus/perses 的 data/
+    # 子目錄同一個既有慣例，直接在 custom/preseed_iso/srv/ 底下放一個
+    # .gitkeep，上面「把 custom/preseed_iso/srv/ 底下除了 init/ 以外的
+    # 所有子樹複製進 day1_payload_dir/srv/」那個 task 本來就會整個帶過去
+    # ——不需要為了這幾個目錄額外多寫一個 task，見這幾個目錄自己的
+    # .gitkeep。
+
+    # ────────────────────────── 打包 day1.deb ──────────────────────────
+    - name: '確保 day1_payload_dir/DEBIAN 存在'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/DEBIAN"
+        state: directory
+        mode: "0755"
+
+    - name: '渲染 DEBIAN/control'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/day1/deb/control.j2"
+        dest: "{{ day1_payload_dir }}/DEBIAN/control"
+        mode: "0644"
+      vars:
+        day1_build_timestamp: "{{ lookup('pipe', 'date +%s') }}"
+
+    - name: '渲染 DEBIAN/postinst'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/day1/deb/postinst.j2"
+        dest: "{{ day1_payload_dir }}/DEBIAN/postinst"
+        mode: "0755"
+
+    - name: '用 fakeroot 打包 day1.deb——fakeroot 讓 dpkg-deb 把這個目錄底下的檔案當成是 root:root 擁有者封裝進去（實際上在控制端是當前使用者的 UID），不需要真的用 root 身份跑這個 task；不加 fakeroot 的話，裝到目標 VM 上的檔案擁有者會變成控制端那個 UID，不是 root'
       ansible.builtin.command:
-        cmd: go build -o {{ preseed_bootstrap_output_dir }}/bootstrap-services .
-        chdir: "{{ playbook_dir }}/../../../custom/scripts/bootstrap-services"
-      environment:
-        CGO_ENABLED: "0"
-        GOOS: linux
-        GOARCH: amd64
+        cmd: "fakeroot dpkg-deb --build {{ day1_payload_dir }} {{ day1_deb_path }}"
       changed_when: true
 
-    - name: "把 bootstrap-services 表單問完之後真正做事的那組 shell script（apply.sh/harbor.sh/caddy.sh，不是樣板、原封不動複製）整個資料夾放進 ISO 注入資料夾——放進 preseed_bootstrap_output_dir/services/，工作目錄的來源路徑直接對齊最終 ~{{ vm_user }}/bootstrap/services/ 的結構"
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/bootstrap/services/"
-        dest: "{{ preseed_bootstrap_output_dir }}/services/"
-        mode: "0700"
-
-    - name: "複製 dns-apply.sh（跟 services/ 平級，不是 apply.sh 那條鏈的一環——bootstrap-services（Go）問完表單之後、呼叫 apply.sh 之前自己直接呼叫的獨立步驟，見該腳本開頭說明）放進 ISO 注入資料夾，直接對齊最終 ~{{ vm_user }}/bootstrap/dns-apply.sh 的位置"
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/bootstrap/dns-apply.sh"
-        dest: "{{ preseed_bootstrap_output_dir }}/dns-apply.sh"
-        mode: "0700"
-
-    - name: "把 custom/preseed_iso/home/ 整個資料夾放進 ISO 注入資料夾——工作目錄結構直接對齊最終 ~{{ vm_user }} 底下的結構（目前只有 scripts/：~/scripts/wireguard/ 的 Taskfile，task/gum 本身已經改成系統全域裝進 /usr/local/bin，見 srv/init/software-install.sh，不在這裡），跟 bootstrap/ 不一樣，這裡的東西不是一次性的，裝好之後會長期留著用（見上面 preseed_home_output_dir 的說明）"
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/home/"
-        dest: "{{ preseed_home_output_dir }}/"
-        mode: "0700"
-
-    - name: "把 custom/preseed_iso/etc/ 整個資料夾放進 ISO 注入資料夾——工作目錄結構直接對齊最終 /etc 底下的結構（目前只有 vim/vimrc.local，見上面 preseed_etc_output_dir 的說明），late_command 用 cp -r 合併進 /target/etc，不會動到 /target/etc 底下其他既有檔案"
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/etc/"
-        dest: "{{ preseed_etc_output_dir }}/"
-        mode: "0700"
-
-    # ────────────────────────── 本地 apt 套件快取（is_dev 專用） ──────────────────────────
-    # 只有 is_dev 才會跑這幾個 task，production 的 build:debian 完全不受
-    # 影響——確認方式就是看下面每個 task 的 when: is_dev | bool。直接摺進
-    # range:build 本身（這裡），不是另外一個要人記得先手動跑的 task。
-    #
-    # 用 ansible.builtin.pause 現場問、不是 creates: 判斷檔案存不存在
-    # ——這兩種邏輯回答的是不同問題：「存不存在」只能偵測「有沒有抓過」，
-    # 抓不到「抓過的那份是不是已經過期」。trixie 是滾動更新的 suite，
-    # 套件版本隨時可能變，apt 本身選版本預設是挑「版本號最高的那個」，
-    # 不是「本地有就優先用本地」——如果真正裝機時 mirror/http 現抓到的
-    # 版本比這份本地快取新，apt 會直接無視這份快取去抓新的，快取等於
-    # 白做，而且是悄悄發生、不會有任何錯誤訊息。既然沒辦法自動偵測「有沒有
-    # 過期」，就每次都問，讓人自己決定要不要花這幾分鐘重新整理一次，
-    # 不要讓一份可能早就過期、卻看起來正常存在的快取給人虛假的安全感。
-    # 選「n」就沿用 custom/range/generated/apt-cache/ 現有的內容（第一次
-    # 跑、這個目錄還是空的又選 n，下面會直接 assert 失敗，不會悄悄用一個
-    # 空的快取繼續 build）。
-    - name: '詢問是否要重新下載本地 apt 套件快取（is_dev 專用，每次都問，見上面這整段的說明）'
-      ansible.builtin.pause:
-        prompt: |
-          要不要現在重新下載一份本地 apt 套件快取（{{ apt_cache_src_dir }}）？
-          [y] 重新下載——連網路，用一個全新的 debian:13-slim 容器重抓 var/preseed-packages.yaml 整份清單，花幾分鐘
-          [N] 沿用現有的快取——如果這個目錄裡還沒有任何東西，下一步會直接失敗
-      register: apt_cache_refresh_prompt
-      when: is_dev | bool
-
-    - name: "確保 {{ apt_cache_src_dir }} 存在（is_dev 專用——prefetch-apt-cache/debian.sh 自己也會 mkdir，這裡先建好純粹讓上面的 pause、下面的 stat 都有東西可以問/查）"
-      ansible.builtin.file:
-        path: "{{ apt_cache_src_dir }}"
-        state: directory
-        mode: "0755"
-      when: is_dev | bool
-
-    - name: '重新下載本地套件快取（is_dev 專用，只有上面選了要重新下載才會真的執行；完整下載邏輯在 prefetch_apt_cache_script 自己身上，見該腳本開頭的完整說明）'
+    # ────────────────────────── clone day0、注入臨時金鑰、Packer provisioning ──────────────────────────
+    - name: '用 qemu-img 的 copy-on-write backing file，從 day0.qcow2 clone 出這次建置專用的工作副本（不動 day0 本尊）'
       ansible.builtin.command:
         cmd: >
-          {{ prefetch_apt_cache_script }}
-          {{ playbook_dir }}/var/preseed-packages.yaml
-          {{ apt_cache_src_dir }}
-      when: is_dev | bool and (apt_cache_refresh_prompt.user_input | default('') | trim | lower) in ['y', 'yes']
-
-    - name: '確認本地套件快取真的存在（is_dev 專用——不管是剛剛重新下載的，還是選擇沿用舊的，這裡都要有東西才能繼續，preseed.cfg.j2 的 is_dev 區塊才讀得到）'
-      ansible.builtin.stat:
-        path: "{{ apt_cache_src_dir }}/Packages"
-      register: apt_cache_packages_file
-      when: is_dev | bool
-
-    - name: '擋下「is_dev 但本地套件快取不存在」的情況（第一次跑、上面又選了不要下載，就會卡在這裡）'
-      ansible.builtin.assert:
-        that:
-          - apt_cache_packages_file.stat.exists
-        fail_msg: "{{ apt_cache_src_dir }}/Packages 不存在——上一步選了不要重新下載，但這個目錄本來就是空的，沒有本地快取可以沿用。重新跑一次 task range:build，這次選「y」讓它真的下載一份"
-      when: is_dev | bool
-
-    - name: "確保 {{ preseed_apt_cache_output_dir }} 存在（is_dev 專用，ansible.builtin.copy 不會自動建缺少的上層目錄）"
-      ansible.builtin.file:
-        path: "{{ preseed_apt_cache_output_dir }}"
-        state: directory
-        mode: "0755"
-      when: is_dev | bool
-
-    - name: '把本地套件快取整個複製進 ISO 注入資料夾（is_dev 專用，對齊最終 /cdrom/apt-cache，preseed.cfg.j2 is_dev 那段 apt-setup/local0 設定直接指到這個路徑）'
-      ansible.builtin.copy:
-        src: "{{ apt_cache_src_dir }}/"
-        dest: "{{ preseed_apt_cache_output_dir }}/"
-        mode: "0644"
-      when: is_dev | bool
-
-    - name: '渲染 preseed.cfg'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/template/preseed.cfg.j2"
-        dest: "{{ preseed_output_dir }}/preseed.cfg"
-        mode: "0600"
-      vars:
-        vm_hostname: "{{ vm_name }}"
-        ssh_public_key: "{{ (ssh_public_key_raw.content | b64decode).strip() }}"
-        ansible_runner_public_key: "{{ (ansible_runner_public_key_raw.content | b64decode).strip() }}"
-        ssh_port: "{{ vm_ssh_port }}"
-
-    - name: '重新封裝 ISO，塞入 preseed.cfg、host key 並改開機參數'
-      ansible.builtin.command:
-        cmd: >
-          {{ remaster_iso_script }}
-          {{ iso_path }}
-          {{ preseed_output_dir }}
-          {{ preseed_output_iso }}
+          qemu-img create -f qcow2 -F qcow2
+          -b {{ day0_qcow2_path }}
+          {{ day0_work_qcow2_path }}
       args:
-        creates: "{{ preseed_output_iso }}"
+        creates: "{{ day0_work_qcow2_path }}"
 
-    - name: '渲染 .vmx'
-      ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/template/debian.vmx.j2"
-        dest: "{{ vmx_output_path }}"
-        mode: "0600"
+    - name: '產生這次建置專用、用完即丟的 SSH 金鑰（給 Packer 連線跑 provisioner 用，不會被烘進最終 qcow2）'
+      community.crypto.openssh_keypair:
+        path: "{{ stage2_builder_ssh_key_path }}"
+        type: ed25519
+        comment: stage2-builder
+
+    - name: '用 virt-customize 離線注入這把臨時金鑰到工作副本的 charlie authorized_keys——day0 build 完成時已經把 charlie 的 authorized_keys 清空過，這裡不開機、直接改磁碟映像內容，才能讓下面的 Packer SSH 連得進去'
+      ansible.builtin.command:
+        cmd: >
+          virt-customize -a {{ day0_work_qcow2_path }}
+          --ssh-inject charlie:file:{{ stage2_builder_ssh_key_path }}.pub
+      changed_when: true
+
+    - name: '確保 Packer 的 qemu builder 插件已經抓好'
+      ansible.builtin.command:
+        cmd: packer init {{ stage2_packer_template }}
+      changed_when: true
+
+    - name: '用 Packer 開這顆工作副本（disk_image 模式，不裝機），SSH provisioner 裝 day1.deb、寫入這台 VM 真正的身分，產出最終 qcow2'
+      ansible.builtin.command:
+        argv:
+          - packer
+          - build
+          - "-var"
+          - "source_qcow2_path={{ day0_work_qcow2_path }}"
+          - "-var"
+          - "ssh_private_key_file={{ stage2_builder_ssh_key_path }}"
+          - "-var"
+          - "output_dir={{ stage2_packer_output_dir }}"
+          - "-var"
+          - "day1_deb_path={{ day1_deb_path }}"
+          - "-var"
+          - "ssh_host_private_key_path={{ ssh_host_key_path }}"
+          - "-var"
+          - "ssh_host_public_key_path={{ ssh_host_key_path }}.pub"
+          - "-var"
+          - "wireguard_cluster_conf_path={{ stage2_wg_cluster_conf_path }}"
+          - "-var"
+          - "wireguard_basic_conf_path={{ stage2_wg_basic_conf_path }}"
+          - "-var"
+          - "firewall_day0_path={{ stage2_firewall_day0_path }}"
+          - "-var"
+          - "format_extra_disks_script_path={{ stage2_format_extra_disks_path }}"
+          - "-var"
+          - "vm_hostname={{ vm_name }}"
+          - "-var"
+          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet if is_dev else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
+          - "-var"
+          - "ansible_runner_authorized_keys_content=from=\"127.0.0.1,10.90.0.0/24\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ansible_runner_public_key_raw.content | b64decode).strip() }}"
+          - "-var"
+          - "ansible_runner_private_key_path={{ ansible_runner_key_path }}"
+          - "-var"
+          - "is_basic_host={{ is_basic_host | bool }}"
+          - "{{ stage2_packer_template }}"
+      changed_when: true
+
+    - name: "把 Packer 的輸出（已經裝好 day-0+day-1 的最終磁碟）轉成這次部署目標需要的格式（{{ system_disk_format }}）"
+      ansible.builtin.command:
+        cmd: >
+          qemu-img convert -O {{ system_disk_format }}
+          {{ stage2_packer_output_dir }}/disk.qcow2
+          {{ system_disk_converted_path }}
+      args:
+        creates: "{{ system_disk_converted_path }}"
 
     - name: '確保 hypervisor datastore 上的 VM 資料夾存在'
       ansible.builtin.command:
@@ -783,16 +610,44 @@
       changed_when: true
       when: not is_dev
 
-    - name: '把重新封裝好的 ISO 上傳到 datastore'
+    - name: '把轉好格式的系統碟上傳到 datastore（暫存名稱，還不是最終答案）'
       ansible.builtin.command:
         cmd: >
           sshpass -e scp {{ ssh_opts }}
-          {{ preseed_output_iso }}
-          {{ hypervisor_username }}@{{ hypervisor_hostname }}:{{ datastore_iso_path }}
+          {{ system_disk_converted_path }}
+          {{ hypervisor_username }}@{{ hypervisor_hostname }}:{{ datastore_system_import_vmdk_path }}
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
       when: not is_dev
+
+    - name: '用 vmkfstools -i 把上傳的系統碟匯入成 ESXi 原生格式（thin provision）'
+      ansible.builtin.command:
+        cmd: >
+          sshpass -e ssh {{ ssh_opts }}
+          {{ hypervisor_username }}@{{ hypervisor_hostname }}
+          vmkfstools -i {{ datastore_system_import_vmdk_path }} -d thin {{ datastore_system_vmdk_path }}
+      environment:
+        SSHPASS: "{{ hypervisor_password }}"
+      changed_when: true
+      when: not is_dev
+
+    - name: '刪掉匯入用的暫存檔'
+      ansible.builtin.command:
+        cmd: >
+          sshpass -e ssh {{ ssh_opts }}
+          {{ hypervisor_username }}@{{ hypervisor_hostname }}
+          rm -f {{ datastore_system_import_vmdk_path }} {{ datastore_vm_dir }}/{{ vm_name }}-system-import-flat.vmdk
+      environment:
+        SSHPASS: "{{ hypervisor_password }}"
+      changed_when: true
+      when: not is_dev
+
+    - name: '渲染 .vmx'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/template/debian.vmx.j2"
+        dest: "{{ vmx_output_path }}"
+        mode: "0600"
 
     - name: '把 .vmx 上傳到 datastore'
       ansible.builtin.command:
@@ -805,18 +660,7 @@
       changed_when: true
       when: not is_dev
 
-    - name: '用 vmkfstools 建立系統碟'
-      ansible.builtin.command:
-        cmd: >
-          sshpass -e ssh {{ ssh_opts }}
-          {{ hypervisor_username }}@{{ hypervisor_hostname }}
-          vmkfstools -c {{ vm_disk_system_gb }}G -d thin {{ datastore_system_vmdk_path }}
-      environment:
-        SSHPASS: "{{ hypervisor_password }}"
-      changed_when: true
-      when: not is_dev
-
-    - name: '用 vmkfstools 建立額外資料碟（var/hardware/debian-{{ hardware_profile | default("dev") }}.yml 的 vm_extra_disks 清單，一個項目一顆碟——系統碟不在這個清單裡，它走 partman 引導式安裝，上面已經單獨建過了）'
+    - name: '用 vmkfstools 建立額外資料碟（空碟——分割/格式化留給 format-extra-disks.service 在這台 VM 真正開機、磁碟真的接上去的那一次自動處理，見該 unit 自己的說明）'
       ansible.builtin.command:
         cmd: >
           sshpass -e ssh {{ ssh_opts }}
@@ -830,27 +674,37 @@
       loop_control:
         label: "{{ item.name }}"
 
+    - name: '清掉這次 build 的暫存（day0 工作副本、day1.deb staging、Packer 輸出——已經轉檔上傳了，這份暫存留著沒用）'
+      ansible.builtin.file:
+        path: "{{ stage2_build_dir }}"
+        state: absent
+
     - name: '印出後續手動步驟需要的資訊'
       ansible.builtin.debug:
         msg:
-          - "VM 相關檔案都已經上傳完成，接下來要手動做（這幾步是 ESXi Host Client 專屬操作，換平台要重寫）："
+          - "VM 相關檔案都已經上傳完成——這份磁碟已經在建置期間裝好 day-0+day-1 全部內容，接下來要手動做（這幾步是 ESXi Host Client 專屬操作，換平台要重寫）："
           - "1. 登入 Host Client，瀏覽 datastore 到 {{ datastore_vmx_path }}，Register VM"
-          - "2. 手動 Power On"
-          - "3. 開機、preseed 無人值守安裝跑完後，自己查一下 VM 的 LAN IP（唯一用途：等一下 task add-peer 要用）"
-          - "4. 跑 task add-peer——把目前這台機器加進 WireGuard、接通隧道、順便把 known_hosts 跟 SSH 私鑰準備好（VM 的 LAN IP 就是這時候用）"
-          - "5. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP——連線細節看 task add-peer 跑完印出的提示"
+          - "2. 手動 Power On——開機不會跑任何安裝/設置流程（day-0、day-1 都已經裝好了），只有額外磁碟（如果有）會在這第一次開機自動分割格式化"
+          - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：等一下 task add-peer 要用）"
+          - "4. 跑 task add-peer——把目前這台機器加進 WireGuard、接通隧道"
+          - "5. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
+          - "6. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: not is_dev
 
-    - name: '印出 is_dev 本機靶場後續手動步驟需要的資訊——沒有 hypervisor 上傳這幾步，直接把封裝好的 ISO 交給 Packer'
-      ansible.builtin.debug:
-        msg:
-          - "is_dev=true，ISO 已經封裝好，沒有上傳到任何 hypervisor（也不需要手動 Register VM/Power On——Packer 自己會建 Hyper-V VM 開機）："
-          - "  {{ preseed_output_iso }}"
-          - "接下來在 Windows 側跑 Packer，用這個路徑當 iso_url，封裝成 Vagrant box；之後開機不會把 charlie 的 SSH 鎖在 WireGuard 位址，sshd/ufw 都額外放行 {{ lan_subnet }}，一般 SSH 連線即可（見 custom/range/ 自己的說明）。"
+    - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb）——task range:deploy（Windows 側）要用這幾個值建對應規格的 Hyper-V VM，debian.yml 自己已經從 var/hardware/debian-dev.yml 讀到這些值，不需要讓 Windows 端另外去解析 YAML，直接讓這支 playbook 寫出來最簡單'
+      ansible.builtin.copy:
+        dest: "{{ iso_output_dir }}/{{ vm_name }}.meta.json"
+        mode: "0644"
+        content: |
+          {
+            "vm_cpus": {{ vm_cpus }},
+            "vm_memory_mb": {{ vm_memory_mb }}
+          }
       when: is_dev
 
-    - name: '印出 bootstrap-services 的後續資訊'
+    - name: '印出 is_dev 本機靶場後續手動步驟需要的資訊'
       ansible.builtin.debug:
         msg:
-          - "6. VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要在本機裝 Harbor 還是接一個已經存在的外部 Harbor，這支程式會自己檢查 /srv/harbor/offline-installer/ 存不存在來決定，不會再互動問一次（答案就是你剛剛在這次 build 的表單裡選的「要不要當 Harbor 伺服器」）；裝好/接上之後才會接著裝 caddy-proxy（caddy-proxy 本身是強制功能，但要等這支程式把 Harbor 這塊決定完才會真的執行安裝，這樣 caddy-proxy 自己要拉的 image 才吃得到 Harbor 的 pull-through cache）。"
-          - "   本機裝 Harbor 的話，表單會問要用哪個 hostname（裝好之後走 https://<這個值>:{{ caddy_proxy_https_port }}，admin 密碼交給 OpenBao 管，裝完之後 VM 本機 sudo /srv/scripts/decode/openbao.sh 查）——這個值現在是開機後才決定，裝機前不知道。caddy-proxy 現在同時接 WireGuard 隧道跟同一個 LAN 網段（見 firewall.sh.j2），但兩種情況都沒有自動 DNS：連線端自己的 hosts 檔案要先加一行指到正確的 IP——走 WireGuard 的指到 {{ wireguard_cluster_vm_address }}，純 LAN 直連的指到這台 VM 當下的 LAN IP（DHCP 動態的，開機後才知道），名字都填表單當時選的那個。"
+          - "is_dev=true，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容），沒有上傳到任何 hypervisor。"
+          - "接下來跑 task range:deploy，會把這顆磁碟複製到 Windows、直接建一台 Hyper-V VM 掛上去——不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
+      when: is_dev

@@ -1,25 +1,31 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: '3'
 
-# 本機 Vagrant/Hyper-V 靶場（見 custom/range/ 自己的說明）專用的 task
-# namespace，跟 build:debian 分開成獨立檔案——build:debian 跑完最後一步
-# 是 SSH 上傳到正式 hypervisor，靶場完全不該碰那一塊，硬塞進同一個 task
-# 裡用一堆 if 分流只會讓那支 task 變得更難讀。這裡只負責「產生
-# is_dev=true 的 ISO」這一步，到此為止——後面 Packer 把 ISO 封裝成
-# Vagrant box、Vagrant 開機測試，都是 Windows 側的事，跟這支 WSL2 Task
-# 之間用「ISO 檔案路徑」當交接點，不試圖用同一支程式跨平台呼叫 Hyper-V。
+# 本機 Hyper-V 靶場（見 custom/range/ 自己的說明）專用的 task namespace，
+# 跟 build:debian 分開成獨立檔案——理由不變（build:debian 最後一步是
+# SSH 上傳到正式 hypervisor，靶場完全不該碰那一塊）。
+#
+# 現在跟 build:debian 共用同一支 playbook/control-panel/debian/debian.yml
+# （只差 is_dev=true/false），因為兩邊都是「clone day0 的 qcow2、裝好
+# day1.deb、轉成目標格式」這同一套 Stage 2 流程，差別只在最後上傳到哪裡
+# （ESXi 用 vmkfstools；range 用 win_copy 搬到 Windows 直接開 Hyper-V
+# VM）。原本這裡有一整套「封裝成 Vagrant box → vagrant up」的流程
+# （task range:pack/range:up，呼叫 Packer 對 Hyper-V 跑一次完整裝機）
+# ——已經整個拿掉：day-1 的內容現在是 Stage 2 建置期間就裝好的，不是
+# 開機後才裝，Vagrant/Packer-on-Hyper-V 存在的理由（封裝一次、反覆測試
+# 裝機後內容）不再成立，見 playbook/windows/deploy-range.yml 開頭的
+# 完整說明。
 
 tasks:
   build:
-    desc: "建本機 Vagrant/Hyper-V 靶場用的 ISO（is_dev=true，只產生檔案，不碰任何 hypervisor）——本地 apt 套件快取（var/preseed-packages.yaml 列的套件，含完整依賴鏈）現在直接摺進這個 task 背後的 debian.yml 裡：每次都會用 ansible.builtin.pause 互動詢問要不要重新下載（trixie 是滾動更新的 suite，套件版本隨時可能變，不是「快取存在就一定還新鮮」），選「是」才會真的連網路重跑 podman + apt-get，見 debian.yml 跟 custom/scripts/prefetch-apt-cache/debian.sh 開頭各自的說明"
+    desc: "clone task day0:build 建好的 qcow2，透過 Packer 裝好 day1.deb + 這台 VM 的身分（is_dev=true），產出本機靶場要用的最終磁碟（vhdx）——只產生檔案，不碰任何 hypervisor"
     silent: true
     cmds:
       - |
         set -euo pipefail
-        # 跟 build-vm.yaml 的 add-peer 同一個理由、同一個做法：這支 task
-        # 產出的 ISO 下一步一定要搬到 Windows 側跑 Packer，SSH 連不到本機
-        # Windows 的話，花時間把整個 preseed 安裝跑完也沒用——先擋下來，
-        # 不要等問完一輪表單、裝機跑完才在最後發現搬不過去。
+        # 跟 build-vm.yaml 的 add-peer 同一個理由：這支 task 產出的磁碟
+        # 下一步一定要搬到 Windows 側開 Hyper-V VM，SSH 連不到本機
+        # Windows 的話，花時間跑完整個 Stage 2 也沒用——先擋下來。
         if ! task windows:test; then
           echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:build" >&2
           exit 1
@@ -33,30 +39,17 @@ tasks:
         source custom/.env
         set +a
 
-        # HYPERVISOR_* 不需要（is_dev 的 playbook 分支完全不會用到）。
-        # HARBOR_ADMIN_PASSWORD/HARBOR_DB_PASSWORD 都不在這裡檢查——兩個
-        # 都已經整個離開 `.env`，改成 harbor-install.yml 執行期用
-        # ansible.builtin.password 現場生成（admin 密碼之後交給 OpenBao
-        # 接管），見 playbook/control-panel/debian/var/harbor.yaml、
-        # var/openbao.yaml 開頭的說明。
-
-        # 跟上面同一個理由——docker-hub 這個 proxy registry endpoint 無條件
-        # 建立，即使是 is_dev 的靶場也要填，不然 Harbor 只能匿名拉 Docker Hub。
+        # docker-hub 這個 proxy registry endpoint 無條件建立，即使是
+        # is_dev 的靶場也要填，不然 Harbor 只能匿名拉 Docker Hub。
         if [ -z "${DOCKER_ACCOUNT:-}" ] || [ -z "${DOCKER_PAT:-}" ]; then
           echo "錯誤：custom/.env 要先填好 DOCKER_ACCOUNT / DOCKER_PAT（見 custom/.env.example）——docker-hub 這個 proxy registry endpoint 無條件建立，即使是 is_dev 的靶場也要填" >&2
           exit 1
         fi
 
-        filename=$(jq -r '.debian["iso-path"]' custom/iso/manifest.json)
-        iso_path="$(pwd)/custom/iso/$filename"
         build_path=$(jq -r '.debian["build-path"]' custom/iso/manifest.json)
-        if [ ! -f "$iso_path" ]; then
-          echo "錯誤：找不到 $iso_path，請先把對應的 ISO 放進 custom/iso/" >&2
-          exit 1
-        fi
 
-        # 沿用 custom/scripts/vm-form/debian 同一支表單（vm_name/is_basic_host），
-        # 不另外寫一份——靶場跟正式環境問的是同一組問題，沒有理由分岔。
+        # 沿用 custom/scripts/vm-form/debian 同一支表單——靶場跟正式環境
+        # 問的是同一組問題，沒有理由分岔。
         vm_form_result=$(go run -C custom/scripts/vm-form ./debian)
         vm_name=$(jq -r '.vm_name' <<<"$vm_form_result")
         if [ -z "$vm_name" ] || [ "$vm_name" = "null" ]; then
@@ -67,42 +60,21 @@ tasks:
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
 
-        # 跟 build-vm.yaml 同一個理由——NAS_HOST/NAS_USERNAME/NAS_PASSWORD
-        # 是不是必填取決於表單剛剛問的 use_nas，不是無條件要求（見
-        # control-panel/debian/var/rustfs.yaml 的說明）。
         if [ "$use_nas" = "true" ] && { [ -z "${NAS_HOST:-}" ] || [ -z "${NAS_USERNAME:-}" ] || [ -z "${NAS_PASSWORD:-}" ]; }; then
           echo "錯誤：custom/.env 要先填好 NAS_HOST / NAS_USERNAME / NAS_PASSWORD（見 custom/.env.example）——剛剛表單選了要把 RustFS 備份同步到 NAS" >&2
           exit 1
         fi
 
-        # 把這次問出來的 vm_name 記到 /tmp，讓 range:pack 不用再把整支表單
-        # （包含完全用不到的「要不要當 Harbor 伺服器」那題）問一次——純粹
-        # process 之間交接用的暫存檔，不是這個專案其他地方那種需要長期保存
-        # 的 generated/ 產物，靶場本身就是拋棄式環境，這種程度的暫存可以
-        # 接受；忘了先跑這個 task，range:pack 會直接告訴你先跑這支。先寫
-        # 進同一個檔案系統下的暫存檔、再用 mv 換成最終檔名——mv 在同一個
-        # 檔案系統內是 rename(2)，一個不可分割的動作，不會有「檔案已經被
-        # truncate、內容還沒寫完」這種中間狀態讓剛好同時在跑的 range:pack
-        # 讀到一半的內容（直接用 > 重導向覆蓋既有檔案就會有這個問題）。
+        # 把這次問出來的 vm_name 記到 /tmp，讓 range:deploy/range:add-peer
+        # 不用再重新問一次整支表單（它們只用得到 vm_name）——靶場本身就是
+        # 拋棄式環境，這種程度的跨 task 暫存可以接受。先寫進同一個檔案
+        # 系統下的暫存檔、再用 mv 換成最終檔名（rename(2) 是不可分割的
+        # 動作，不會有讀到一半內容的問題）。
         vm_name_tmp=$(mktemp /tmp/range-vm-name.XXXXXX)
         printf '%s' "$vm_name" >"$vm_name_tmp"
         mv "$vm_name_tmp" /tmp/range-vm-name
 
-        preseed_iso_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-preseed.iso" # is_dev 的輸出跟正式環境分開放，見 debian.yml 的 generated_dir
-        if [ -f "$preseed_iso_path" ]; then
-          if gum confirm "已經有打包好的 ISO（$preseed_iso_path），要重新封裝嗎？（選「否」就沿用現有的舊 ISO）"; then
-            rm -f "$preseed_iso_path"
-          fi
-        fi
-
-        # 本地 apt 套件快取要不要重新下載——這個確認動作現在搬進
-        # debian.yml 自己裡面（ansible.builtin.pause），不是這裡，因為
-        # 每次 range:build 都要問（trixie 是滾動更新的 suite，套件版本
-        # 隨時可能變，不是「快取存在就一定還新鮮」），見 debian.yml 那段
-        # 自己的說明。
-
         ansible-playbook "$build_path" \
-          --extra-vars "iso_path=${iso_path}" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "is_dev=true" \
@@ -110,27 +82,20 @@ tasks:
           --extra-vars "nas_path=${nas_path}"
 
         echo "" >&2
-        echo "靶場用 ISO 已經產好：${preseed_iso_path}" >&2
-        echo "接下來跑 task range:pack，會自動把這份 ISO 搬到 Windows 側、跑 packer build 封裝成 Vagrant box。" >&2
+        echo "靶場用的最終磁碟已經產好（custom/range/generated/iso/${vm_name}/${vm_name}-system.vhdx），已經裝好 day-0+day-1 全部內容。" >&2
+        echo "接下來跑 task range:deploy，會把這顆磁碟搬到 Windows 側、直接建一台 Hyper-V VM 並開機。" >&2
 
-  pack:
-    desc: "把 task range:build 產出的 ISO 搬到 Windows 側、備好 packer build 要的一切，印出接下來要在 Windows 自己手動跑的 packer build 指令（見 playbook/windows/pack-range.yml 自己的說明——packer build 本身故意不自動化，理由跟 task range:up 的 vagrant up 一樣）"
+  deploy:
+    desc: "把 task range:build 產出的最終磁碟搬到 Windows 側、直接建一台 Hyper-V VM 掛上去並開機（見 playbook/windows/deploy-range.yml 自己的說明——跟舊的 Packer/Vagrant 流程不一樣，這整支是全自動的，不需要手動跑任何指令）"
     silent: true
     cmds:
       - |
         set -euo pipefail
         if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:pack" >&2
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:deploy" >&2
           exit 1
         fi
 
-        # 讀 range:build 寫在 /tmp 的 vm_name，不重新問一次整支表單——這支
-        # task 只用得到 vm_name（拿去算 iso_path），表單裡「要不要當 Harbor
-        # 伺服器」那題它完全用不到，之前每次都重新跑整支表單純粹是嫌麻煩
-        # 才被盯上的重複提問，改讀這個檔案就夠。跟這個專案其他地方（build:debian
-        # 每次重新問表單）的慣例不一樣，是靶場專屬的例外——靶場本來就是
-        # 拋棄式環境，這種程度的跨 task 暫存可以接受，正式環境的 build:debian
-        # 不受影響。
         if [ ! -f /tmp/range-vm-name ]; then
           echo "錯誤：找不到 /tmp/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
           exit 1
@@ -141,65 +106,20 @@ tasks:
           exit 1
         fi
 
-        iso_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-preseed.iso" # is_dev 的輸出跟正式環境分開放，見 debian.yml 的 generated_dir
-        if [ ! -f "$iso_path" ]; then
-          echo "錯誤：找不到 $iso_path，先跑 task range:build（要給一樣的 vm_name）產出這份 ISO" >&2
+        vhdx_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-system.vhdx"
+        meta_json_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}.meta.json"
+        if [ ! -f "$vhdx_path" ] || [ ! -f "$meta_json_path" ]; then
+          echo "錯誤：找不到 $vhdx_path 或 $meta_json_path，先跑 task range:build（要給一樣的 vm_name）產出這些檔案" >&2
           exit 1
         fi
 
-        ansible-playbook playbook/windows/pack-range.yml -i inventory/windows.ini \
-          --extra-vars "iso_path=${iso_path}" \
+        ansible-playbook playbook/windows/deploy-range.yml -i inventory/windows.ini \
+          --extra-vars "vhdx_path=${vhdx_path}" \
+          --extra-vars "meta_json_path=${meta_json_path}" \
           --extra-vars "vm_name=${vm_name}"
 
-        # 記下「這次送去 Windows、接下來手動 packer build 應該會烘進新 box
-        # 的那把公鑰」的指紋，給 task range:up 核對——實機測試踩到的真實
-        # 問題：charlie 的私鑰（custom/range/generated/keys/ssh/charlie_ed25519）
-        # 在 range:pack 跑完之後、range:up 跑之前，如果被重新產生過一次
-        # （不管是手動刪、還是對 task range:clean 的 keys 確認框按了「是」
-        # 之後又重新 range:build），box 裡烘進去的 authorized_keys 跟
-        # range:up 複製給 Vagrant 用的私鑰就會對不起來——這在 vagrant up
-        # 只會表現成一連串 `Authentication failure. Retrying...`，沒有任何
-        # 訊息會直接告訴你「金鑰對不上」，排查起來要靠比對兩邊的 SSH 金鑰
-        # 指紋才抓得到。跟 vm_name 同一個理由、同一個做法：寫進同一個
-        # 檔案系統下的暫存檔、再 mv 成最終檔名，避免 range:up 剛好同時在
-        # 跑時讀到寫一半的內容。
-        pack_fingerprint_tmp=$(mktemp /tmp/range-pack-fingerprint.XXXXXX)
-        ssh-keygen -lf "custom/range/generated/keys/ssh/charlie_ed25519.pub" | awk '{print $2}' > "$pack_fingerprint_tmp"
-        mv "$pack_fingerprint_tmp" /tmp/range-pack-fingerprint
-
-  up:
-    desc: "把 Vagrantfile/SSH 金鑰同步到 Windows、box add 好，印出接下來要在 Windows 自己手動跑的 vagrant up 指令（見 playbook/windows/up-range.yml 自己的說明——vagrant up 本身故意不自動化，WinRM 沒辦法即時顯示它的輸出）"
-    silent: true
-    cmds:
-      - |
-        set -euo pipefail
-        if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:up" >&2
-          exit 1
-        fi
-
-        # 核對本機現在這把 charlie 金鑰，跟上一次 task range:pack 記錄下來
-        # 的指紋是否一致——理由見 range:pack 寫 /tmp/range-pack-fingerprint
-        # 那一段註解。這裡沒有、不一致，都代表接下來要 add 的 box 裡烘的
-        # authorized_keys 跟現在要複製給 Vagrant 用的私鑰十之八九對不上，
-        # 先擋下來，不要等跑到 vagrant up 才靠一連串 Authentication
-        # failure 去猜。
-        if [ ! -f /tmp/range-pack-fingerprint ]; then
-          echo "錯誤：找不到 /tmp/range-pack-fingerprint，請先跑過一次 task range:pack（會記錄下當次送去封裝的那把金鑰指紋）" >&2
-          exit 1
-        fi
-        current_fingerprint=$(ssh-keygen -lf "custom/range/generated/keys/ssh/charlie_ed25519.pub" | awk '{print $2}')
-        pack_fingerprint=$(cat /tmp/range-pack-fingerprint)
-        if [ "$current_fingerprint" != "$pack_fingerprint" ]; then
-          echo "錯誤：custom/range/generated/keys/ssh/charlie_ed25519 現在的指紋（$current_fingerprint）跟上一次 task range:pack 記錄的（$pack_fingerprint）不一樣——金鑰在那之後被換過了，box 裡烘的 authorized_keys 還是舊的那把，直接 vagrant up 一定會卡在 SSH 認證失敗。請重新跑一次 task range:pack，並且把它印出來的 packer build 指令真的手動跑完（等 debian-range.box 真的被重新封裝），再跑 task range:up" >&2
-          exit 1
-        fi
-
-        ansible-playbook playbook/windows/up-range.yml -i inventory/windows.ini \
-          --extra-vars "pack_fingerprinted_at=$(stat -c %Y /tmp/range-pack-fingerprint)"
-
   sync:
-    desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新封裝 box、不用重開機），快速測試 late_command 以外、裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
+    desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新 build/deploy、不用重開機），快速測試裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
     silent: true
     cmds:
       - |
@@ -209,7 +129,6 @@ tasks:
           echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
           exit 1
         fi
-        # 跟 task ssh:range 同一個理由：LAN DHCP IP，現場問。
         vm_ip=$(gum input --header '請輸入靶場 VM 的 IP')
         if [ -z "$vm_ip" ]; then
           echo "錯誤：VM 的 IP 不能是空的" >&2
@@ -220,7 +139,7 @@ tasks:
           --extra-vars "vm_ip=${vm_ip}"
 
   add-peer:
-    desc: "把目前這台機器加進靶場 VM 的 WireGuard 點對點網路（VM 要先 task range:up 開機、知道它的 IP 才能跑這個）"
+    desc: "把目前這台機器加進靶場 VM 的 WireGuard 點對點網路（VM 要先 task range:deploy 開機、知道它的 IP 才能跑這個）"
     silent: true
     cmds:
       - |
@@ -230,24 +149,14 @@ tasks:
         # 逐字相同的檔案，它完全不知道 is_dev 是什麼，見該檔案開頭的說明），
         # 差別只在：掃的是 custom/range/generated/iso/（不是
         # custom/generated/iso/）；靶場的 sshd 本來就開放 lan_subnet（見
-        # preseed.cfg.j2 的 is_dev 分支），不需要先跑 playbook/wsl/connect.yml
-        # 接通任何隧道，直接把 vm_ip 當 driving_ssh_target 傳給
-        # add-peer.yml——也因為完全不碰本機的 become，這裡不需要 sudo -v；
-        # keys_dir 指到 custom/range/generated/keys/；
-        # driving_known_hosts_path 傳 /dev/null（靶場 VM 拋棄式、host key
-        # 常換，現場 accept-new，不持久化，跟 task ssh:range 的作法一致）；
-        # 錯誤訊息提示重跑 task range:build 而不是 task build:debian。
-        # 故意複製一份而不是把兩支 task 合併成一支帶 if 分流——跟這個檔案
-        # 開頭、build-vm.yaml 分成獨立檔案同一個理由，兩邊各自的錯誤訊息/
-        # 檢查對象本來就不一樣，硬共用只會讓單支 task 更難讀。
+        # day0-preseed.cfg.j2/firewall-day0.sh.j2 的 is_dev 分支），不需要
+        # 先跑 playbook/wsl/connect.yml 接通任何隧道，直接把 vm_ip 當
+        # driving_ssh_target 傳給 add-peer.yml。
         if ! task windows:test; then
           echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
           exit 1
         fi
 
-        # 跟 task add-peer 同一個理由：VM 的 IP 是 DHCP 配的（External
-        # switch，見 debian.pkr.hcl 的 switch_name 說明），range:build 跑的
-        # 當下 VM 根本還沒被建立，不可能知道 IP，所以這裡現場問。
         vm_ip=$(gum input --header '請輸入靶場 virtual machine ip')
         if [ -z "$vm_ip" ]; then
           echo "錯誤：VM 的 IP 不能是空的" >&2
@@ -265,8 +174,6 @@ tasks:
           exit 1
         fi
 
-        # 跟根目錄 task add-peer 同一個理由：現場問,不寫死——見該 task
-        # 的說明。
         windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value '10.105.0.3')
         if [ -z "$windows_peer_address" ]; then
           echo "錯誤：WireGuard 內部位址不能是空的" >&2
@@ -283,14 +190,12 @@ tasks:
           --extra-vars "driving_known_hosts_path=/dev/null"
 
   clean:
-    desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到。故意不碰 custom/range/generated/apt-cache/——那是長期保留的本地套件快取（見 debian.yml/custom/scripts/prefetch-apt-cache/debian.sh 的說明），清一次 iso/preseed 不代表套件清單變了，不該跟著被清掉重下；套件清單真的變了，要重新下載就手動 git clean -fdX custom/range/generated/apt-cache"
+    desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的磁碟/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
     silent: true
     cmds:
-      - rm -f /tmp/range-vm-name # range:build 寫的跨 task 暫存——留著的話，清掉 ISO 之後 range:pack 還是會先讀到這個檔案，才在算 iso_path 那一步才告訴你檔案不存在，不如這裡一起清掉
-      - rm -f /tmp/range-pack-fingerprint # range:pack 寫的跨 task 暫存（見該 task 自己的說明）——這裡清掉的是 iso/preseed，下一輪一定要重跑 range:pack 才會有新 ISO，到時候自然會覆寫出新的指紋，這裡一起清掉純粹避免留著一份跟本輪無關的舊記錄混淆排查
+      - rm -f /tmp/range-vm-name # range:build 寫的跨 task 暫存——留著的話，清掉輸出之後 range:deploy 還是會先讀到這個檔案，才在找磁碟那一步才告訴你檔案不存在，不如這裡一起清掉
       - git clean -fdX custom/range/generated/iso
       - git clean -fdX custom/range/generated/preseed
-      # apt-cache/ 刻意不在上面兩行的範圍內——見這個 task 的 desc 說明
       - |
         if gum confirm --default=false "確定刪除靶場專用的所有 keys（custom/range/generated/keys，跟正式環境的 custom/generated/keys 是分開的兩份）"; then
           git clean -fdX custom/range/generated/keys

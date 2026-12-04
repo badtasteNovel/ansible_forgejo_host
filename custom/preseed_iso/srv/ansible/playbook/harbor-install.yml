@@ -48,7 +48,7 @@
     # 自己的說明。
     - /srv/ansible/var/harbor.yaml
     - /srv/ansible/var/images.yaml # harbor_version
-    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_vm_address
+    - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
 
   vars:

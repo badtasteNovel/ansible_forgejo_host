@@ -1,10 +1,13 @@
 ---
-# 準備本機 Hyper-V/Vagrant 靶場（custom/range/，見該資料夾/CLAUDE.md 自己的
+# 準備本機 Hyper-V 靶場（custom/range/，見該資料夾/CLAUDE.md 自己的
 # 說明）要用到的 Windows host 端前置需求：建一個 External 的 Hyper-V
 # virtual switch（橋接實體網卡，讓靶場 VM 拿到跟 lan_subnet 同網段的
-# DHCP IP——custom/range/packer/debian.pkr.hcl/Vagrantfile 兩邊的註解都
-# 建議用這種 switch，不要用 Internal/NAT 性質的 Default Switch），然後用
-# winget 裝 Packer/Vagrant。
+# DHCP IP）。
+#
+# 不再裝 Packer/Vagrant——兩階段模型下，Packer 只在 WSL2 側跑（day0.yml/
+# debian.yml 都用 qemu builder，不是 Windows 端的 hyperv-iso builder），
+# Windows 側直接用 New-VM 掛上已經裝好的磁碟（見 deploy-range.yml），
+# Vagrant 整層都拿掉了，見該檔案開頭的完整說明。
 #
 # 放進新的 playbook/windows/，不是 playbook/wsl/ 底下現有那幾支
 # （network.yml/add-peer.yml/windows-ping.yml）——那些管的是「WireGuard
@@ -69,24 +72,3 @@
       register: switch_create
       changed_when: "'created' in switch_create.stdout"
 
-    - name: '查 Packer 裝了沒（winget list，查不到的話 rc 非 0）'
-      ansible.windows.win_shell: winget list --id Hashicorp.Packer -e
-      register: packer_check
-      changed_when: false
-      failed_when: false
-
-    - name: '裝 Packer（winget，只有還沒裝才裝）'
-      ansible.windows.win_shell: winget install --id Hashicorp.Packer -e --accept-package-agreements --accept-source-agreements
-      when: packer_check.rc != 0
-      changed_when: true
-
-    - name: '查 Vagrant 裝了沒（winget list，查不到的話 rc 非 0）'
-      ansible.windows.win_shell: winget list --id Hashicorp.Vagrant -e
-      register: vagrant_check
-      changed_when: false
-      failed_when: false
-
-    - name: '裝 Vagrant（winget，只有還沒裝才裝）'
-      ansible.windows.win_shell: winget install --id Hashicorp.Vagrant -e --accept-package-agreements --accept-source-agreements
-      when: vagrant_check.rc != 0
-      changed_when: true

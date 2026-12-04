@@ -125,7 +125,7 @@
     # 檔案。
     - /srv/ansible/var/caddy-proxy.yaml
     - /srv/ansible/var/images.yaml # caddy_proxy_image
-    - /srv/ansible/var/wireguard.yaml # wireguard_cluster_vm_address
+    - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
 
   vars:
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh、harbor-install.yml 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 caddy_proxy_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行訊息。這是給 client 端看的值，caddy-proxy 容器自己不監聽這個埠

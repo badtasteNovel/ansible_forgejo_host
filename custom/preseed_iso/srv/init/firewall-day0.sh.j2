@@ -1,0 +1,65 @@
+#!/bin/bash
+set -euo pipefail
+
+# day-0 專用防火牆——跟 firewall-day1.sh.j2（caddy-proxy/ci-daemon/
+# openbao 這些 day-1 服務的埠、NAT redirect）刻意分成兩支獨立腳本，不是
+# 同一份檔案的兩段：這支只管跟 podman 管理的服務完全無關的東西——
+# WireGuard 本身、SSH、NTP、squid（day-0 的 apt 套件，供 EE image build
+# 用的正向代理）。day-1 服務裝不裝、裝了之後要開哪些洞，day-0 完全不
+# 知道，也不該知道。
+#
+# late_command（見 day0-preseed.cfg.j2）本來也會在裝機階段嘗試套用這份
+# ufw 規則，但實測發現 in-target ufw ... 在 d-i 安裝環境自己的 chroot
+# 裡執行會悄悄失效——ufw 開機後顯示 active，但規則數是 0，等於完全沒有
+# 防火牆在擋（fail-open）。這支腳本改成跟著 firewall-day0.service 在
+# VM 第一次真開機時自動跑，這裡才是能安全直接呼叫 `ufw enable` 的地方。
+#
+# 這支腳本故意沒有 ConditionPathExists/.done 一次性標記——跟
+# podman-network.service/software-install.service 不一樣：這兩個是
+# day-0 建置期間跑一次就永遠不用再跑的事（Packer 的 shutdown_command
+# 會把它們 disable 掉），firewall-day0.service 則要能被 Stage 2
+# 重新觸發：day-0 建置時這支腳本只套用安全預設值（is_basic_host=false、
+# is_dev=false），Stage 2 真正知道這台 VM 的身分之後，會用同一份
+# firewall-day0.sh.j2 搭配真正的值重新渲染、覆寫這個檔案，再
+# `systemctl restart firewall-day0.service` 套用最終規則——沒有
+# Condition 卡著，才能保證 restart 真的會重新執行，不會被判定「條件不
+# 成立」而跳過。
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/init/firewall-day0.sh）" >&2
+  exit 1
+fi
+
+# (1) WireGuard 自己的 UDP 監聽埠——只准實體 LAN 網段連進來（handshake
+#     封包是從 peer 還沒加入隧道前的真實來源位址打過來的，不能用
+#     WireGuard 子網本身去限制，否則自己把隧道堵死）；
+# (2) SSH port——只准 WireGuard peer 子網，跟 sshd 自己的 ListenAddress
+#     鎖定是同一個不變量，ufw 只是再加一層；is_dev 是唯一例外（本機
+#     Vagrant/Hyper-V 靶場用，那個網路環境連不到 WireGuard），開著時
+#     額外放行 lan_subnet；
+# (3) ansible-runner 用來 SSH 回這台 VM 自己的那條連線（EE 容器現在接的
+#     是 ansible-builder-network，不是 --network=host，見
+#     inventory/ansible_runner.ini 的說明）；
+# (4) chrony 的 123/udp，只准 WireGuard peer 子網；
+# (5) squid（day-0 的 apt 套件，EE image build 用的正向代理）——兩個
+#     podman network（day-0 的 podman-network.sh 建的）各自的 gateway
+#     只開到 3128 這一個 port，不是整個網段互通。
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow from {{ lan_subnet }} to any port {{ wireguard_cluster_listen_port }} proto udp
+{% if is_basic_host %}
+ufw allow from {{ lan_subnet }} to any port {{ wireguard_basic_listen_port }} proto udp
+{% endif %}
+ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ vm_ssh_port }} proto tcp
+{% if is_dev %}
+ufw allow from {{ lan_subnet }} to any port {{ vm_ssh_port }} proto tcp
+{% endif %}
+ufw allow from 10.90.0.0/24 to 10.90.0.1 port {{ vm_ssh_port }} proto tcp
+ufw allow from {{ wireguard_cluster_peer_subnet }} to any port 123 proto udp
+ufw allow from 10.89.0.0/24 to 10.89.0.1 port 3128 proto tcp
+ufw allow from 10.90.0.0/24 to 10.90.0.1 port 3128 proto tcp
+
+ufw --force enable
+
+echo "day-0 ufw 規則已套用："
+ufw status verbose

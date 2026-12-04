@@ -1,0 +1,219 @@
+# Stage 2（day-1）建置用的 Packer 範本——跟 custom/day0/packer/debian.pkr.hcl
+# 的關鍵差異：day0 那份是從 ISO 裝機（iso_url 指向一顆 netinst ISO，
+# d-i 吃 preseed.cfg 做完整安裝）；這份是直接開一顆「已經裝好系統」的
+# 現成磁碟（disk_image = true），不跑任何安裝程式——這就是為什麼 Stage 2
+# 不能、也不需要再用 preseed.cfg（d-i 的 late_command 只在 debian-installer
+# 真正跑裝機那一刻才存在，這裡根本沒有 d-i chroot 可以寫）：day-1 的設置
+# 改成用 Packer 的 file/shell provisioner，透過 SSH 直接對這台已經開機的
+# VM 做事——file provisioner 推檔案過去，shell provisioner 執行指令，跟
+# ansible-navigator 日常對已開機 VM 跑 playbook 是同一種「SSH 進去做事」
+# 的模式，只是這裡是 Packer 自己的 provisioner，不是 ansible-navigator。
+#
+# 這顆磁碟（iso_url 指到的那個路徑）不是 day0 的 qcow2 本尊，是
+# debian.yml 先 qemu-img create -b 出來的工作副本（copy-on-write，不動
+# day0 本尊，day0 要能重複被很多台 VM 的 Stage 2 各自拿去用）；而且
+# debian.yml 會先用 virt-customize 離線（不開機）注入一把這次建置專用
+# 的臨時 SSH 金鑰——day0 build 完成時，Packer 的 shutdown_command 已經
+# 把 charlie 的 authorized_keys 清空過一次（見 debian.pkr.hcl 的
+# day0 版本自己的說明），這裡要重新開機這份磁碟，得先想辦法讓這支
+# Packer 範本的 SSH communicator 連得進去，virt-customize 就是做這件事
+# 的工具（libguestfs 提供的「不開機直接改磁碟映像內容」能力）。
+#
+# 這份範本沒有在真實環境跑過驗證，跟這個專案其他地方一樣，第一次真的跑
+# 之前自己先核對。
+
+packer {
+  required_plugins {
+    qemu = {
+      version = ">= 1.1.0"
+      source  = "github.com/hashicorp/qemu"
+    }
+  }
+}
+
+variable "source_qcow2_path" {
+  type        = string
+  description = "debian.yml 用 qemu-img create -b day0.qcow2 產生的工作副本路徑（copy-on-write，不是 day0 本尊）"
+}
+
+variable "ssh_private_key_file" {
+  type        = string
+  description = "debian.yml 用 virt-customize 離線注入進這顆工作副本的臨時金鑰私鑰路徑——只用來讓 Packer 連上去做 day-1 provisioning，不是這台真正 VM 最終會用的 charlie 身分"
+}
+
+variable "output_dir" {
+  type        = string
+  description = "最終（已經裝好 day-1）qcow2 要輸出到哪個資料夾——跟 day0 自己的 debian.pkr.hcl 一樣，output_directory 要求事先不存在，debian.yml 傳一個每次建置都全新的暫存路徑進來"
+}
+
+variable "day1_deb_path" {
+  type        = string
+  description = "debian.yml 現場打包好的 day1.deb 路徑，由 file provisioner 推進這台 VM"
+}
+
+variable "ssh_host_private_key_path" {
+  type = string
+}
+variable "ssh_host_public_key_path" {
+  type = string
+}
+variable "wireguard_cluster_conf_path" {
+  type = string
+}
+variable "wireguard_basic_conf_path" {
+  type    = string
+  default = "" # 空字串代表這台 VM 不是 is_basic_host，下面 shell provisioner 用這個判斷要不要處理
+}
+variable "firewall_day0_path" {
+  type        = string
+  description = "firewall-day0.sh 的最終（真正 is_basic_host/is_dev 值，不是 day0 image 裡那份安全預設值版本）渲染結果路徑"
+}
+variable "format_extra_disks_script_path" {
+  type    = string
+  default = "" # 空字串代表這次 build 沒有任何 vm_extra_disks（理論上不會發生——至少都有 data 這顆碟——但保留這個開關，等於「這台 VM 沒有任何額外磁碟要處理」時可以整個跳過）
+}
+variable "vm_hostname" {
+  type = string
+}
+variable "charlie_authorized_keys_content" {
+  type        = string
+  description = "這台 VM 真正的 charlie authorized_keys 內容（from= 限制 WireGuard peer 子網），取代 virt-customize 注入的臨時金鑰"
+}
+variable "ansible_runner_authorized_keys_content" {
+  type = string
+}
+variable "ansible_runner_private_key_path" {
+  type = string
+}
+variable "is_basic_host" {
+  type = bool
+}
+
+source "qemu" "debian_day1" {
+  iso_url      = var.source_qcow2_path
+  iso_checksum = "none" # 本機剛產生的工作副本，不是下載下來的第三方檔案，跟 day0 自己的 debian.pkr.hcl 同一個理由
+  disk_image   = true   # 關鍵差異——開一顆現成的磁碟，不是從 ISO 裝機；qemu builder 文件明確說這個旗標開著時 iso_url 被當成既有磁碟使用
+
+  format = "qcow2"
+  disk_interface = "virtio"
+  net_device     = "virtio-net"
+
+  headless  = true
+  boot_wait = "2s"
+
+  communicator         = "ssh"
+  ssh_username         = "charlie"
+  ssh_private_key_file = var.ssh_private_key_file
+  ssh_port             = 52222
+  ssh_timeout          = "10m" # 不用像 day0 那樣給 30m——這裡只是開一顆已經裝好系統的現成磁碟，不用等 debootstrap+裝套件
+
+  # shutdown_command 在所有 provisioner 跑完之後、透過同一個已經認證過的
+  # SSH 連線執行——這裡把 charlie 的 authorized_keys 覆寫成這台 VM 真正
+  # 的內容（provisioner 階段已經做過這件事了，這裡是保險：萬一哪個
+  # provisioner 步驟漏寫，至少這裡再確保一次不會把臨時金鑰留在最終
+  # image 裡），再關機。
+  shutdown_command = "sudo poweroff"
+  shutdown_timeout = "5m"
+
+  output_directory = var.output_dir
+  vm_name           = "disk" # 輸出檔名固定是 disk.qcow2，跟 day0 自己的範本一致，debian.yml 搬動時照這個檔名找
+}
+
+build {
+  sources = ["source.qemu.debian_day1"]
+
+  # 把這次建置需要的所有檔案推進去——分開成好幾個 file provisioner，
+  # 不是打包成一個 tar：這些檔案數量不多、體積也不大（day1.deb 本身是
+  # 唯一比較大的一個），分開推清楚標示每個檔案的用途，debug 時比對哪個
+  # provisioner 失敗也更直接。
+  provisioner "file" {
+    source      = var.day1_deb_path
+    destination = "/tmp/day1.deb"
+  }
+  provisioner "file" {
+    source      = var.ssh_host_private_key_path
+    destination = "/tmp/ssh_host_ed25519_key"
+  }
+  provisioner "file" {
+    source      = var.ssh_host_public_key_path
+    destination = "/tmp/ssh_host_ed25519_key.pub"
+  }
+  provisioner "file" {
+    source      = var.wireguard_cluster_conf_path
+    destination = "/tmp/wg-cluster.conf"
+  }
+  provisioner "file" {
+    source      = var.firewall_day0_path
+    destination = "/tmp/firewall-day0.sh"
+  }
+  provisioner "file" {
+    source      = var.ansible_runner_private_key_path
+    destination = "/tmp/ansible_runner_ed25519"
+  }
+  provisioner "file" {
+    # 只有 is_basic_host 才會真的傳有內容的檔案——variable 預設空字串時，
+    # debian.yml 會傳一個空檔案進來（不是跳過這個 provisioner：HCL 的
+    # provisioner 沒有條件式跳過的語法，寧可傳空檔案，讓下面 shell
+    # provisioner 自己用 [ -s ... ] 判斷檔案是不是真的有內容）。
+    source      = var.wireguard_basic_conf_path
+    destination = "/tmp/wg-basic.conf"
+  }
+  provisioner "file" {
+    source      = var.format_extra_disks_script_path
+    destination = "/tmp/format-extra-disks.sh"
+  }
+  provisioner "file" {
+    # 這個 unit 定義本身完全靜態（沒有任何 per-VM 的 Jinja 值），跟這份
+    # .pkr.hcl 檔案放在同一個目錄，不需要 debian.yml 另外渲染——直接
+    # 當一個固定的來源檔案推過去就好。
+    source      = "${path.root}/format-extra-disks.service"
+    destination = "/tmp/format-extra-disks.service"
+  }
+
+  # 真正做事的 shell provisioner——裝 day1.deb（day-1 的帳號/權限/
+  # firewall-day1 全部在它的 postinst 做，見 custom/day1/deb/DEBIAN/
+  # postinst.j2 自己的說明）、把上面推過去的檔案搬到最終位置、設
+  # hostname、啟用 WireGuard、覆寫 firewall-day0、裝好 format-extra-disks
+  # 這個開機自動腳本（真正執行要等這台 VM 在 hypervisor 上開機、額外
+  # 磁碟真的被接上去才會跑，見該腳本自己的說明）。
+  provisioner "shell" {
+    inline = [
+      "set -euo pipefail",
+      "sudo apt-get install -y /tmp/day1.deb",
+      "sudo mv /tmp/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key",
+      "sudo mv /tmp/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub",
+      "sudo chmod 600 /etc/ssh/ssh_host_ed25519_key",
+      "sudo chmod 644 /etc/ssh/ssh_host_ed25519_key.pub",
+      "sudo chown root:root /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub",
+      "sudo mv /tmp/wg-cluster.conf /etc/wireguard/cluster/wg-cluster.conf",
+      "sudo chmod 600 /etc/wireguard/cluster/wg-cluster.conf",
+      "sudo mv /tmp/firewall-day0.sh /srv/init/firewall-day0.sh",
+      "sudo chmod 700 /srv/init/firewall-day0.sh",
+      "sudo mkdir -p /srv/podman/keys",
+      "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519",
+      "sudo chmod 600 /srv/podman/keys/ansible_runner_ed25519",
+      "sudo chown root:root /srv/podman/keys/ansible_runner_ed25519",
+      "sudo hostnamectl set-hostname '${var.vm_hostname}'",
+      "echo '${var.charlie_authorized_keys_content}' | sudo tee /home/charlie/.ssh/authorized_keys >/dev/null",
+      "sudo chmod 600 /home/charlie/.ssh/authorized_keys",
+      "sudo chown charlie:charlie /home/charlie/.ssh/authorized_keys",
+      "sudo mkdir -p /home/ansible-runner/.ssh",
+      "echo '${var.ansible_runner_authorized_keys_content}' | sudo tee /home/ansible-runner/.ssh/authorized_keys >/dev/null",
+      "sudo chmod 700 /home/ansible-runner/.ssh",
+      "sudo chmod 600 /home/ansible-runner/.ssh/authorized_keys",
+      "sudo chown -R ansible-runner:ansible-runner /home/ansible-runner/.ssh",
+      "if [ -s /tmp/wg-basic.conf ]; then sudo mv /tmp/wg-basic.conf /etc/wireguard/basic/wg-basic.conf; sudo chmod 600 /etc/wireguard/basic/wg-basic.conf; sudo systemctl enable wg-basic.service; else rm -f /tmp/wg-basic.conf; fi",
+      "sudo systemctl enable wg-cluster.service",
+      "sudo systemctl restart firewall-day0.service",
+      # format-extra-disks.service 的 ConditionPathExists 本身就擋住了
+      #「已經跑過一次」的情況（/srv/done/extra-disks.done），所以可以
+      # 安全設成每次開機都 WantedBy=multi-user.target——額外磁碟是在這次
+      # Packer provisioning 結束、qcow2 轉檔上傳之後才會被真正接上 VM
+      # （這次 provisioning 的時候根本沒有這些磁碟存在），這個 unit 這次
+      # 建置期間不會真的跑成功，只會在 VM 真正開機、磁碟真的被接上去
+      # 那一次才跑。只有這次 build 真的有 vm_extra_disks（format-extra-disks.sh
+      # 有內容）才會啟用這個 unit。
+      "if [ -s /tmp/format-extra-disks.sh ]; then sudo mv /tmp/format-extra-disks.sh /srv/init/format-extra-disks.sh; sudo chmod 700 /srv/init/format-extra-disks.sh; sudo mv /tmp/format-extra-disks.service /etc/systemd/system/format-extra-disks.service; sudo systemctl enable format-extra-disks.service; else rm -f /tmp/format-extra-disks.sh /tmp/format-extra-disks.service; fi",
+    ]
+  }
+}

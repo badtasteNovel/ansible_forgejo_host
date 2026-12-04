@@ -1,0 +1,11 @@
+Package: day1-setup
+Version: 1.0.{{ day1_build_timestamp }}
+Section: admin
+Priority: optional
+Architecture: amd64
+Maintainer: control-panel-debian <noreply@localhost>
+Description: day-1 服務（harbor/caddy-proxy/openbao/forgejo/rustfs/ci-daemon/prometheus/perses）的檔案跟設置腳本
+ 這個套件本身不是給外部散布用的——它是 debian.yml（Stage 2）針對這一次
+ build 現場打包、透過 Packer 的 file provisioner 送進去，裝進去之後
+ 就不會再被用到第二次，版本號只是純粹為了讓 dpkg 不要因為「同名同版本」
+ 而拒絕重裝，不代表真的有版本演進意義。

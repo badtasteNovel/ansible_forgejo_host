@@ -8,6 +8,7 @@ includes:
   windows: ./custom/scripts/tasks/go-task/windows.yaml
   network: ./custom/scripts/tasks/go-task/network.yaml
   range: ./custom/scripts/tasks/go-task/range.yaml
+  day0: ./custom/scripts/tasks/go-task/day0.yaml
   decode: ./custom/scripts/tasks/go-task/decode.yaml
   ssh: ./custom/scripts/tasks/go-task/ssh.yaml
 

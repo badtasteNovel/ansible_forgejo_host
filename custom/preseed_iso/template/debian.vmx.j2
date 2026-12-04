@@ -42,10 +42,11 @@ scsi0:{{ loop.index }}.fileName = "{{ vm_name }}-{{ disk.name }}.vmdk"
 scsi0:{{ loop.index }}.deviceType = "scsi-hardDisk"
 {% endfor %}
 
-ide1:0.present = "TRUE"
-ide1:0.deviceType = "cdrom-image"
-ide1:0.fileName = "{{ vm_name }}-preseed.iso"
-ide1:0.startConnected = "TRUE"
+# 沒有 ide1:0 的 cdrom-image 了——這台 VM 的系統碟是 Stage 2（debian.yml）
+# 透過 Packer + day1.deb 已經裝好 day-0+day-1 全部內容的最終磁碟，不需要
+# 掛任何安裝媒體或 cloud-init seed（整套 day-1 設置都在 build time 透過
+# Packer 的 SSH provisioner 做完了，不是開機後才讀取某個 ISO），開機
+# 直接進系統即可。
 
 ethernet0.present = "TRUE"
 ethernet0.virtualDev = "vmxnet3"
@@ -53,4 +54,4 @@ ethernet0.networkName = "{{ hypervisor_network }}"
 ethernet0.addressType = "generated"
 ethernet0.startConnected = "TRUE"
 
-bios.bootOrder = "cdrom,hdd"
+bios.bootOrder = "hdd"

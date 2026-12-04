@@ -12,7 +12,7 @@ tasks:
         task "build:$os"
 
   debian:
-    desc: "產生 Debian VM 的所有檔案（ISO、.vmx、金鑰）並上傳到 hypervisor，註冊/開機要自己手動做"
+    desc: "clone task day0:build 建好的 qcow2，透過 Packer 裝好 day1.deb + 這台 VM 的身分，轉檔、上傳磁碟/.vmx/金鑰到 hypervisor，註冊/開機要自己手動做"
     silent: true
     cmds:
       - |
@@ -24,13 +24,10 @@ tasks:
         set -a
         source custom/.env
         set +a
-        filename=$(jq -r '.debian["iso-path"]' custom/iso/manifest.json)
-        iso_path="$(pwd)/custom/iso/$filename"
         build_path=$(jq -r '.debian["build-path"]' custom/iso/manifest.json)
-        if [ ! -f "$iso_path" ]; then
-          echo "錯誤：找不到 $iso_path，請先把對應的 ISO 放進 custom/iso/" >&2
-          exit 1
-        fi
+        # 不再需要 iso_path 了——debian.yml（Stage 2）不跑 d-i 裝機，是
+        # clone task day0:build 建好的 qcow2，只要那份 image 存在就好，
+        # debian.yml 自己會檢查、錯誤訊息會告訴你先跑 task day0:build。
 
         # vm_name 不是 ISO/OS 等級的靜態設定（manifest.json 管的是那種東西），
         # 是「這次要建的 VM 叫什麼」這種每次 build 的輸入參數，所以用表單
@@ -48,7 +45,6 @@ tasks:
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
-        preseed_iso_path="$(pwd)/custom/generated/iso/${vm_name}/${vm_name}-preseed.iso"
 
         # Harbor/Forgejo 的 admin 密碼跟各自資料庫密碼現在全部由
         # harbor-install.yml/forgejo-install.yml 自己在執行期用
@@ -97,16 +93,6 @@ tasks:
           exit 1
         fi
 
-        # ISO 重新封裝（含修改開機參數）要花時間，而且 playbook/control-panel/debian/debian.yml
-        # 裡那個 task 用 creates 判斷「本地檔案已存在就跳過」——不會管腳本
-        # 或 preseed 內容有沒有變。所以在這裡先問清楚使用者的意圖：要重新
-        # 封裝就先刪掉舊檔讓它重跑，不要就維持現狀（沿用舊 ISO、不再多問）。
-        if [ -f "$preseed_iso_path" ]; then
-          if gum confirm "已經有打包好的 ISO（$preseed_iso_path），要重新封裝嗎？（選「否」就沿用現有的舊 ISO）"; then
-            rm -f "$preseed_iso_path"
-          fi
-        fi
-
         # 上傳到 datastore 那幾步（scp ISO、scp .vmx、vmkfstools 建磁碟）全部
         # 都是無條件覆蓋，所以上傳之前要先確認遠端資料夾是否已經存在過，避免
         # 在使用者沒注意到的情況下，直接把已經在用的 VM 檔案蓋掉。這裡只用
@@ -135,7 +121,6 @@ tasks:
         # 的環境變數了，control-panel/debian/debian.yml 直接用
         # lookup('env', ...) 讀，跟 hypervisor_password 的做法一致。
         ansible-playbook "$build_path" \
-          --extra-vars "iso_path=${iso_path}" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "hardware_profile=${hardware_profile}" \
@@ -143,5 +128,5 @@ tasks:
           --extra-vars "nas_path=${nas_path}"
 
         echo "" >&2
-        echo "VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services——要不要在本機裝 Harbor（還是接一個已經存在的外部 Harbor）已經由剛剛那題「要不要當 Harbor 伺服器」決定了，這支程式只會自動偵測，不會再問一次；裝好/接上之後才會接著裝 nginx-proxy。" >&2
+        echo "這份磁碟已經在建置期間裝好 day-0+day-1 全部內容（含 Harbor offline installer，如果這次選了要當 Harbor 伺服器）——VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services 就會自動偵測、接著裝 caddy-proxy。" >&2
         echo "要把這台機器加進 WireGuard、成為 peer，VM 開機、查到 IP 之後，請跑：task add-peer" >&2

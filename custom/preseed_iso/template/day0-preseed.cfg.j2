@@ -1,0 +1,294 @@
+### Day0 Stage 1 建置專用的 preseed——跟 template/preseed.cfg.j2
+### 不是同一份檔案、刻意分開：preseed.cfg.j2 整份檔案的 late_command從
+### 頭到尾假設「這一次安裝就是最終那台 VM 本身」；day0 的安裝完全不是
+### 這回事，裝出來的這顆磁碟是要被複製很多次、分給不同 VM 共用的樣板。
+###
+### day-0/day-1 邊界（這份檔案只做 day-0）：day-0 = 網路/基礎設施，以及
+### 不歸 podman 管理、直接從 apt 商店或 curl 下載的基礎 CLI 工具——
+### firewall、SSH、WireGuard、podman 本身（連同它需要的網路）、
+### software-install.sh 裝的那幾個工具（task/gum/yq/rc/ansible-navigator）、
+### squid（day-0 自己的 apt 套件）。day-1 = podman 管理的容器跟其附屬
+### 定義——harbor/caddy-proxy/openbao/forgejo/rustfs/ci-daemon/
+### prometheus/perses 這 8 個服務，包含它們的 rootless 使用者帳號、
+### srv/ 底下除了 init/ 以外的所有子樹（ansible/ 的 install playbook、
+### caddy/ 的 site 設定、各服務自己的資料目錄……）、bootstrap-sudo/
+### bootstrap-services（整支程式的工作就是驅動 day-1 服務的安裝）。
+### 這些全部交給 Stage 2 處理，這份檔案完全不知道、也不需要知道
+### is_basic_host/use_nas/hardware_profile 這些只有在「要建哪一台真正
+### 的 VM」那一刻才會決定的值。
+###
+### ansible-runner 這個帳號（連同 podman-svc 這個群組，群組成員現在是
+### 空的——day-1 服務帳號加入這個群組是 Stage 2 的事）留在 day-0：這個
+### 帳號本身不是任何一個 day-1 服務，是「以後要 SSH 回這台 VM 自己執行
+### day-1 install 的身分」這個基礎設施本身，跟 ansible-navigator（day-0
+### 的 CLI 工具）同一個待遇。它的 SSH 私鑰內容（每台 VM 各自獨立）跟
+### authorized_keys 仍然是 Stage 2 才會知道的東西，這裡只建帳號、建好
+### /srv/podman/keys 這個目錄跟權限。
+
+### Localization
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+
+### Network configuration
+d-i netcfg/choose_interface select auto
+### hostname 這裡隨便填一個通用值就好——day0 本身不會真的被
+### 拿來跑服務，Stage 2 clone 之後 cloud-init 的 hostname 模組會用那台
+### VM 真正的 vm_name 蓋掉這裡設的值，不需要在這裡假裝知道最終答案。
+d-i netcfg/get_hostname string debian-day0
+d-i netcfg/get_domain string
+
+### Mirror settings——day0 無條件連真正的網路 mirror，本地 apt
+### 套件快取那整套機制已經隨著這次改動整個拿掉（day0 本身就是
+### 「裝一次、clone 很多次」，不需要再靠本地快取去省下每次 build 都要
+### 重新下載套件的時間——真正的省時間來源是 Stage 2 不用再跑一次 d-i，
+### 不是本地快取）。
+d-i mirror/country string manual
+d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+
+### Account setup——跟 preseed.cfg.j2 一樣不設 root 密碼、不給任何密碼
+### 登入，只能用 SSH 金鑰。這裡 authorized_keys 放的是 day0.yml
+### 現場產生、用完即丟的「建置專用」金鑰（builder_public_key）——只為了
+### 讓 Packer 在這次建置期間能連上來確認裝機/firstboot 都跑完，不是任何
+### 一台真正 VM 的身分。Packer 的 shutdown_command 會在正式關機前把這把
+### 金鑰從 authorized_keys 清掉（見 custom/day0/packer/
+### debian.pkr.hcl 自己的說明），所以這把金鑰不會被封進最終的 qcow2。
+### Stage 2 clone 之後，cloud-init 會重新寫一份屬於那台真正 VM 的
+### authorized_keys，跟這裡完全無關。
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string {{ vm_user }}
+d-i passwd/username string {{ vm_user }}
+d-i passwd/user-password-crypted password !
+d-i passwd/user-default-groups string sudo
+
+### Clock and time zone setup
+d-i clock-setup/utc boolean true
+d-i time/zone string Asia/Taipei
+d-i clock-setup/ntp boolean true
+
+### Partitioning——day0 只有系統碟，引導式整顆磁碟 + LVM，跟
+### preseed.cfg.j2 一樣分 /、swap、/home。額外磁碟（Harbor/RustFS 那些）
+### 完全不在這裡——哪台 VM 需要哪些額外磁碟（vm_extra_disks，依
+### hardware_profile/use_nas 而定）要等 Stage 2 真正知道這是哪一台 VM
+### 才能決定，day0 階段連「這顆磁碟以後會被 clone 給誰用」都
+### 不知道，不可能預先分割。
+d-i partman-auto/disk string /dev/sda
+d-i partman-auto/method string lvm
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-auto/choose_recipe select home
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+### Base system installation
+d-i base-installer/kernel/image string linux-image-amd64
+
+### Package selection——preseed_packages/preseed_packages_dev_extra 兩份
+### 清單的聯集（不是只挑 is_dev 或只挑 production 其中一邊）：這顆
+### day0 是 range 跟正式 build:debian 共用的同一份，不是兩份
+### 各自獨立的 image，所以兩邊可能用到的套件全部無條件裝好，哪個環境
+### 用不到某個套件純粹是多裝、不是錯誤（例如 hyperv-daemons 在 ESXi
+### 上就是個不會被用到的 guest 整合工具，裝了也沒有副作用）。另外多裝
+### cloud-init——這是這份檔案特有的套件，preseed.cfg.j2（還在服務的
+### 舊流程）不需要它，所以沒有放進 var/preseed-packages.yaml 那份共用
+### 清單，直接在這裡用字串接起來。
+tasksel tasksel/first multiselect standard
+d-i pkgsel/include string {{ (preseed_packages + preseed_packages_dev_extra) | join(' ') }} cloud-init
+d-i pkgsel/upgrade select none
+popularity-contest popularity-contest/participate boolean false
+
+### Boot loader installation
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/bootdev string default
+
+### Finishing installation
+d-i finish-install/reboot_in_progress note
+
+### late_command——只做「每一台 clone 出來的 VM 都會需要、而且內容
+### 完全不會因為是哪一台而不同」的 day-0 事情。各段落開頭都有自己的
+### 說明。
+d-i preseed/late_command string \
+  mkdir -p /target/home/{{ vm_user }}/.ssh; \
+  echo '{{ builder_public_key }}' > /target/home/{{ vm_user }}/.ssh/authorized_keys; \
+  chmod 700 /target/home/{{ vm_user }}/.ssh; \
+  chmod 600 /target/home/{{ vm_user }}/.ssh/authorized_keys; \
+  in-target chown -R {{ vm_user }}:{{ vm_user }} /home/{{ vm_user }}/.ssh; \
+  sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /target/etc/ssh/sshd_config; \
+  sed -i '/^Port /d' /target/etc/ssh/sshd_config; \
+  echo 'Port {{ vm_ssh_port }}' >> /target/etc/ssh/sshd_config; \
+  echo '{{ vm_user }} ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/{{ vm_user }}; \
+  chmod 440 /target/etc/sudoers.d/{{ vm_user }}; \
+### NetworkManager 切換——完全是靜態的，跟哪一台 VM 無關，見
+### preseed.cfg.j2 同一段自己的完整說明（不重複抄一次）。
+  echo '# interfaces(5) file used by ifup(8) and ifdown(8)' > /target/etc/network/interfaces; \
+  echo 'auto lo' >> /target/etc/network/interfaces; \
+  echo 'iface lo inet loopback' >> /target/etc/network/interfaces; \
+  mkdir -p /target/etc/NetworkManager/conf.d; \
+  echo '[ifupdown]' > /target/etc/NetworkManager/conf.d/10-globally-managed-devices.conf; \
+  echo 'managed=true' >> /target/etc/NetworkManager/conf.d/10-globally-managed-devices.conf; \
+  in-target systemctl disable dhcpcd.service; \
+  in-target systemctl enable NetworkManager.service; \
+### ansible-runner——day-0 的基礎設施帳號（見本檔案開頭的說明），不是
+### day-1 服務帳號，所以沒有 harbor/caddy-proxy/forgejo/rustfs/
+### ci-daemon/openbao/prometheus/perses 那一串 useradd 迴圈——那 8 個
+### 帳號是 day-1，建立時機跟 podman-svc 群組的實際成員資格都交給
+### Stage 2。podman-svc 這個群組本身在這裡先建好（空的），單純因為
+### ansible-runner 自己的 sudoers 規則要引用這個群組名稱。沒有
+### authorized_keys 這一行——那把金鑰是每台 VM 各自獨立產生的身分，
+### Stage 2 clone 之後才會知道要塞哪把公鑰進去；/srv/podman/keys 底下
+### 也只建目錄，不放 ansible_runner_ed25519 私鑰檔案本身，同一個理由。
+  echo '#!/bin/bash' > /target/root/setup-ansible-runner.sh; \
+  echo 'set -euo pipefail' >> /target/root/setup-ansible-runner.sh; \
+  echo 'groupadd podman-svc' >> /target/root/setup-ansible-runner.sh; \
+  echo 'useradd --system --shell /bin/bash --create-home --password "*" ansible-runner' >> /target/root/setup-ansible-runner.sh; \
+  echo 'usermod -aG podman-svc ansible-runner' >> /target/root/setup-ansible-runner.sh; \
+  echo 'NEXT=$(awk -F: "BEGIN{m=100000}{e=\$2+\$3; if(e>m)m=e}END{print m}" /etc/subuid)' >> /target/root/setup-ansible-runner.sh; \
+  echo 'usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" ansible-runner' >> /target/root/setup-ansible-runner.sh; \
+  in-target bash /root/setup-ansible-runner.sh; \
+  rm -f /target/root/setup-ansible-runner.sh; \
+  echo 'ansible-runner ALL=(%podman-svc) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
+  chmod 440 /target/etc/sudoers.d/ansible-runner; \
+  mkdir -p /target/home/ansible-runner/.ssh; \
+  chmod 700 /target/home/ansible-runner/.ssh; \
+  in-target chown -R ansible-runner:ansible-runner /home/ansible-runner/.ssh; \
+  mkdir -p /target/srv/podman/keys; \
+  chmod 700 /target/srv/podman; \
+  chmod 700 /target/srv/podman/keys; \
+  chown -R root:root /target/srv/podman; \
+### sysctl/chrony——跟 preseed.cfg.j2 一樣的靜態設定，wireguard_cluster_
+### peer_subnet 是整個專案固定的常數（10.105.0.0/24），不是哪台 VM 才
+### 決定的值，可以安全烘進 day0。
+  echo 'fs.inotify.max_user_watches = 1048576' > /target/etc/sysctl.d/99-inotify.conf; \
+  echo 'fs.inotify.max_user_instances = 8192' >> /target/etc/sysctl.d/99-inotify.conf; \
+  sed -i '/^\(pool\|server\|makestep\) /s/^/# /' /target/etc/chrony/chrony.conf; \
+  echo 'server time.stdtime.gov.tw iburst' >> /target/etc/chrony/chrony.conf; \
+  echo 'pool pool.ntp.org iburst' >> /target/etc/chrony/chrony.conf; \
+  echo 'allow {{ wireguard_cluster_peer_subnet }}' >> /target/etc/chrony/chrony.conf; \
+  echo 'makestep 1 -1' >> /target/etc/chrony/chrony.conf; \
+  in-target systemctl disable systemd-timesyncd; \
+  in-target systemctl enable chrony; \
+### srv/init/ 只搬 day-0 需要的那幾個檔案——day0.yml 自己只把
+### podman-network.sh/software-install.sh 原封不動複製進注入資料夾、
+### 把 firewall-day0.sh.j2 渲染成 firewall-day0.sh（見該 playbook 對應
+### task 的說明），/cdrom/srv/init/ 底下就只有這三個檔案，這裡整個
+### cp -r 過去即可，不會不小心帶到 day-1 的 firewall-day1.sh.j2 或
+### finalizer.sh（這個 day0 完全不用，見下面 firstboot 鏈自己的說明）。
+  mkdir -p /target/srv; \
+  cp -r /cdrom/srv/init /target/srv/init; \
+  mkdir -p /target/srv/done; \
+  chmod -R 700 /target/srv; \
+  in-target chown {{ vm_user }}:{{ vm_user }} /srv/init/software-install.sh; \
+  in-target chgrp {{ vm_user }} /srv/init; \
+  in-target chmod 710 /srv/init; \
+### firstboot 鏈——podman-network → firewall-day0 → software-install，
+### 跟 preseed.cfg.j2 用的是同一組 podman-network.service/
+### software-install.service 名字（這份檔案跟 preseed.cfg.j2 是兩個
+### 獨立的 d-i 安裝，不會同時存在於同一台機器上，沿用不會衝突）。沒有
+### finalizer.service——那支整支的工作是 rm -rf /srv/init，但 Stage 2
+### 還要覆寫 firewall-day0.sh 的內容、重啟 firewall-day0.service，
+### /srv/init 必須留著，所以這個設計裡完全不需要 finalizer 這個角色。
+### 也沒有 preseed.cfg.j2 那套 ConditionPathExists/.done 一次性標記——
+### day0 建置從頭到尾只會真開機一次，Packer 的 shutdown_command 會在
+### 跑完之後把 podman-network.service/software-install.service 直接
+### disable 掉，確保 Stage 2 clone 開機後不會又重跑一次（這兩支做的事
+### 沒有必要在每台 clone 身上重做）；firewall-day0.service 故意不
+### disable，留著讓 Stage 2 可以 systemctl restart 它套用真正的規則，
+### 見 firewall-day0.sh.j2 自己開頭的說明。
+  echo '[Unit]' > /target/etc/systemd/system/podman-network.service; \
+  echo 'After=network.target' >> /target/etc/systemd/system/podman-network.service; \
+  echo '[Service]' >> /target/etc/systemd/system/podman-network.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/podman-network.service; \
+  echo 'ExecStart=/srv/init/podman-network.sh' >> /target/etc/systemd/system/podman-network.service; \
+  echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/podman-network.service; \
+  echo '[Install]' >> /target/etc/systemd/system/podman-network.service; \
+  echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/podman-network.service; \
+  in-target systemctl enable podman-network.service; \
+  echo '[Unit]' > /target/etc/systemd/system/firewall-day0.service; \
+  echo 'After=network.target podman-network.service' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo 'Requires=podman-network.service' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo '[Service]' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo 'ExecStart=/srv/init/firewall-day0.sh' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo '[Install]' >> /target/etc/systemd/system/firewall-day0.service; \
+  echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/firewall-day0.service; \
+  in-target systemctl enable firewall-day0.service; \
+  echo '[Unit]' > /target/etc/systemd/system/software-install.service; \
+  echo 'After=network.target network-online.target firewall-day0.service' >> /target/etc/systemd/system/software-install.service; \
+  echo 'Wants=network-online.target' >> /target/etc/systemd/system/software-install.service; \
+  echo 'Requires=firewall-day0.service' >> /target/etc/systemd/system/software-install.service; \
+  echo '[Service]' >> /target/etc/systemd/system/software-install.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/software-install.service; \
+  echo 'User={{ vm_user }}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'Group={{ vm_user }}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'RuntimeDirectory=software-install' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=/srv/init/software-install.sh ${RUNTIME_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/task /usr/local/bin/task' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/gum /usr/local/bin/gum' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/yq /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/chmod +x /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/dpkg -i ${RUNTIME_DIRECTORY}/rustfs-cli.deb' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/pipx install --global ansible-navigator' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/bin/rm -rf ${RUNTIME_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mkdir -p /srv/done' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/touch /srv/done/software-installed.done' >> /target/etc/systemd/system/software-install.service; \
+  echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/software-install.service; \
+  echo '[Install]' >> /target/etc/systemd/system/software-install.service; \
+  echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/software-install.service; \
+  in-target systemctl enable software-install.service; \
+### wg-cluster.service/wg-basic.service——WireGuard 本身是 day-0，但
+### 這兩個 unit 定義本身沒有任何 per-VM 的內容（純粹 wrap wg-quick，
+### 路徑是固定的 /etc/wireguard/<segment>/wg-*.conf）。故意**不**
+### `systemctl enable`——這兩個 unit 要等 Stage 2 的 cloud-init 把真正
+### 屬於那台 VM 的 wg-cluster.conf/wg-basic.conf 內容（私鑰/peer）寫
+### 進去之後才能真的啟動，如果這裡就 enable，之後每次 clone 開機系統
+### 在 multi-user.target 階段就會嘗試啟動它，但 cloud-init 寫
+### wg-*.conf 這個動作（write_files）在 boot 時機上未必排在那之前。
+### cloud-init 的 write_files 階段保證會在 runcmd 階段*之前*完成，
+### 所以交給 Stage 2 的 runcmd 自己決定什麼時候 enable --now，時序才
+### 是對的。wg-basic.service 是不是真的會被 enable，取決於那台 VM
+### 是不是 is_basic_host——這份 unit 檔案本身不管是不是 basic host 都
+### 無條件存在，只是可能永遠不會被啟動。
+  echo '[Unit]' > /target/etc/systemd/system/wg-cluster.service; \
+  echo 'Description=WireGuard (cluster, 10.105.0.0/24 -- management access + future k3s cluster traffic)' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'After=network.target' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo '[Service]' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'ExecStart=/usr/bin/wg-quick up /etc/wireguard/cluster/wg-cluster.conf' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'ExecStop=/usr/bin/wg-quick down /etc/wireguard/cluster/wg-cluster.conf' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo '[Install]' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo '[Unit]' > /target/etc/systemd/system/wg-basic.service; \
+  echo 'Description=WireGuard (basic, 10.104.0.0/24 -- shared infra reachable across multiple clusters, e.g. Harbor)' >> /target/etc/systemd/system/wg-basic.service; \
+  echo 'After=network.target' >> /target/etc/systemd/system/wg-basic.service; \
+  echo '[Service]' >> /target/etc/systemd/system/wg-basic.service; \
+  echo 'Type=oneshot' >> /target/etc/systemd/system/wg-basic.service; \
+  echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/wg-basic.service; \
+  echo 'ExecStart=/usr/bin/wg-quick up /etc/wireguard/basic/wg-basic.conf' >> /target/etc/systemd/system/wg-basic.service; \
+  echo 'ExecStop=/usr/bin/wg-quick down /etc/wireguard/basic/wg-basic.conf' >> /target/etc/systemd/system/wg-basic.service; \
+  echo '[Install]' >> /target/etc/systemd/system/wg-basic.service; \
+  echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/wg-basic.service; \
+### cloud-init——Stage 2 靠這個套件在每一次 clone 的「第一次真正開機」
+### 讀取 NoCloud 資料來源（attach 的一顆小 ISO，裡面是 user-data/
+### meta-data），寫身分、寫 WireGuard 的 .conf 內容、覆寫 firewall-day0.sh
+### 成最終版本、送 day-1 的內容。這裡只負責把 datasource 釘死成
+### NoCloud 一種（預設的 cloud-init 會依序嘗試 OVF/VMware guest info
+### 等多種 datasource，裝了 open-vm-tools 之後更可能被誤判成別的
+### datasource），避免它在真正開機時浪費時間探測、或探測到錯的東西。
+### ssh_deletekeys 明確設成 true（雖然這是 cloud-init 本來的預設值，
+### 這裡選擇明確寫出來，不依賴預設）：每台 clone 第一次真正開機時，
+### cloud-init 偵測到是一個新的 instance-id（Stage 2 的 meta-data
+### 每次都會給一個不同的 instance-id），就會砍掉這裡裝機時
+### openssh-server 自己產生的 SSH host key、重新產生一組全新的——這樣
+### 不同 VM 才不會共用同一把 host key。
+  mkdir -p /target/etc/cloud/cloud.cfg.d; \
+  echo 'datasource_list: [ NoCloud ]' > /target/etc/cloud/cloud.cfg.d/99-datasource.cfg; \
+  echo 'ssh_deletekeys: true' > /target/etc/cloud/cloud.cfg.d/99-ssh-keys.cfg; \
+  true

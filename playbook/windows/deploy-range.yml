@@ -1,0 +1,124 @@
+---
+# 把 task range:build（WSL2 側，debian.yml 加 is_dev=true）產出的最終磁碟
+# （已經裝好 day-0+day-1 全部內容的 vhdx）複製到 Windows host，直接建一台
+# Hyper-V VM 掛上去——取代以前「封裝成 Vagrant box → vagrant up」那一整套
+# （見本檔案所在目錄已刪除的 pack-range.yml/up-range.yml 舊歷史）：
+# Vagrant/Packer-on-Hyper-V 存在的理由本來是「封裝一次、之後能快速反覆
+# 測試裝機完成後的內容」，但現在 day-1 的內容本來就是**建置期間**（Stage 2
+# 的 Packer SSH provisioner）裝好的，不是開機後才裝，所以「反覆測試裝機後
+# 內容」這個理由已經不成立——真要改一支腳本快速測試，用 task range:sync
+# （直接 SSH 把新內容送上已經在跑的 VM）才是對的工具。
+#
+# 跟 range-prereqs.yml 一樣放進 playbook/windows/，不是 playbook/wsl/：
+# 這支跟 WireGuard 無關，純粹是「Windows host 本身要準備/執行什麼」。
+#
+# 跟以前 pack-range.yml 一樣的理由：不走 \\wsl.localhost\ 這條 UNC 路徑
+# （這個 SSH 自動化通道下完全不通，見該檔案已刪除前的完整說明——
+# LxssManager 那一層只在互動式桌面 session 底下生效，純 SSH 連進去的
+# 非互動 session 摸不到它），磁碟本身要真的複製一份到 Windows 自己的
+# 檔案系統上。
+#
+# New-VM/Start-VM 這兩步跟以前 packer build/vagrant up 不一樣，不需要
+# 留給使用者手動在系統管理員 PowerShell 視窗裡跑——那兩個舊流程之所以
+# 要手動，是因為它們本身是「無人值守裝機/provisioning，跑十幾分鐘到
+# 半小時，過程中 WinRM 完全看不到進度，卡住跟正常龜速分不清」；這裡
+# New-VM 只是建一個空的 VM 殼子掛上已經裝好的磁碟，Start-VM 只是打開
+# 電源，兩步都是秒級操作，沒有「看不到進度就不知道卡住了沒」的問題，
+# 可以直接在這支 playbook 裡自動跑完，不用再多一道手動步驟。
+#
+# 還沒有在真實環境跑過驗證——跟這個專案其他地方的 .vmx/vmkfstools 一樣
+# 的誠實註記。
+
+- name: '讀取 custom/.env，準備好 SSH 連線的密碼備援'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: '載入 custom/.env'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../custom/.env"
+
+- name: '把最終磁碟複製到 Windows，直接建一台 Hyper-V VM 掛上去並開機'
+  hosts: windows
+  gather_facts: false
+  vars:
+    range_windows_dir: 'C:\vagrant-range\range' # 沿用舊流程原本就在用的根目錄，不是重新發明一個新路徑
+    range_windows_vhdx_path: '{{ range_windows_dir }}\{{ vm_name }}.vhdx'
+    range_switch_name: "External Switch" # 跟 range-prereqs.yml 建的那個同名
+    range_hyperv_vm_name: "debian-range" # Hyper-V 裡看到的固定名字，跟這份磁碟本身的 vm_name（使用者在表單裡選的）是兩件事，這裡刻意寫死，拋棄式靶場不需要每次換名字
+
+  tasks:
+    - name: '確認帶了 vhdx_path/meta_json_path/vm_name（task range:deploy 會用 --extra-vars 傳）'
+      ansible.builtin.assert:
+        that:
+          - vhdx_path is defined
+          - vhdx_path | length > 0
+          - meta_json_path is defined
+          - meta_json_path | length > 0
+          - vm_name is defined
+          - vm_name | length > 0
+        fail_msg: "沒有帶 vhdx_path/meta_json_path/vm_name，中止——這支 playbook 不應該被直接呼叫，見 task range:deploy 的說明"
+
+    - name: "建 {{ range_windows_dir }}"
+      ansible.windows.win_file:
+        path: "{{ range_windows_dir }}"
+        state: directory
+
+    - name: "清掉卡住同名的舊 Hyper-V VM（{{ range_hyperv_vm_name }}）——這個拋棄式靶場的慣例是這個名字底下永遠只存在這一次要建的那一台，不特別留著給誰重用；磁碟檔案如果還掛在舊 VM 上，Windows 會鎖住它，複製新磁碟時會直接報『being used by another process』，清掉 VM 等於一併釋放這個鎖"
+      ansible.windows.win_shell: |
+        $vm = Get-VM -Name '{{ range_hyperv_vm_name }}' -ErrorAction SilentlyContinue
+        if ($vm) {
+          if ($vm.State -ne 'Off') {
+            Stop-VM -Name '{{ range_hyperv_vm_name }}' -TurnOff -Force
+          }
+          Remove-VM -Name '{{ range_hyperv_vm_name }}' -Force
+          Write-Output "removed"
+        } else {
+          Write-Output "not-found"
+        }
+      register: remove_stale_vm
+      changed_when: "'removed' in remove_stale_vm.stdout"
+
+    - name: "刪掉舊的磁碟檔案（{{ range_windows_vhdx_path }}，如果上一輪留下的話——上面清掉 VM 只解開鎖，檔案本身還在，不刪的話下面複製新磁碟會變成附加／合併到舊檔案，不是真的換成新內容）"
+      ansible.windows.win_file:
+        path: "{{ range_windows_vhdx_path }}"
+        state: absent
+
+    - name: "複製最終磁碟過去（{{ vhdx_path }} → {{ range_windows_vhdx_path }}，這一步通常最慢，磁碟本身已經裝好 day-0+day-1 全部內容）"
+      ansible.windows.win_copy:
+        src: "{{ vhdx_path }}"
+        dest: "{{ range_windows_vhdx_path }}"
+
+    - name: '複製 meta.json 過去，讀出這台 VM 要用的 CPU/記憶體規格'
+      ansible.windows.win_copy:
+        src: "{{ meta_json_path }}"
+        dest: '{{ range_windows_dir }}\{{ vm_name }}.meta.json'
+
+    - name: '讀出 meta.json 的內容'
+      ansible.windows.win_shell: "Get-Content '{{ range_windows_dir }}\\{{ vm_name }}.meta.json' -Raw"
+      register: vm_meta_raw
+      changed_when: false
+
+    - name: '解析 meta.json'
+      ansible.builtin.set_fact:
+        vm_meta: "{{ vm_meta_raw.stdout | from_json }}"
+
+    - name: "建這台 Hyper-V VM（Generation 1——day0/day1 的磁碟是 BIOS firmware，不是 UEFI，見 custom/day0/packer/debian.pkr.hcl 用的 QEMU 預設 firmware 說明），掛上剛複製過去的磁碟，接 {{ range_switch_name }}"
+      ansible.windows.win_shell: |
+        New-VM -Name '{{ range_hyperv_vm_name }}' -Generation 1 -MemoryStartupBytes {{ vm_meta.vm_memory_mb }}MB -VHDPath '{{ range_windows_vhdx_path }}' -SwitchName '{{ range_switch_name }}'
+        Set-VMProcessor -VMName '{{ range_hyperv_vm_name }}' -Count {{ vm_meta.vm_cpus }}
+        Set-VMMemory -VMName '{{ range_hyperv_vm_name }}' -DynamicMemoryEnabled $true -MinimumBytes 512MB -MaximumBytes 2048MB -StartupBytes {{ vm_meta.vm_memory_mb }}MB
+      register: new_vm_result
+      changed_when: true
+
+    - name: '開機'
+      ansible.windows.win_shell: Start-VM -Name '{{ range_hyperv_vm_name }}'
+      changed_when: true
+
+    - name: '印出後續手動步驟需要的資訊'
+      ansible.builtin.debug:
+        msg:
+          - "Hyper-V VM「{{ range_hyperv_vm_name }}」已經開機——day-0+day-1 都已經在建置期間裝好，不會跑任何安裝/設置流程。"
+          - "自己到 Hyper-V Manager 查一下 VM 的 IP（連接埠：Connect，或用 Get-VM | Get-VMNetworkAdapter），接下來的步驟跟正式環境一樣：task add-peer"

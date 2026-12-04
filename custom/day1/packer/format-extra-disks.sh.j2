@@ -1,0 +1,50 @@
+#!/bin/bash
+set -euo pipefail
+
+# 額外磁碟（Harbor/RustFS/data……，var/hardware/debian-{dev,production}.yml
+# 的 vm_extra_disks）的分割/格式化/掛載——debian.yml（Stage 2）用
+# ansible.builtin.template 現場渲染（跟哪台 VM 有關的 hardware_profile/
+# use_nas 都在渲染時代入），透過 Packer 的 file provisioner 推進
+# day0 clone 出來的工作副本，但這個時間點這些磁碟根本還沒被接上去
+# （它們是 debian.yml 之後才用 vmkfstools -c 另外建、上傳到 ESXi 的空
+# 磁碟）——這支腳本實際上要等這台 VM 在真正的 hypervisor 上開機、這些
+# 磁碟真的被接上去的那一次才會真的跑（見 format-extra-disks.service 的
+# ConditionPathExists/.done 標記）。
+#
+# 邏輯跟以前 preseed.cfg.j2 late_command 裡那整段手寫的 parted/mkfs/
+# blkid/fstab/mount 迴圈幾乎一樣，只是從「d-i chroot 裡的 late_command」
+# 搬到「真正系統上、systemd 開機跑一次的腳本」——裝置字母從 sdb 開始
+# 依序對應 vm_extra_disks 清單順序，跟 debian.vmx.j2 的 scsi0:N 編號
+# 對齊，這裡沿用同一個假設。
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "錯誤：請用 sudo 執行這支程式" >&2
+  exit 1
+fi
+
+{% for disk in vm_extra_disks %}
+{% set dev = 'sd' + 'bcdefghijklmnopqrstuvwxyz'[loop.index0] %}
+{% set effective_partitions = disk.partitions | rejectattr('mount_path', 'equalto', vm_rustfs_endpoint_mount_path) | list if (disk.name == 'rustfs' and use_nas) else disk.partitions %}
+{% set part_count = effective_partitions | length %}
+echo "處理磁碟 /dev/{{ dev }}（{{ disk.name }}）..."
+parted -s /dev/{{ dev }} mklabel gpt{% for part in effective_partitions %} mkpart primary ext4 {{ (100 * loop.index0 // part_count) }}% {{ 100 if loop.last else (100 * loop.index // part_count) }}%{% endfor %};
+partprobe /dev/{{ dev }}
+udevadm settle
+{% for part in effective_partitions %}
+mkfs.ext4 -F /dev/{{ dev }}{{ loop.index }}
+{% endfor %}
+{% for part in effective_partitions %}
+mkdir -p {{ part.mount_path }}
+echo "UUID=$(blkid -s UUID -o value /dev/{{ dev }}{{ loop.index }}) {{ part.mount_path }} ext4 defaults,nofail 0 2" >> /etc/fstab
+mount /dev/{{ dev }}{{ loop.index }} {{ part.mount_path }}
+{% if part.bucket_names is defined %}
+{% for bucket in part.bucket_names %}
+mkdir -p {{ part.mount_path }}/{{ bucket }}
+{% endfor %}
+{% endif %}
+chown{{ ' -R' if part.bucket_names is defined else '' }} {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ part.mount_path }}
+chmod 0751 {{ part.mount_path }}
+{% endfor %}
+{% endfor %}
+
+echo "額外磁碟全部處理完成。"

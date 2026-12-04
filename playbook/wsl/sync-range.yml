@@ -8,7 +8,7 @@
 # 原本是直接寫在 task range:sync 裡的 bash + tar + ssh pipe，改寫成這支
 # playbook：這個專案所有其他「SSH 進某台機器做事」的邏輯全部都是走
 # Ansible playbook（control-panel/debian/debian.yml、add-peer.yml、
-# playbook/windows/pack-range.yml/up-range.yml……），Taskfile 本身的角色
+# playbook/windows/deploy-range.yml……），Taskfile 本身的角色
 # 一貫是「互動問答 + 呼叫 ansible-playbook」，不該自己內嵌一段獨立的 SSH
 # 邏輯，維持這個分工一致。
 #

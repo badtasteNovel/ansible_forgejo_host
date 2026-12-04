@@ -1,0 +1,8 @@
+# 這個資料夾本身要跟著 repo 進版控（.gitkeep），但 day0 本體
+# （disk.qcow2/metadata.json）是 task day0:build（playbook/
+# control-panel/debian/day0.yml）在本機現場用 Packer qemu builder
+# 跑出來的 build 產物，不是原始碼，不進版控——跟 custom/iso/、
+# custom/generated/iso/ 底下其他 .gitignore 的慣例一致。
+*
+!.gitignore
+!.gitkeep
