@@ -89,9 +89,21 @@
 #   --network（含 slirp4netns:allow_host_loopback=true,cidr=... 這種
 #     帶子選項的完整字串）→ Network=（文件原話：跟 podman run 的
 #     --network 選項是同一種格式，完整字串直接塞，不需要 PodmanArgs=）
-#   --security-opt seccomp=...  → SeccompProfile=（專用 key）
-#   --security-opt apparmor=... → AppArmor=（專用 key）
-#   --security-opt systempaths=... → 沒有專用 key，走 PodmanArgs=
+#   --security-opt seccomp=...  → SeccompProfile=（專用 key，這台機器實際
+#     裝的 podman 5.4.2 版 quadlet.5 man page 裡真的查得到這個 key，確認過）
+#   --security-opt apparmor=... / systempaths=... → **都沒有專用 key**，
+#     走 PodmanArgs=（**實機撞過的真正 bug**：最初以為 AppArmor= 是專用
+#     key，是從外部文件摘要查到的，結果這台機器真正裝的 podman 5.4.2
+#     根本不認得這個 key 名稱——quadlet generator 對完全不認得的 key 是
+#     直接整份 .container 檔案拒絕生成，不是忽略那一行，導致
+#     `systemctl --user start ci-daemon.service` 噴 "Unit ci-daemon.service
+#     not found"，錯誤訊息完全看不出跟一個 key 名稱有關。用
+#     `/usr/lib/systemd/user-generators/podman-user-generator -dryrun`
+#     手動跑一次才看到真正的錯誤：'unsupported key AppArmor in group
+#     Container'。教訓：quadlet 的 key 名稱要直接查這台機器本身
+#     `/usr/share/man/man5/quadlet.5.gz` 的內容，不要只信外部文件摘要——
+#     已經對照這份真正安裝的 man page 重新驗證過本檔案列的每一個 key，
+#     上面這份對照表目前是準的）
 #   --user               → User=
 #   --userns             → UserNS=（完整字串直接塞，例如 keep-id:uid=...,gid=...）
 #   -e KEY=value         → Environment=KEY=value（可重複多次）

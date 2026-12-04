@@ -160,8 +160,7 @@
           ContainerName=ci-daemon
           Image={{ ci_daemon_image }}
           SeccompProfile=unconfined
-          AppArmor=unconfined
-          PodmanArgs=--security-opt systempaths=unconfined
+          PodmanArgs=--security-opt apparmor=unconfined --security-opt systempaths=unconfined
           PublishPort=127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }}
           Volume={{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit
           Exec=--addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }}
