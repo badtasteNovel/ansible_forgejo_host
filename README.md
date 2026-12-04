@@ -14,6 +14,7 @@ uname -m
 ```bash
 task verify-iso
 ```
+![verify-iso步驟](./docs/picture/verify-iso-step.png)
 # Debian VM 自動化建置（ESXi standalone host）
 ![Build status](https://img.shields.io/badge/ansible-automation-blue)
 ![Target](https://img.shields.io/badge/target-Debian_13_(trixie)-red)
