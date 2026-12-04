@@ -18,16 +18,14 @@ tasks:
       - sudo apt-get install -y xorriso isolinux genisoimage qemu-utils
 
   day0-tools:
-    desc: "安裝 task day0:build / task build:debian 都需要的 QEMU + libguestfs-tools（virt-customize，Stage 2 離線注入建置用 SSH 金鑰要用）——packer 本身跟 qemu builder 插件不在這裡裝/init，各自的 playbook（day0.yml/debian.yml）要真的呼叫 packer build 之前會自己先 packer init 一次，見那兩支檔案自己的說明"
+    desc: "安裝 task day0:build / task build:debian 都需要的 Packer（走 HashiCorp 官方 apt repo，跟 gum 走 Charm 官方 apt repo 同一個慣例）+ QEMU + libguestfs-tools（virt-customize，Stage 2 離線注入建置用 SSH 金鑰要用）+ fakeroot（打包 day1.deb 要用）——qemu builder 插件不在這裡 init，各自的 playbook（day0.yml/debian.yml）要真的呼叫 packer build 之前會自己先 packer init 一次，見那兩支檔案自己的說明"
     silent: true
     cmds:
+      - sudo mkdir -p /etc/apt/keyrings
+      - sh -c "curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/hashicorp.gpg"
+      - sh -c 'echo "deb [signed-by=/etc/apt/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list'
       - sudo apt-get update
-      - sudo apt-get install -y qemu-system-x86 qemu-utils libguestfs-tools fakeroot
-      - |
-        if ! command -v packer >/dev/null 2>&1; then
-          echo "錯誤：找不到 packer——這個專案沒有另外寫安裝步驟（HashiCorp 官方 apt repo 設定方式請見 https://developer.hashicorp.com/packer/install），手動裝好之後再跑這個 task" >&2
-          exit 1
-        fi
+      - sudo apt-get install -y packer qemu-system-x86 qemu-utils libguestfs-tools fakeroot
 
   gum:
     desc: "安裝 gum（互動式選單用），走 Charm 官方 apt repo"

@@ -113,8 +113,16 @@ tasks:
           exit 1
         fi
 
+        # 算這份磁碟的 sha256，讓 deploy-range.yml 能判斷 Windows 上現有的
+        # pristine vhdx 內容是不是已經跟這次一樣——一樣就直接沿用，不用
+        # 整顆重新複製一次，只重建差異磁碟+VM（秒級），效果跟速度都對齊
+        # 以前 Vagrant 的 linked_clone + destroy/up，見該 playbook 開頭的
+        # 完整說明。
+        vhdx_sha256=$(sha256sum "$vhdx_path" | awk '{print $1}')
+
         ansible-playbook playbook/windows/deploy-range.yml -i inventory/windows.ini \
           --extra-vars "vhdx_path=${vhdx_path}" \
+          --extra-vars "vhdx_sha256=${vhdx_sha256}" \
           --extra-vars "meta_json_path=${meta_json_path}" \
           --extra-vars "vm_name=${vm_name}"
 
