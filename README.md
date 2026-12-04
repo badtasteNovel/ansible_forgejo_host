@@ -18,11 +18,33 @@ task verify-iso
 ```text
 如果是從鏡像站網站，就填入鏡像站的網址而非直接按下enter
 ```
-# Debian VM 自動化建置（ESXi standalone host）
+# Debian VM 自動化建置
 ![Build status](https://img.shields.io/badge/ansible-automation-blue)
 ![Target](https://img.shields.io/badge/target-Debian_13_(trixie)-red)
 ![Hypervisor](https://img.shields.io/badge/hypervisor-ESXi_standalone-informational)
 
+# day-0
+```text
+建置 wireguard vpn、ssh、firewall、podman network
+```
+# day-1
+以下由 podman quadlet 建置。由systemctl 管理podman進程
+```text
+harbor
+caddy
+openbao 
+forgejo
+rustfs
+ci-daemon
+prometheus、perses 
+otel-collecter (為了蒐集 rustfs 資源使用狀況與 prometheus、perses 同屬 monitor service)
+dex
+```
+=======================================================================================================================
+```text
+firewall redirect 和 service firewall 
+dns 紀錄填寫
+```
 > 用 Ansible + preseed 全自動建置一台 Debian 13 VM，跑在沒有 vCenter 的單台 ESXi host 上；VM 同時是 WireGuard server，`charlie` 這個 sudo 使用者沒有密碼、只能用 SSH 金鑰登入。全程不碰任何 vSphere/ESXi API，只靠 SSH/scp + ESXi 自己的 `vmkfstools`。**Register VM 跟 Power On 是刻意保留的手動步驟**，自動化到此為止。
 ---
 ## 功能(control-panel)
