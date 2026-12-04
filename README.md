@@ -1,4 +1,6 @@
-
+# Debian 映像檔案下載處
+![下載教學](./docs/picture/tutorial.png)
+![Debian iso DVD 下載位置](https://www.debian.org/CD/http-ftp/#stable)
 
 # Debian VM 自動化建置（ESXi standalone host）
 ![Build status](https://img.shields.io/badge/ansible-automation-blue)
