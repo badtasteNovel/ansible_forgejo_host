@@ -11,6 +11,9 @@ uname -m
 ```text
 根據 /custom/iso/manifest.json 進行映像檔案的放置
 ```
+```bash
+task verify-iso
+```
 # Debian VM 自動化建置（ESXi standalone host）
 ![Build status](https://img.shields.io/badge/ansible-automation-blue)
 ![Target](https://img.shields.io/badge/target-Debian_13_(trixie)-red)
