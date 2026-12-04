@@ -1,0 +1,45 @@
+---
+# 單一事實來源：d-i pkgsel/include 要裝的套件清單。為什麼需要這些套件的
+# 完整理由仍然留在 preseed.cfg.j2 那一大段註解裡——這份檔案只負責「清單
+# 本身」，不是重複一份說明。
+#
+# 抽出來的理由：range:build（debian.yml）自動（見 custom/scripts/
+# prefetch-apt-cache/debian.sh 開頭的說明）要讀到跟 preseed.cfg.j2 實際
+# 會裝的「同一份」清單，才能保證預先下載好、塞進 ISO 的本地套件庫跟真正
+# 裝機時 pkgsel/include 要的東西完全一致——不是維護兩份、靠人工對齊的
+# 複本（之前 preseed.cfg.j2 把整份清單寫死在 d-i pkgsel/include string
+# 那一整行裡，沒有任何其他地方能重用）。
+#
+# 只有 is_dev（task range:build）會用到這份
+# 檔案去預先下載、組本地套件庫——production 的 task build:debian 完全
+# 不受影響，照舊連真正的網路 mirror 現場裝。
+preseed_packages:
+  - openssh-server
+  - sudo
+  - open-vm-tools
+  - wireguard-tools
+  - ufw
+  - chrony
+  - podman
+  - podman-compose
+  - buildah
+  - ansible
+  - pipx
+  - jq
+  - curl
+  - squid-openssl
+  - vim
+  - htop
+  - uidmap
+  - network-manager
+  - acl
+  - rclone
+  - rsync
+
+# 只有 is_dev 才會多裝的套件（Hyper-V guest 整合工具）——對齊
+# preseed.cfg.j2 原本 `{{ ' hyperv-daemons' if is_dev else '' }}` 那段
+# 字串拼接邏輯，一樣拆成清單形式，讓 range:build 自動抓到的是
+# 跟 is_dev 實際裝機內容一致的「完整」清單（含這個 is_dev 專屬套件），
+# 不會漏抓一個，導致那個套件在 is_dev 安裝時還是要連網路。
+preseed_packages_dev_extra:
+  - hyperv-daemons

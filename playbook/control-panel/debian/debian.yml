@@ -52,6 +52,7 @@
     - var/openbao.yaml
     - var/prometheus.yaml
     - var/perses.yaml
+    - var/preseed-packages.yaml # d-i pkgsel/include 要裝的套件清單（preseed_packages/preseed_packages_dev_extra），單一事實來源——preseed.cfg.j2 的 pkgsel/include 那一行、debian.yml 自己下載本地快取那段都讀這份檔案，見該檔案自己開頭的說明
     - var/wireguard.yaml
     - var/images.yaml # 全專案服務 image 的集中宣告處，見該檔案自己開頭的說明（範圍只收這個專案自己能選版本的服務 image，EE base image/Harbor 自己綁死的子 image 不在內）
     - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml" # CPU/記憶體/磁碟大小，依 hardware_profile 動態選擇 dev 還是 production 這兩份檔案之一（見該目錄下兩份檔案開頭的說明）；task build:debian 用 gum choose 現場問、預設 dev，經 --extra-vars 傳進來，沒傳就照這裡的 default 落在 dev
@@ -100,10 +101,21 @@
     preseed_home_output_dir: "{{ preseed_output_dir }}/home" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }} 底下、但不是一次性的那些檔案（目前只有 scripts/——~/scripts/wireguard/ 的 Taskfile，task/gum 本身已經改成系統全域裝進 /usr/local/bin，見 srv/init/software-install.sh，不在這裡），跟 bootstrap/ 不一樣：bootstrap/ 整組是一次性、跑完會自我刪除，這裡的東西是打算長期留著用的，所以不能也不該放進 bootstrap/
     preseed_etc_output_dir: "{{ preseed_output_dir }}/etc" # 同一個道理，裝完機最終會進 VM /etc 底下的靜態系統設定檔（目前只有 vim/vimrc.local，修 SSH client 轉發過來的 LANG/LC_* 若這台 VM 沒 generate 過、vim 顯示 UTF-8 內容會亂碼但 cat 不受影響的問題，見該檔案開頭說明）
     preseed_usr_local_bin_output_dir: "{{ preseed_output_dir }}/usr/local/bin" # 同一個道理，裝完機最終會進 VM /usr/local/bin 底下的系統全域指令（目前只有 nas-clone，見該檔案開頭的說明）——跟 task/gum/yq/rc 這幾個 software-install.sh 執行期裝的工具不一樣，這個是裝機前就渲染好、跟著 ISO 一起進去的，因為它的內容是我們自己寫的腳本，不是要從網路下載的第三方執行檔
+    # is_dev 專用的本地 apt 套件快取——range:build（debian.yml）自動預先
+    # 在本機用 debian:13-slim 容器下載好、整理成 flat repository 格式，
+    # 固定放在 custom/range/generated/apt-cache/（不分 vm_name，是長期
+    # 保留的 cache，不是每次 build 都清掉重建的暫存，見該腳本自己的
+    # 說明）；preseed_apt_cache_output_dir 對齊最終 ISO 裡的 /cdrom/apt-cache，
+    # 只有 is_dev 才會被下面的 task 填進東西，preseed.cfg.j2 is_dev 那段
+    # apt-setup/local0 設定才讀得到。production 的 build:debian 完全不會
+    # 用到這兩個變數。
+    apt_cache_src_dir: "{{ playbook_dir }}/../../../custom/range/generated/apt-cache"
+    preseed_apt_cache_output_dir: "{{ preseed_output_dir }}/apt-cache"
     iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}"
     preseed_output_iso: "{{ iso_output_dir }}/{{ vm_name }}-preseed.iso"
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
     remaster_iso_script: "{{ playbook_dir }}/../../../custom/scripts/remaster-iso/debian.sh" # 獨立宣告成變數，以後要換成別的腳本/工具比較方便改
+    prefetch_apt_cache_script: "{{ playbook_dir }}/../../../custom/scripts/prefetch-apt-cache/debian.sh" # 同一個理由；is_dev 專用，見下面「本地 apt 套件快取」那一段的說明
 
     # Harbor offline installer——是不是要把這個資料夾下載好、烘焙進 ISO，
     # 現在取決於 is_basic_host（custom/scripts/vm-form/debian/main.go 問的
@@ -662,6 +674,74 @@
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/etc/"
         dest: "{{ preseed_etc_output_dir }}/"
         mode: "0700"
+
+    # ────────────────────────── 本地 apt 套件快取（is_dev 專用） ──────────────────────────
+    # 只有 is_dev 才會跑這幾個 task，production 的 build:debian 完全不受
+    # 影響——確認方式就是看下面每個 task 的 when: is_dev | bool。直接摺進
+    # range:build 本身（這裡），不是另外一個要人記得先手動跑的 task。
+    #
+    # 用 ansible.builtin.pause 現場問、不是 creates: 判斷檔案存不存在
+    # ——這兩種邏輯回答的是不同問題：「存不存在」只能偵測「有沒有抓過」，
+    # 抓不到「抓過的那份是不是已經過期」。trixie 是滾動更新的 suite，
+    # 套件版本隨時可能變，apt 本身選版本預設是挑「版本號最高的那個」，
+    # 不是「本地有就優先用本地」——如果真正裝機時 mirror/http 現抓到的
+    # 版本比這份本地快取新，apt 會直接無視這份快取去抓新的，快取等於
+    # 白做，而且是悄悄發生、不會有任何錯誤訊息。既然沒辦法自動偵測「有沒有
+    # 過期」，就每次都問，讓人自己決定要不要花這幾分鐘重新整理一次，
+    # 不要讓一份可能早就過期、卻看起來正常存在的快取給人虛假的安全感。
+    # 選「n」就沿用 custom/range/generated/apt-cache/ 現有的內容（第一次
+    # 跑、這個目錄還是空的又選 n，下面會直接 assert 失敗，不會悄悄用一個
+    # 空的快取繼續 build）。
+    - name: '詢問是否要重新下載本地 apt 套件快取（is_dev 專用，每次都問，見上面這整段的說明）'
+      ansible.builtin.pause:
+        prompt: |
+          要不要現在重新下載一份本地 apt 套件快取（{{ apt_cache_src_dir }}）？
+          [y] 重新下載——連網路，用一個全新的 debian:13-slim 容器重抓 var/preseed-packages.yaml 整份清單，花幾分鐘
+          [N] 沿用現有的快取——如果這個目錄裡還沒有任何東西，下一步會直接失敗
+      register: apt_cache_refresh_prompt
+      when: is_dev | bool
+
+    - name: "確保 {{ apt_cache_src_dir }} 存在（is_dev 專用——prefetch-apt-cache/debian.sh 自己也會 mkdir，這裡先建好純粹讓上面的 pause、下面的 stat 都有東西可以問/查）"
+      ansible.builtin.file:
+        path: "{{ apt_cache_src_dir }}"
+        state: directory
+        mode: "0755"
+      when: is_dev | bool
+
+    - name: '重新下載本地套件快取（is_dev 專用，只有上面選了要重新下載才會真的執行；完整下載邏輯在 prefetch_apt_cache_script 自己身上，見該腳本開頭的完整說明）'
+      ansible.builtin.command:
+        cmd: >
+          {{ prefetch_apt_cache_script }}
+          {{ playbook_dir }}/var/preseed-packages.yaml
+          {{ apt_cache_src_dir }}
+      when: is_dev | bool and (apt_cache_refresh_prompt.user_input | default('') | trim | lower) in ['y', 'yes']
+
+    - name: '確認本地套件快取真的存在（is_dev 專用——不管是剛剛重新下載的，還是選擇沿用舊的，這裡都要有東西才能繼續，preseed.cfg.j2 的 is_dev 區塊才讀得到）'
+      ansible.builtin.stat:
+        path: "{{ apt_cache_src_dir }}/Packages"
+      register: apt_cache_packages_file
+      when: is_dev | bool
+
+    - name: '擋下「is_dev 但本地套件快取不存在」的情況（第一次跑、上面又選了不要下載，就會卡在這裡）'
+      ansible.builtin.assert:
+        that:
+          - apt_cache_packages_file.stat.exists
+        fail_msg: "{{ apt_cache_src_dir }}/Packages 不存在——上一步選了不要重新下載，但這個目錄本來就是空的，沒有本地快取可以沿用。重新跑一次 task range:build，這次選「y」讓它真的下載一份"
+      when: is_dev | bool
+
+    - name: "確保 {{ preseed_apt_cache_output_dir }} 存在（is_dev 專用，ansible.builtin.copy 不會自動建缺少的上層目錄）"
+      ansible.builtin.file:
+        path: "{{ preseed_apt_cache_output_dir }}"
+        state: directory
+        mode: "0755"
+      when: is_dev | bool
+
+    - name: '把本地套件快取整個複製進 ISO 注入資料夾（is_dev 專用，對齊最終 /cdrom/apt-cache，preseed.cfg.j2 is_dev 那段 apt-setup/local0 設定直接指到這個路徑）'
+      ansible.builtin.copy:
+        src: "{{ apt_cache_src_dir }}/"
+        dest: "{{ preseed_apt_cache_output_dir }}/"
+        mode: "0644"
+      when: is_dev | bool
 
     - name: '渲染 preseed.cfg'
       ansible.builtin.template:

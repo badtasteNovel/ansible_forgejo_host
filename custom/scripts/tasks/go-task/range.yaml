@@ -11,7 +11,7 @@ version: '3'
 
 tasks:
   build:
-    desc: "建本機 Vagrant/Hyper-V 靶場用的 ISO（is_dev=true，只產生檔案，不碰任何 hypervisor）"
+    desc: "建本機 Vagrant/Hyper-V 靶場用的 ISO（is_dev=true，只產生檔案，不碰任何 hypervisor）——本地 apt 套件快取（var/preseed-packages.yaml 列的套件，含完整依賴鏈）現在直接摺進這個 task 背後的 debian.yml 裡：每次都會用 ansible.builtin.pause 互動詢問要不要重新下載（trixie 是滾動更新的 suite，套件版本隨時可能變，不是「快取存在就一定還新鮮」），選「是」才會真的連網路重跑 podman + apt-get，見 debian.yml 跟 custom/scripts/prefetch-apt-cache/debian.sh 開頭各自的說明"
     silent: true
     cmds:
       - |
@@ -94,6 +94,12 @@ tasks:
             rm -f "$preseed_iso_path"
           fi
         fi
+
+        # 本地 apt 套件快取要不要重新下載——這個確認動作現在搬進
+        # debian.yml 自己裡面（ansible.builtin.pause），不是這裡，因為
+        # 每次 range:build 都要問（trixie 是滾動更新的 suite，套件版本
+        # 隨時可能變，不是「快取存在就一定還新鮮」），見 debian.yml 那段
+        # 自己的說明。
 
         ansible-playbook "$build_path" \
           --extra-vars "iso_path=${iso_path}" \
@@ -277,13 +283,14 @@ tasks:
           --extra-vars "driving_known_hosts_path=/dev/null"
 
   clean:
-    desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
+    desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的 ISO/preseed/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到。故意不碰 custom/range/generated/apt-cache/——那是長期保留的本地套件快取（見 debian.yml/custom/scripts/prefetch-apt-cache/debian.sh 的說明），清一次 iso/preseed 不代表套件清單變了，不該跟著被清掉重下；套件清單真的變了，要重新下載就手動 git clean -fdX custom/range/generated/apt-cache"
     silent: true
     cmds:
       - rm -f /tmp/range-vm-name # range:build 寫的跨 task 暫存——留著的話，清掉 ISO 之後 range:pack 還是會先讀到這個檔案，才在算 iso_path 那一步才告訴你檔案不存在，不如這裡一起清掉
       - rm -f /tmp/range-pack-fingerprint # range:pack 寫的跨 task 暫存（見該 task 自己的說明）——這裡清掉的是 iso/preseed，下一輪一定要重跑 range:pack 才會有新 ISO，到時候自然會覆寫出新的指紋，這裡一起清掉純粹避免留著一份跟本輪無關的舊記錄混淆排查
       - git clean -fdX custom/range/generated/iso
       - git clean -fdX custom/range/generated/preseed
+      # apt-cache/ 刻意不在上面兩行的範圍內——見這個 task 的 desc 說明
       - |
         if gum confirm --default=false "確定刪除靶場專用的所有 keys（custom/range/generated/keys，跟正式環境的 custom/generated/keys 是分開的兩份）"; then
           git clean -fdX custom/range/generated/keys

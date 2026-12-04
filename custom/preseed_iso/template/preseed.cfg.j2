@@ -15,6 +15,43 @@ d-i mirror/country string manual
 d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
+{% if is_dev %}
+### is_dev 專用：本地 apt 套件快取（range:build（debian.yml）自動在
+### 一個乾淨的 debian:13-slim 容器裡 apt-get install --download-only 抓好
+### var/preseed-packages.yaml 整份清單＋完整依賴鏈，存進
+### custom/range/generated/apt-cache/——長期保留的 cache，不是每次 build
+### 都清掉重建的暫存，見該腳本自己開頭的完整說明），debian.yml 再把這個
+### 資料夾原封不動搬進 ISO 注入資料夾（對齊 /cdrom/apt-cache），is_dev
+### 建置才會用到——正式 build:debian（is_dev=false）完全不會碰這一段，
+### 沒有任何改動，確認方式是這整段都包在這份樣板的 is_dev 條件區塊裡。
+###
+### apt-setup（裝好 base system 之後、pkgsel 執行之前跑的那個元件）會把
+### 這行加進 /target/etc/apt/sources.list——[trusted=yes] 是故意不提供
+### apt-setup/local0/key（需要一把真正簽過的 GPG key 才能免這個警告）
+### 的替代方案：這份本地現場現做的 flat repository 本來就沒有真正的簽名
+### 鏈可驗證，直接標 unauthenticated 就好（靶場拋棄式環境，這份本地快取
+### 的套件內容跟 preseed_packages 清單一一對應，risk 可接受）——刻意只
+### 窄窄地放寬這一個本地來源，不是整個 Debian installer 層級關掉驗證
+### （那是 debian-installer/allow_unauthenticated，範圍比這裡大很多，
+### 連真正的網路 mirror 也會一起被放寬）。
+###
+### **老實的未驗證註記**：這裡能確定的是「這份本地套件庫一定會被 apt
+### 接受、裝得到」（[trusted=yes] 是 Debian 官方文件上有據、被廣泛使用
+### 的標準做法，不是猜的）；不能確定的是「pkgsel/include 裝的每一個
+### 套件，一定會從這個本地來源拿，完全不會再碰一次網路」——如果同一個
+### 套件同一個版本同時存在於這個本地 repo 跟 mirror/http 設定的那個真正
+### 網路 mirror，最終 apt 選哪一邊下載，取決於 apt-setup 產生這份
+### sources.list 時這兩行的先後順序與 apt 本身的候選版本解析規則，這點
+### 沒辦法在開發環境裡實際跑一次真正的 d-i 安裝來驗證，第一次用
+### task range:pack 跑完之後需要實機確認效果。另外，debootstrap/
+### base-installer 這個「裝基礎系統」的最早階段，從頭到尾都還是會連
+### 真正的網路 mirror（上面那組 mirror/http/* 設定）——netinst 這種 ISO
+### 類型本身就沒有「整台裝機完全不碰網路」的選項，除非換成完整版 DVD
+### ISO（牽動的改動範圍遠大於這次要做的事，out of scope），這份本地
+### 快取只處理 pkgsel/include 那一段，不是全部。
+d-i apt-setup/local0/repository string [trusted=yes] file:/cdrom/apt-cache/ ./
+d-i apt-setup/local0/comment string range 專用本地套件快取（range:build 自動下載好）
+{% endif %}
 
 ### Account setup — 不設 root 密碼、直接停用 root 登入；
 ### 使用者帳號密碼鎖住（crypted 值填 "!"），只能用 SSH 金鑰登入
@@ -132,7 +169,11 @@ tasksel tasksel/first multiselect standard
 ### 的 bucket 資料夾（forgejo_db_data 那半用 pg_dump，不需要 rsync）——
 ### 同樣是主機本身常駐執行的排程，不是透過 EE 容器跑，跟 rclone 同一個
 ### 理由裝在這裡，不是裝進 Containerfile。
-d-i pkgsel/include string openssh-server sudo open-vm-tools wireguard-tools ufw chrony podman podman-compose buildah ansible pipx jq curl squid-openssl vim htop uidmap network-manager acl rclone rsync{{ ' hyperv-daemons' if is_dev else '' }}
+### 套件清單本身已經抽到 var/preseed-packages.yaml（preseed_packages/
+### preseed_packages_dev_extra），單一事實來源——這裡只負責把它組成
+### d-i pkgsel/include 要的那一整行字串，為什麼要這些套件的完整理由
+### 仍然留在上面這整段註解裡，不是搬過去了，見該檔案自己開頭的說明。
+d-i pkgsel/include string {{ (preseed_packages + (preseed_packages_dev_extra if is_dev else [])) | join(' ') }}
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
