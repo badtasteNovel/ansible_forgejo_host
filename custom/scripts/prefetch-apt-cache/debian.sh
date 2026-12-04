@@ -75,7 +75,14 @@ print(' '.join(packages))
 [ -n "$PACKAGE_LIST" ] || { echo "錯誤：$PACKAGES_YAML 裡的 preseed_packages/preseed_packages_dev_extra 是空的" >&2; exit 1; }
 
 echo "重新下載整份本地套件快取（舊內容先清掉重練）：$OUTPUT_DIR" >&2
-rm -rf "$OUTPUT_DIR"
+# 用 git clean -fdX，不是 rm -rf——這個目錄下有要留著進版控的
+# .gitignore/.gitkeep（見該目錄自己的 .gitignore 說明），rm -rf 連這兩個
+# 檔案也會一起砍掉，這個專案在 custom/range/generated/、custom/generated/
+# 底下其他地方已經撞過這個坑（見 task range:clean 的做法）。git clean
+# -fdX 只清掉被 .gitignore 規則覆蓋的下載產物（.deb/Packages/lock/
+# partial/...），.gitignore/.gitkeep 本身因為被 !.gitignore/!.gitkeep
+# 排除在外，不會被清掉。
+git clean -fdX "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
 echo "套件清單：$PACKAGE_LIST" >&2
@@ -101,6 +108,14 @@ podman run --rm \
     cd /cache
     dpkg-scanpackages . /dev/null > Packages
     gzip -9kf Packages
+    # apt 在 /cache 底下建的 partial/、lock 是它自己下載期間用的暫存，
+    # 容器內還是 root，這裡清得掉；放著不管的話，容器結束後這個目錄的
+    # 擁有者是容器自己的內部 UID（經 user namespace 映射成 host 上的
+    # 某個 subuid），host 上的一般使用者對它連 ls 都沒有權限（雖然
+    # git clean/rmdir 不需要讀取權限也能刪掉空目錄，但平白留著只會讓
+    # git status/find 這類會遍歷整個目錄的指令印出一堆「Permission
+    # denied」的雜訊），不如在容器還是 root 的這一刻直接清掉。
+    rm -rf partial lock
   "
 
 DEB_COUNT=$(find "$OUTPUT_DIR" -maxdepth 1 -name '*.deb' | wc -l)

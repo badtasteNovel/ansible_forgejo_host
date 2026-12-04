@@ -101,8 +101,10 @@
     preseed_home_output_dir: "{{ preseed_output_dir }}/home" # 同一個道理，裝完機最終會進 VM ~{{ vm_user }} 底下、但不是一次性的那些檔案（目前只有 scripts/——~/scripts/wireguard/ 的 Taskfile，task/gum 本身已經改成系統全域裝進 /usr/local/bin，見 srv/init/software-install.sh，不在這裡），跟 bootstrap/ 不一樣：bootstrap/ 整組是一次性、跑完會自我刪除，這裡的東西是打算長期留著用的，所以不能也不該放進 bootstrap/
     preseed_etc_output_dir: "{{ preseed_output_dir }}/etc" # 同一個道理，裝完機最終會進 VM /etc 底下的靜態系統設定檔（目前只有 vim/vimrc.local，修 SSH client 轉發過來的 LANG/LC_* 若這台 VM 沒 generate 過、vim 顯示 UTF-8 內容會亂碼但 cat 不受影響的問題，見該檔案開頭說明）
     preseed_usr_local_bin_output_dir: "{{ preseed_output_dir }}/usr/local/bin" # 同一個道理，裝完機最終會進 VM /usr/local/bin 底下的系統全域指令（目前只有 nas-clone，見該檔案開頭的說明）——跟 task/gum/yq/rc 這幾個 software-install.sh 執行期裝的工具不一樣，這個是裝機前就渲染好、跟著 ISO 一起進去的，因為它的內容是我們自己寫的腳本，不是要從網路下載的第三方執行檔
-    # is_dev 專用的本地 apt 套件快取——range:build（debian.yml）自動預先
-    # 在本機用 debian:13-slim 容器下載好、整理成 flat repository 格式，
+    # is_dev 專用的本地 apt 套件快取——range:build（debian.yml）每次都會
+    # 互動詢問要不要重新下載（trixie 是滾動更新的 suite，套件版本隨時
+    # 可能變，見下面「本地 apt 套件快取」那一整段的說明），選了才會在
+    # 本機用 debian:13-slim 容器下載好、整理成 flat repository 格式，
     # 固定放在 custom/range/generated/apt-cache/（不分 vm_name，是長期
     # 保留的 cache，不是每次 build 都清掉重建的暫存，見該腳本自己的
     # 說明）；preseed_apt_cache_output_dir 對齊最終 ISO 裡的 /cdrom/apt-cache，

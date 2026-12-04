@@ -16,7 +16,10 @@ d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 {% if is_dev %}
-### is_dev 專用：本地 apt 套件快取（range:build（debian.yml）自動在
+### is_dev 專用：本地 apt 套件快取（range:build（debian.yml）每次都會
+### 互動詢問要不要重新下載——trixie 是滾動更新的 suite，套件版本隨時
+### 可能變，沒辦法單靠「這個目錄裡有沒有東西」判斷快取是不是還新鮮，
+### 所以每次都問，不是只在第一次跑或快取被清掉時才問；選了「y」才會在
 ### 一個乾淨的 debian:13-slim 容器裡 apt-get install --download-only 抓好
 ### var/preseed-packages.yaml 整份清單＋完整依賴鏈，存進
 ### custom/range/generated/apt-cache/——長期保留的 cache，不是每次 build
@@ -38,11 +41,17 @@ d-i mirror/http/proxy string
 ### **老實的未驗證註記**：這裡能確定的是「這份本地套件庫一定會被 apt
 ### 接受、裝得到」（[trusted=yes] 是 Debian 官方文件上有據、被廣泛使用
 ### 的標準做法，不是猜的）；不能確定的是「pkgsel/include 裝的每一個
-### 套件，一定會從這個本地來源拿，完全不會再碰一次網路」——如果同一個
-### 套件同一個版本同時存在於這個本地 repo 跟 mirror/http 設定的那個真正
-### 網路 mirror，最終 apt 選哪一邊下載，取決於 apt-setup 產生這份
-### sources.list 時這兩行的先後順序與 apt 本身的候選版本解析規則，這點
-### 沒辦法在開發環境裡實際跑一次真正的 d-i 安裝來驗證，第一次用
+### 套件，一定會從這個本地來源拿，完全不會再碰一次網路」——apt 選版本
+### 預設是挑「版本號最高的那個」，不是「本地有就優先用本地」：如果真正
+### 裝機時 mirror/http 現抓到的版本，剛好比這份本地快取的版本新（trixie
+### 本身就是滾動更新的 suite，快取跟裝機不是同一刻抓的，版本不一致是
+### 常態不是例外），apt 會直接無視這份本地快取去抓新的，而且是悄悄
+### 發生、不會有任何錯誤訊息——這是沒辦法單靠「加一個 /etc/apt/preferences.d
+### 的 pin 檔案」完全解決的風險，要徹底解決得改用 snapshot.debian.org
+### 把整個 archive 釘在同一個時間點（這個 preseed.cfg.j2 跟真正的
+### mirror/http 都要一起改），目前沒有做，只靠上面這個「每次都問、
+### 常常重新整理」的習慣去緩解，不是真正解決。這點沒辦法在開發環境裡
+### 實際跑一次真正的 d-i 安裝來驗證，第一次用
 ### task range:pack 跑完之後需要實機確認效果。另外，debootstrap/
 ### base-installer 這個「裝基礎系統」的最早階段，從頭到尾都還是會連
 ### 真正的網路 mirror（上面那組 mirror/http/* 設定）——netinst 這種 ISO
@@ -50,7 +59,7 @@ d-i mirror/http/proxy string
 ### ISO（牽動的改動範圍遠大於這次要做的事，out of scope），這份本地
 ### 快取只處理 pkgsel/include 那一段，不是全部。
 d-i apt-setup/local0/repository string [trusted=yes] file:/cdrom/apt-cache/ ./
-d-i apt-setup/local0/comment string range 專用本地套件快取（range:build 自動下載好）
+d-i apt-setup/local0/comment string range 專用本地套件快取（range:build 問過使用者確認後下載好）
 {% endif %}
 
 ### Account setup — 不設 root 密碼、直接停用 root 登入；
