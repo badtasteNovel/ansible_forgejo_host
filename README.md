@@ -7,7 +7,10 @@
 uname -m
 ```
 回傳若是:x86_64 裝 amd <br>
-回傳若是:aarch64 或是 arm64 請裝 arm 
+回傳若是:aarch64 或是 arm64 請裝 arm <br>
+```text
+根據 /custom/iso/manifest.json 進行映像檔案的放置
+```
 # Debian VM 自動化建置（ESXi standalone host）
 ![Build status](https://img.shields.io/badge/ansible-automation-blue)
 ![Target](https://img.shields.io/badge/target-Debian_13_(trixie)-red)
