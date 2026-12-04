@@ -52,18 +52,11 @@
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
 
   vars:
-    # var/harbor.yaml 裡原本的 harbor_internal_http_port: "{{ harbor_meta.
-    # registry.port }}" 在這裡被蓋掉——harbor_meta 是只有控制端才算得出來
-    # 的 lookup('file', playbook_dir + '/../../../meta.json')，VM 上重新
-    # 求值會找不到檔案。play 層級的 vars: 永遠贏過 vars_files: 提供的值
-    # （Ansible 變數優先順序），所以這裡直接改成讀 debian.yml 在控制端算
-    # 好、寫進 /srv/ansible/var/config.yaml 的已解析字面值（這個值不是
-    # 機密，純粹一個埠號，不走 runtime.env/environment-variables.pass那套
-    # 給真正帳密用的機制，見 debian.yml「寫 config.yaml」那個 task 的
-    # 說明）。var/harbor.yaml 裡那行原始的 harbor_meta 相關宣告從此不會被
-    # 真正求值（Ansible 的 vars_files: 是惰性求值，沒被引用就不會 render），
-    # 留著無害。
-    harbor_internal_http_port: "{{ (lookup('file', '/srv/ansible/var/config.yaml') | from_yaml).harbor_internal_http_port }}"
+    # 不再需要蓋掉 harbor_internal_http_port——var/harbor.yaml 現在直接把
+    # 這個值寫成字面值（不再從根目錄 meta.json 讀），原封不動複製進
+    # /srv/ansible/var/harbor.yaml 之後，這支 playbook 透過 vars_files
+    # 讀到的就已經是正確的數字，不需要在這裡另外 override，見
+    # var/harbor.yaml 那一行自己的說明。
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，這裡只拿來組最後印出來的那行 URL。這是給 client 端看的值
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 harbor.caddy 的 site 設定要用這個值，不是 caddy_proxy_https_port——見 caddy-proxy-install.yml/firewall.sh.j2 自己的說明，443→8443 的轉換是 root 身份的 nat REDIRECT 做掉的
     # harbor_installer_cache 現在只給 rotate/harbor-update.yml 的下載流程用

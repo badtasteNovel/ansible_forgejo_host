@@ -35,10 +35,11 @@
   # Forgejo 一路疊加之後開始難讀，而且這幾組值彼此幾乎不互相依賴，放在
   # 同一個 dict 裡純粹是「歷史上就這樣加下去了」。以後再加新服務，就是
   # 「var/ 底下多一個檔案 + 這裡多一行」，不用再回去改一個越長越難讀的
-  # vars: dict。跟既有的 meta.json（lookup('file')+from_json，見
-  # var/harbor.yaml 裡 harbor_meta 的說明）不一樣：這裡選 YAML + Ansible
-  # 原生的 vars_files:，不是 JSON——這份檔案的風格是「每個值都附一段註解
-  # 解釋為什麼」，JSON 完全不支援註解，搬過去等於把這些說明全部丟掉。
+  # vars: dict。這裡選 YAML + Ansible 原生的 vars_files:，不是 JSON——
+  # 這份檔案的風格是「每個值都附一段註解解釋為什麼」，JSON 完全不支援
+  # 註解，搬過去等於把這些說明全部丟掉（根目錄原本有一份 meta.json 就是
+  # 用 JSON 走這條路，後來發現從頭到尾沒有第二個服務真的用上，已經整個
+  # 拿掉，見 var/harbor.yaml 的 harbor_internal_http_port 那一行的說明）。
   # 留在這支 playbook 自己 vars: 裡的，是真正屬於「這支 playbook 自己的
   # 建置流程」的東西（VM 規格、各種路徑、hypervisor 連線資訊），不是任何
   # 一個服務專屬的設定。
@@ -531,14 +532,16 @@
     # "Specify an existing environment variable to be passed through to
     # and set within the execution environment"），不是猜的。
     #
-    # harbor.yaml/rustfs.yaml 裡還各帶一行跟這次無關的 `playbook_dir`
-    # 相對路徑查詢（`harbor_meta`、`forgejo_volumes`，專門給控制端其他
-    # build-time task 用——`harbor-install.yml`/`rustfs-install.yml` 從來
-    # 不會引用這兩個 key）。Ansible 的 vars_files: 是惰性求值——沒有任何
-    # task 真的引用到這個 key，就不會真的去 render 它底下的 Jinja 表達式
-    # ——照這個行為，這兩行留在複製過去的檔案裡應該是無害的死碼，但這是
-    # 根據 Ansible 一般行為的判斷，還沒有在這個專案的真實 VM 上跑過驗證，
-    # 標記為尚未實機驗證。
+    # rustfs.yaml 裡還帶一行跟這次無關的 `playbook_dir` 相對路徑查詢
+    # （`forgejo_volumes`，專門給控制端 preseed.cfg.j2 的磁碟分割迴圈用
+    # ——`rustfs-install.yml` 從來不會引用這個 key）。Ansible 的
+    # vars_files: 是惰性求值——沒有任何 task 真的引用到這個 key，就不會
+    # 真的去 render 它底下的 Jinja 表達式——照這個行為，這行留在複製過去
+    # 的檔案裡應該是無害的死碼，但這是根據 Ansible 一般行為的判斷，還沒
+    # 有在這個專案的真實 VM 上跑過驗證，標記為尚未實機驗證。
+    # harbor.yaml 原本也有一行同類的 `harbor_meta`（根目錄 meta.json 的
+    # lookup('file', ...)）——已經整個拿掉了，harbor_internal_http_port
+    # 現在直接是字面值，見 var/harbor.yaml 那一行自己的說明。
     - name: "確保 {{ preseed_srv_output_dir }}/ansible/var 存在（ansible.builtin.copy 不會自動建缺少的上層目錄，跟 harbor_secrets_dir 那個 copy task 同一個理由）"
       ansible.builtin.file:
         path: "{{ preseed_srv_output_dir }}/ansible/var"
@@ -573,19 +576,18 @@
           NAS_USERNAME={{ nas_username | quote }}
           NAS_PASSWORD={{ nas_password | quote }}
 
-    - name: '寫 config.yaml（use_nas/harbor_internal_http_port——這兩個不是機密，只是「只存在於控制端的表單 extra-vars/harbor_meta（meta.json）這類 build-time-only 運算」才跟 runtime.env 歸在一起考慮過，但不該因此被鎖進那份 0500、只給 root 的檔案——拆成一份普通、誰都讀得到的純資料檔，放進已經明確掛進 EE 容器的 /srv/ansible/var/ 底下（不需要再多開一條 ansible-navigator.yml 的掛載）。寫成 .yaml 不是 .json——這個專案裡所有常數檔都是 YAML、每個值都附一段註解解釋為什麼，JSON 不支援註解，沒理由為了這兩個值破例；VM 上的 playbook 用 lookup(''file'', ...) | from_yaml 讀，bash 側（harbor.sh）用這個專案已經在用的 yq 讀，不透過環境變數/environment-variables.pass）'
+    - name: '寫 config.yaml（use_nas——唯一還留著、真正只存在於控制端表單 extra-vars 的非機密 build-time-only 值，不是任何 var/*.yaml 裡的靜態值，沒有現成的檔案可以直接複製，只能由這支 playbook 自己現場寫出來）——不是機密，不該鎖進 runtime.env 那份 0500、只給 root 的檔案，拆成一份普通、誰都讀得到的純資料檔，放進已經明確掛進 EE 容器的 /srv/ansible/var/ 底下（不需要再多開一條 ansible-navigator.yml 的掛載）。寫成 .yaml 不是 .json，跟這個專案所有常數檔的慣例一致、能附註解；VM 上的 playbook 用 lookup(''file'', ...) | from_yaml 讀，不透過環境變數/environment-variables.pass。harbor_internal_http_port 原本也打算放進這份檔案，後來發現根本不需要——它在 var/harbor.yaml 裡本來就只是從根目錄 meta.json 讀出來的一個數字，而 meta.json 這整個機制從來沒有第二個服務真的用上過，所以直接把這個數字寫成 var/harbor.yaml 自己的字面值、刪掉 meta.json，var/harbor.yaml 原封不動複製進 /srv/ansible/var/ 就自動帶到這個值了，見該檔案自己這一行的說明'
       ansible.builtin.copy:
         dest: "{{ preseed_srv_output_dir }}/ansible/var/config.yaml"
         mode: "0644"
         content: |
           ---
-          # VM 上各支 *-install.yml/bootstrap/services/*.sh 要用的少數幾個
-          # 非機密 build-time-only 值——跟 /srv/ansible/var/*.yaml（原封
-          # 不動複製自 playbook/control-panel/debian/var/ 的那幾份）不一樣，
-          # 這份檔案是 debian.yml 自己現場組出來的，不是任何一份 var/*.yaml
-          # 的原樣複製，見該檔案「寫 config.yaml」這個 task 自己的說明。
+          # VM 上各支 *-install.yml 要用的唯一一個非機密 build-time-only
+          # 值——跟 /srv/ansible/var/*.yaml（原封不動複製進來的）不一樣，
+          # 這個值沒有現成的靜態來源檔案可以直接複製，只能由
+          # debian.yml 自己現場寫出來，見該檔案「寫 config.yaml」這個 task
+          # 自己的說明。
           use_nas: {{ (use_nas | bool) | lower }} # 來自 build:debian 表單當下的 --extra-vars，不是任何 var/*.yaml 裡的靜態值
-          harbor_internal_http_port: {{ harbor_internal_http_port }} # 來自 var/harbor.yaml 的 harbor_meta.registry.port（lookup('file', playbook_dir + '/../../../meta.json')），只有控制端算得出來，VM 上不能重新求值
 
     - name: '渲染 ci-daemon.caddy（caddy-proxy 的 site 設定）——跟 harbor.caddy.j2/forgejo.caddy.j2 不一樣，這份故意在 build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理：ci-daemon 沒有任何表單才問得到的值（沒有 hostname，見該樣板開頭的說明），裝機前就能算出完整內容，沒有理由多等一輪'
       ansible.builtin.template:

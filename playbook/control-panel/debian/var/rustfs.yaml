@@ -53,7 +53,7 @@ nas_password: "{{ lookup('env', 'NAS_PASSWORD') }}"
 # forgejo_admin_password 同一個待遇：openbao-install.yml 現場生成、寫進
 # OpenBao 的 KV，這支 playbook 執行期向它要，完整理由見 var/openbao.yaml
 # 開頭的說明。
-# 跟 harbor_meta（var/harbor.yaml）同一個手法：lookup('file')+from_yaml 讀
+# 用 lookup('file')+from_yaml 讀
 # custom/preseed_iso/srv/ansible/playbook/forgejo/var/volumes.yaml 的內容——
 # 不是真的共用同一份檔案（debian.yml 跑在控制端，那份檔案是裝機後才存在於
 # VM 上的東西，兩邊是完全不同的執行階段，沒辦法真的 vars_files: 共用），

@@ -16,10 +16,9 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 # install_harbor 用 --extra-vars 傳進去，純布林值。harbor_internal_http_port
-# 不再由這支腳本傳——openbao-install.yml 自己現在直接 lookup('env',
-# 'HARBOR_INTERNAL_HTTP_PORT') 讀（run_navigator() 已經把 runtime.env
-# source 進這個 shell process，見 config.sh 自己的說明），這支腳本不用再
-# 自己 grep 任何檔案。
+# 不再由這支腳本傳——var/harbor.yaml 現在直接把這個值寫成字面值，
+# openbao-install.yml 自己的 vars_files 讀 /srv/ansible/var/harbor.yaml
+# 就直接拿到，這支腳本不用再自己 grep/傳任何東西。
 
 echo "==> 開始安裝 OpenBao（ansible-navigator run openbao-install.yml）..." >&2
 run_navigator "$OPENBAO_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"

@@ -20,7 +20,7 @@ forgejo_home: /srv/forgejo # 放 compose.yml 跟 systemd unit 的 WorkingDirecto
 # docker.io/library/postgres 兩個 image 的完整 registry/repo:tag 字串）
 # 不在這份檔案裡——使用者要求把全專案所有服務的 image 集中宣告在一個
 # 地方，搬到 var/images.yaml 去了，見該檔案開頭的說明。
-forgejo_internal_http_port: 3100 # Forgejo 自己只在 127.0.0.1 上講明文 HTTP 的內部埠（容器內部固定監聽 3000，這是對外發布到 host loopback 的埠），跟 harbor_internal_http_port 同一個道理，不是對外埠；特意跟 harbor_internal_http_port（meta.json 裡設的值）錯開，避免兩個服務同時安裝時撞埠
+forgejo_internal_http_port: 3100 # Forgejo 自己只在 127.0.0.1 上講明文 HTTP 的內部埠（容器內部固定監聽 3000，這是對外發布到 host loopback 的埠），跟 harbor_internal_http_port 同一個道理，不是對外埠；特意跟 harbor_internal_http_port（var/harbor.yaml 裡設的值）錯開，避免兩個服務同時安裝時撞埠
 # forgejo_admin_password 不在這裡——執行期向 OpenBao 要（見
 # var/openbao.yaml 開頭的說明）。forgejo_db_password 也不在這裡——這組
 # 密碼純粹是 forgejo-db（Postgres）跟 forgejo 自己之間用的，跟 SECRET_KEY

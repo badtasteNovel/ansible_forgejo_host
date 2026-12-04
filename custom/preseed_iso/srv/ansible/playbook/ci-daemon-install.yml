@@ -106,8 +106,9 @@
     # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
     # 檔案。var/harbor.yaml 只是為了 harbor_local_account 這個寫死常數
-    # （不是密碼）才列進來，裡面的 docker_account/docker_pat/harbor_meta
-    # 這支 playbook 完全不會引用，留著沒用也無害。
+    # （不是密碼）才列進來，裡面的 docker_account/docker_pat/
+    # harbor_internal_http_port 這支 playbook 完全不會引用，留著沒用也
+    # 無害。
     - /srv/ansible/var/ci-daemon.yaml
     - /srv/ansible/var/images.yaml # ci_daemon_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_ci_daemon_port
