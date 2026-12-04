@@ -227,32 +227,24 @@ windows 加入ssh 方法如下
 
 ## 專案相關
 - ```custom/preseed_iso/template/preseed.cfg.j2``` 渲染成 preseed.cfg，打包入 iso ，在使用者安裝 debian 的時候使debian-installer 讀取
-
+## 基礎建置
+```bash
+task day0:build
+```
 ## 靶場建置
 ```bash
 task range:build
-task range:pack
-task range:up
+task range:deploy
 ```
-## ``packer build``
-```text
-請等到build finish 並成功更新 .box 檔案才算完成，中途不可隨意關掉終端機。終端機必須完成整個前景進程，回到interactive狀態
-```
-## ``vagrant up``
-互動詢問部分 選擇 switch attach to Hypver-v instance 選擇``External Switch``
-
-### 靶場ip 查詢
-powershell 查詢
+### 查詢靶場 ip
 ```powershell
 Get-VM debian-range | Get-VMNetworkAdapter
 ```
-### 靶場重置
-```powershell
-cd C:\vagrant-range\range
-vagrant destroy -f
-vagrant up
+### 連結靶場
+```
+task ssh:range
 ```
 ### 靶場重開機
 ```
-vagrant reload
+task range:deploy
 ```
