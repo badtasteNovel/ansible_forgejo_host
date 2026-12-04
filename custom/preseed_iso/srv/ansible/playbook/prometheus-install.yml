@@ -176,6 +176,7 @@
         host: 127.0.0.1
         port: "{{ prometheus_port }}"
         timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 收尾 ──────────────────────────
 
