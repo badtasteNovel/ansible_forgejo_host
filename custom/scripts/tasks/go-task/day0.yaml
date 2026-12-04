@@ -37,11 +37,13 @@ tasks:
           exit 1
         fi
 
-        # day0 輸出目錄/playbook 目前還是寫死對應 debian——這個專案只有
-        # 這一種 OS，上面的 gum choose 現在只會有一個選項可選，但選擇
-        # 的動作本身（跟 select-iso 一致的體驗）先留著；真的加了第二個
-        # OS 時，這裡才需要跟著 $os 動態組路徑。
-        day0_path="$(pwd)/custom/generated/day0/debian/disk.qcow2"
+        # 輸出路徑跟著 $os 走，不要寫死 debian——不然選了別的 OS，這裡
+        # 檢查的卻還是 debian 那份 day0，選擇就變成假的。playbook 本身
+        # （playbook/control-panel/debian/day0.yml）目前還是固定寫死
+        # custom/generated/day0/debian/ 這個輸出目錄，這個專案目前只有
+        # debian 這一種 OS，day0_path 這裡用 $os 組出來，剛好跟它對得上；
+        # 真的加了第二個 OS 時，playbook 內部的輸出目錄也要跟著改成動態。
+        day0_path="$(pwd)/custom/generated/day0/${os}/disk.qcow2"
         if [ -f "$day0_path" ]; then
           if ! gum confirm "已經有一份 day0（$day0_path），要重新建一份嗎？（選「否」就維持現狀，不會動到現有的檔案）"; then
             echo "使用者取消，維持現有的 day0" >&2
@@ -49,8 +51,30 @@ tasks:
           fi
         fi
 
+        # 拆成三段：prepare（金鑰/preseed/remaster ISO/packer init）、
+        # 這裡直接在 bash 層呼叫的 packer build、finish（搬 qcow2/寫
+        # metadata/清暫存）——packer build 刻意不透過
+        # ansible.builtin.command：那個模組會把子行程的輸出整個攔截下來，
+        # 等 task 執行完才一次性吐出來，一次完整的無人值守安裝通常要跑
+        # 十幾分鐘，過程中會完全看不到任何畫面，「正常在跑只是比較慢」
+        # 跟「卡住了」分不出來。這裡直接讓 bash 子行程繼承目前這個終端機，
+        # Packer 自己的輸出才會即時顯示。day0.yml 裡對應的 task 都已經
+        # 標好 prepare/finish 這兩個 tags，見該檔案開頭的說明。
         ansible-playbook playbook/control-panel/debian/day0.yml \
+          --tags prepare \
           --extra-vars "iso_path=${iso_path}"
+
+        day0_build_dir="$(pwd)/custom/generated/day0/${os}/build"
+        echo "" >&2
+        echo "開始跑 packer build（完整無人值守安裝，通常十幾分鐘，這裡會即時顯示 Packer 自己的輸出）..." >&2
+        packer build \
+          -var "iso_path=${day0_build_dir}/iso/day0-preseed.iso" \
+          -var "ssh_private_key_file=${day0_build_dir}/builder_ed25519" \
+          -var "output_dir=${day0_build_dir}/packer-output" \
+          custom/day0/packer/debian.pkr.hcl
+
+        ansible-playbook playbook/control-panel/debian/day0.yml \
+          --tags finish
 
   status:
     desc: "印出目前 day0 的 metadata（建置時間、套件清單雜湊），並判斷 var/preseed-packages.yaml 現在的內容是不是已經跟這份 day0 對不起來"

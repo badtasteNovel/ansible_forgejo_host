@@ -47,6 +47,16 @@
     packer_template: "{{ playbook_dir }}/../../../custom/day0/packer/debian.pkr.hcl"
 
   tasks:
+    # ────────────────────────── prepare：packer build 之前的所有事 ──────────────────────────
+    # 拆成 prepare/finish 兩組 tags，中間讓 task day0:build（Taskfile）直接
+    # 在 bash 層呼叫 packer build，不透過 ansible.builtin.command——
+    # ansible.builtin.command 會把子行程的 stdout/stderr 整個攔截下來，
+    # 等到這個 task 執行完才一次性吐出來，Packer 跑一次完整安裝通常要
+    # 十幾分鐘，過程中完全看不到任何輸出，「正常在跑只是比較慢」跟「卡住」
+    # 沒辦法分辨——跟這個專案一貫對 Packer/Vagrant 的處理方式（pack-range.yml/
+    # up-range.yml 當年把 packer build/vagrant up 留給使用者在自己的終端機
+    # 手動跑，就是同一個理由）一致，只是這裡不需要真的留給人工手動貼指令，
+    # 直接讓 Taskfile 的 bash 子行程繼承目前這個終端機執行就會自然即時顯示。
     - name: '確認必要變數都有值'
       ansible.builtin.assert:
         that:
@@ -54,11 +64,13 @@
         fail_msg: >-
           請確認透過 --extra-vars 傳入 iso_path（task select-iso 的輸出路徑）
           ——正常透過 task day0:build 跑就不用自己管這個
+      tags: [prepare]
 
     - name: '先清掉上一次留下的建置暫存（如果有），確保這次是全新建置，不會混進舊內容'
       ansible.builtin.file:
         path: "{{ day0_build_dir }}"
         state: absent
+      tags: [prepare]
 
     - name: '確保工作目錄存在'
       ansible.builtin.file:
@@ -69,23 +81,27 @@
         - "{{ day0_dir }}"
         - "{{ day0_preseed_srv_output_dir }}"
         - "{{ day0_iso_output_dir }}"
+      tags: [prepare]
 
     - name: '產生這次建置專用、用完即丟的 SSH 金鑰（給 Packer 連線輪詢用，不會被烘進最終 day0）'
       community.crypto.openssh_keypair:
         path: "{{ builder_ssh_key_path }}"
         type: ed25519
         comment: day0-builder
+      tags: [prepare]
 
     - name: '讀取 builder 公鑰內容'
       ansible.builtin.slurp:
         src: "{{ builder_ssh_key_path }}.pub"
       register: builder_public_key_raw
+      tags: [prepare]
 
     - name: '把整個 custom/preseed_iso/srv/init/ 複製進 ISO 注入資料夾——跟這個專案其他地方（Harbor offline-installer、清掉 .j2 樣板）同一個慣例：整個目錄一次性複製（會自動建好目的地的上層目錄，逐檔複製不會），不要的檔案（finalizer.sh/firewall-day1.sh.j2/firewall-day0.sh.j2 原始樣板）下面用明確的 delete task 清掉，不是在複製這一步就手動挑檔案'
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/"
         dest: "{{ day0_preseed_srv_output_dir }}/init/"
         mode: "0700"
+      tags: [prepare]
 
     - name: '渲染 srv/init/firewall-day0.sh——只套用安全預設值（is_basic_host=false、is_dev=false，也就是「沒有任何 day-1 服務特別開洞、SSH 只認 WireGuard」這組最嚴格的基準線），不是哪台真正的 VM 最終會用的那組規則。Stage 2 知道這台 VM 真正的 is_basic_host/is_dev 之後，會用同一份 firewall-day0.sh.j2 重新渲染一次完整內容，透過 Packer 的 file provisioner 覆寫這個檔案、再 systemctl restart firewall-day0.service 套用——這個 unit 故意沒有舊版 preseed.cfg.j2 那套 ConditionPathExists/.done 一次性標記（見下面該 unit 定義自己的說明），所以可以重複執行，Stage 2 覆寫之後重啟一次就會變成最終正確的規則，day-0 建置期間跑的這一次只是先讓 ufw 有個基準線保護，不是最終答案'
       ansible.builtin.template:
@@ -95,6 +111,7 @@
       vars:
         is_basic_host: false
         is_dev: false
+      tags: [prepare]
 
     - name: '清掉不屬於 day0 的檔案——finalizer.sh（整支的工作是 rm -rf /srv/init，留著的話萬一哪天被誤執行，會連 firewall-day0.sh 自己也一起砍掉，見上面 unit 定義的說明）、firewall-day1.sh.j2（day-1 內容，要等 Stage 2 知道 day-1 服務真正的埠/身分才會被渲染、送到 VM 上，day0 連這份檔案都不該帶，違反 day-0/day-1 的邊界）。firewall-day0.sh.j2 原始樣板刻意不在這份清單裡——留著沒有任何實際壞處（不會被任何東西執行，也不會被誤判成生效中的設定，不像 Caddy 的 sites.d/ 那種會被程式掃描目錄的情境），不需要為了單純的磁碟整潔多一步'
       ansible.builtin.file:
@@ -103,6 +120,7 @@
       loop:
         - finalizer.sh
         - firewall-day1.sh.j2
+      tags: [prepare]
 
     - name: '渲染 day0 專用的 preseed.cfg'
       ansible.builtin.template:
@@ -111,6 +129,7 @@
         mode: "0600"
       vars:
         builder_public_key: "{{ (builder_public_key_raw.content | b64decode).strip() }}"
+      tags: [prepare]
 
     - name: '重新封裝 ISO，塞入 preseed.cfg 並改開機參數'
       ansible.builtin.command:
@@ -121,34 +140,31 @@
           {{ day0_output_iso }}
       args:
         creates: "{{ day0_output_iso }}"
+      tags: [prepare]
 
     - name: '確保 Packer 的 qemu builder 插件已經抓好（packer init 本身是 idempotent——插件已經在就直接跳過，不用另外自己判斷要不要跑）'
       ansible.builtin.command:
         cmd: packer init {{ packer_template }}
       changed_when: true
+      tags: [prepare]
 
-    - name: '用 Packer（qemu builder）跑完整的無人值守安裝，產出 day0 qcow2'
-      ansible.builtin.command:
-        cmd: >
-          packer build
-          -var "iso_path={{ day0_output_iso }}"
-          -var "ssh_private_key_file={{ builder_ssh_key_path }}"
-          -var "output_dir={{ day0_packer_output_dir }}"
-          {{ packer_template }}
-      changed_when: true
+    # ────────────────────────── packer build 本身：見 task day0:build 的 Taskfile，不在這支 playbook 裡 ──────────────────────────
 
+    # ────────────────────────── finish：packer build 跑完之後的收尾 ──────────────────────────
     - name: '把 Packer 的輸出（disk.qcow2）搬到真正的 day0 路徑'
       ansible.builtin.copy:
         src: "{{ day0_packer_output_dir }}/disk.qcow2"
         dest: "{{ day0_qcow2_path }}"
         remote_src: true
         mode: "0644"
+      tags: [finish]
 
     - name: '算 var/preseed-packages.yaml 目前內容的 sha256（寫進 metadata.json，之後 task day0:status 拿來判斷套件清單是不是已經跟這份 day0 對不起來）'
       ansible.builtin.stat:
         path: "{{ playbook_dir }}/var/preseed-packages.yaml"
         checksum_algorithm: sha256
       register: packages_yaml_stat
+      tags: [finish]
 
     - name: '寫 metadata.json'
       ansible.builtin.copy:
@@ -159,14 +175,17 @@
             "built_at": "{{ lookup('pipe', 'date -Iseconds') }}",
             "packages_sha256": "{{ packages_yaml_stat.stat.checksum }}"
           }
+      tags: [finish]
 
     - name: '清掉這次建置的暫存（preseed staging、remaster 出來的 ISO、packer 自己的輸出目錄——day0 本體已經搬到 day0_qcow2_path，這些中繼產物留著沒用）'
       ansible.builtin.file:
         path: "{{ day0_build_dir }}"
         state: absent
+      tags: [finish]
 
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
           - "Day0 已經建好：{{ day0_qcow2_path }}"
           - "接下來 task build:debian / task range:build 會直接 clone 這份 image 來部署，不會再重新跑一次完整的 d-i 安裝。"
+      tags: [finish]
