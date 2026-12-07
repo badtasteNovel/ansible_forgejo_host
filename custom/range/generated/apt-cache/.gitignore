@@ -1,9 +1,0 @@
-# 這個資料夾本身要跟著 repo 進版控（.gitkeep），但本地套件快取本體
-# （.deb/Packages/Packages.gz）是 range:build（debian.yml）問過使用者
-# 確認後，在本機現場用 debian:13-slim 容器下載出來的 build 產物，不是
-# 固定版本的原始碼，不進版控——跟 custom/preseed_iso/srv/harbor/
-# offline-installer/、custom/iso/、custom/generated/ 底下其他 .gitignore
-# 的慣例一致。
-*
-!.gitignore
-!.gitkeep

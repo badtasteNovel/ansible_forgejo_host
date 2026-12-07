@@ -1,18 +1,21 @@
 ---
-# 單一事實來源：d-i pkgsel/include 要裝的套件清單。為什麼需要這些套件的
-# 完整理由仍然留在 preseed.cfg.j2 那一大段註解裡——這份檔案只負責「清單
-# 本身」，不是重複一份說明。
+# 單一事實來源：d-i pkgsel/include 要裝的套件清單，被 day0.yml 的
+# vars_files 讀進來，渲染進 day0-preseed.cfg.j2 的 `d-i pkgsel/include
+# string ...` 那一行。為什麼需要這些套件的完整理由仍然留在
+# day0-preseed.cfg.j2 那一大段註解裡——這份檔案只負責「清單本身」，不是
+# 重複一份說明。
 #
-# 抽出來的理由：range:build（debian.yml）選了要重新下載本地套件快取時
-# （見 custom/scripts/prefetch-apt-cache/debian.sh 開頭的說明）要讀到跟
-# preseed.cfg.j2 實際會裝的「同一份」清單，才能保證下載好、塞進 ISO 的
-# 本地套件庫跟真正裝機時 pkgsel/include 要的東西完全一致——不是維護兩份、
-# 靠人工對齊的複本（之前 preseed.cfg.j2 把整份清單寫死在 d-i pkgsel/include
-# string 那一整行裡，沒有任何其他地方能重用）。
+# day0 跟 is_dev 完全無關（day0 是 production/range 共用的同一份
+# identity-free image，見 CLAUDE.md 的 day0/day1 說明），這份清單本身也
+# 跟 is_dev 無關——`task day0:status` 單純拿這份清單的 sha256 去跟目前
+# day0 image 建置時記錄下來的那份比對，判斷套件清單有沒有變，需不需要
+# 重新跑一次 task day0:build。
 #
-# 只有 is_dev（task range:build）會用到這份檔案去下載、組本地套件庫——
-# production 的 task build:debian 完全不受影響，照舊連真正的網路 mirror
-# 現場裝。
+# （曾經有一套「range:build 現場下載本地 apt 套件快取、塞進 ISO」的機制
+# 讀這份清單——custom/scripts/prefetch-apt-cache/debian.sh，連同舊版
+# preseed.cfg.j2 的本地套件庫設定——這套東西整個隨著兩階段 day0/day1
+# 重寫拿掉了：day0 現在是一次性、對真正網路 mirror 的 d-i 安裝，裝一次、
+# clone 很多次，不需要再靠本地快取省下每次 build 都重新下載套件的時間。）
 preseed_packages:
   - openssh-server
   - sudo

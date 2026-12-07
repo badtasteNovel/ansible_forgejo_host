@@ -339,12 +339,22 @@
         mode: "0700"
 
     # ────────────────────────── day1.deb 的檔案樹：srv/（除了 init/）+ bootstrap + nas-clone + var/*.yaml ──────────────────────────
-    - name: '把 custom/preseed_iso/srv/ 底下除了 init/ 以外的所有子樹，複製進 day1_payload_dir/srv/——init/ 是 day-0 的內容，已經在 day0 image 裡了'
+    - name: '把整個 custom/preseed_iso/srv/ 複製進 day1_payload_dir/srv/——跟 day0.yml 處理 srv/init/ 同一個慣例（見該檔案自己的說明）：整個目錄一次性複製（trailing slash，複製的是 srv/ 底下的內容，不是再包一層 srv/ 目錄；會自動建好目的地的上層目錄，逐一列舉子目錄再個別複製不會——這正是之前那個版本用 ansible.builtin.fileglob 列舉子目錄名稱、結果 fileglob 只回傳檔案不回傳目錄、永遠拿到空清單的根本原因，整批複製完全不需要先列舉任何東西，從頭就不會有這個問題），不要的東西（init/ 整個目錄，day-0 的範圍，已經在 day0 image 裡了）下面用明確的 delete task 清掉，不是在複製這一步就手動挑目錄'
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/{{ item }}"
-        dest: "{{ day1_payload_dir }}/srv/{{ item }}"
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/"
+        dest: "{{ day1_payload_dir }}/srv/"
         mode: "0600"
-      loop: "{{ (lookup('ansible.builtin.fileglob', playbook_dir + '/../../../custom/preseed_iso/srv/*', wantlist=True) | map('basename') | reject('equalto', 'init') | list) }}"
+
+    - name: '刪掉 day1_payload_dir/srv/init/——day-0 的範圍，已經在 day0 image 裡了，不該被帶進 day1.deb（上面整批複製進來的那份，下面會先整個砍掉，再重新建一個只放 firewall-day1.sh 這一個檔案的乾淨版本）'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/srv/init"
+        state: absent
+
+    - name: '重新建一個乾淨的 day1_payload_dir/srv/init/，只用來放下面渲染出來的 firewall-day1.sh——ansible.builtin.template 不會像整批 copy 目錄那樣自動建好目的地的上層目錄，目的地目錄不存在就直接失敗，跟這個專案其他地方撞過的同一類 bug（見 CLAUDE.md 最上面的檢查清單）'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/srv/init"
+        state: directory
+        mode: "0700"
 
     - name: '渲染這台 VM 自己的 firewall-day1.sh，放進 day1_payload_dir/srv/init/——day-1 的規則（caddy-proxy/ci-daemon/openbao 的埠、NAT redirect），day0 image 完全沒有這個檔案'
       ansible.builtin.template:
