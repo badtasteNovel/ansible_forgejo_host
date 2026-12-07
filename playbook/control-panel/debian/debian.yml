@@ -537,14 +537,12 @@
       changed_when: true
 
     # ────────────────────────── clone day0、注入臨時金鑰、Packer provisioning ──────────────────────────
-    - name: '用 qemu-img 的 copy-on-write backing file，從 day0.qcow2 clone 出這次建置專用的工作副本（不動 day0 本尊）'
+    - name: '用 qemu-img 的 copy-on-write backing file，從 day0.qcow2 clone 出這次建置專用的工作副本（不動 day0 本尊）——刻意不加 creates: 判斷：這是「每次都要反映目前 day0.qcow2 最新內容」的衍生物，不是「建一次就不用再動」的東西。曾經在這裡加過 creates:，結果某次 range:build 中途失敗、沒跑到最後清暫存那一步，留下一份舊的工作副本；下次重跑直接被 creates: 擋掉，整段 Stage 2 悄悄繼續用那份 clone 自舊 day0 的工作副本——跟 day0.yml 那個 ISO 重新封裝的 creates: 陷阱是同一個 bug class（這兩個案例都已經實測確認：qemu-img create 對已存在的目的檔案是直接覆寫、不會互動詢問，拿掉 creates: 不會有卡住或報錯的風險）'
       ansible.builtin.command:
         cmd: >
           qemu-img create -f qcow2 -F qcow2
           -b {{ day0_qcow2_path }}
           {{ day0_work_qcow2_path }}
-      args:
-        creates: "{{ day0_work_qcow2_path }}"
 
     - name: '產生這次建置專用、用完即丟的 SSH 金鑰（給 Packer 連線跑 provisioner 用，不會被烘進最終 qcow2）'
       community.crypto.openssh_keypair:
@@ -606,14 +604,12 @@
           - "{{ stage2_packer_template }}"
       changed_when: true
 
-    - name: "把 Packer 的輸出（已經裝好 day-0+day-1 的最終磁碟，檔名就是 disk，Packer 的 qemu builder 不會自動加上 format 的副檔名——見 day0.yml 同一個任務的說明，同一個 bug）轉成這次部署目標需要的格式（{{ system_disk_format }}）"
+    - name: "把 Packer 的輸出（已經裝好 day-0+day-1 的最終磁碟，檔名就是 disk，Packer 的 qemu builder 不會自動加上 format 的副檔名——見 day0.yml 同一個任務的說明，同一個 bug）轉成這次部署目標需要的格式（{{ system_disk_format }}）——同上，刻意不加 creates:，理由跟上面 day0 工作副本那個任務一樣：這個檔案是每次建置都該反映當下 Packer 輸出內容的衍生物，不是建一次就不會再變的東西；qemu-img convert 對已存在的目的檔案一樣是直接覆寫，不會互動詢問"
       ansible.builtin.command:
         cmd: >
           qemu-img convert -O {{ system_disk_format }}
           {{ stage2_packer_output_dir }}/disk
           {{ system_disk_converted_path }}
-      args:
-        creates: "{{ system_disk_converted_path }}"
 
     - name: '確保 hypervisor datastore 上的 VM 資料夾存在'
       ansible.builtin.command:
