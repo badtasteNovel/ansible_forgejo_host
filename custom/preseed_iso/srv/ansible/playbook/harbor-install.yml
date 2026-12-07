@@ -64,7 +64,7 @@
     # installer」那段的說明）——這裡仍然先把目錄建好、擁有者設對（見下面
     # rootless_service_dirs），這樣第一次跑 rotate 時這個目錄已經是現成可寫
     # 的狀態，不用在那支檔案裡重新處理一次擁有者。
-    harbor_installer_cache: /srv/harbor-installer-cache # 原本放 /var/cache/harbor-installer——改放 /srv 底下純粹是為了讓 ansible-navigator.yml 不用整個掛 /var/cache 進 EE 容器（這個快取目錄本身的下載/解壓/chown 都還是直接在容器裡做，沒有 delegate_to，容器仍然要看得到這個路徑；/srv 本來就整個掛進來，不需要為了這一個目錄再多開一條掛載）
+    harbor_installer_cache: "{{ harbor_home }}/installer-cache" # 搬進 harbor_home 底下（原本是跟 harbor_home 同一層的兄弟目錄 /srv/harbor-installer-cache）——這樣就落在 ansible-navigator.yml 本來就有的 /srv/harbor 掛載範圍內，不需要為這一個目錄再額外開一條 volume-mounts（舊版那句「/srv 本來就整個掛進來」的理由其實是錯的，這個專案刻意不整個掛 /srv，見 ansible-navigator.yml 開頭的說明；搬進來才是真正不用多開掛載的做法）；rootless_service_dirs 也跟著拿掉這一條獨立項目，harbor_home 自己的 chown -R 已經會連帶處理到這個子目錄
     harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz" # 跟 playbook/control-panel/debian/debian.yml 算同一個檔名的公式，裝機前已經用這個名字把檔案放進 /srv/harbor/offline-installer/ 了，這裡只是讀，不是算下載網址
     # proxy project <-> 上游對照：project 名稱、Harbor registry endpoint 名稱、
     # endpoint 類型、上游 URL、（給 bootstrap-services 寫 registries.conf.d mirror
@@ -101,8 +101,7 @@
         # 路徑把 /var/lib/harbor 掛進 EE 容器（容器裡沒有任何 task 會再碰
         # 這個路徑）。
         rootless_service_dirs:
-          - "{{ harbor_home }}"
-          - "{{ harbor_installer_cache }}"
+          - "{{ harbor_home }}" # harbor_installer_cache（{{ harbor_home }}/installer-cache）不用再獨立列一條——搬進 harbor_home 底下之後，這裡的 chown -R 已經會連帶處理到那個子目錄
 
     # ────────────────────────── admin 密碼：臨時值，之後交給 OpenBao 接管 ──────────────────────────
     # harbor_admin_password 不再從 harbor_runtime_vars.yml（`.env`）讀——

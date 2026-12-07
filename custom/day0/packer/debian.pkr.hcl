@@ -54,7 +54,7 @@ variable "memory_mb" {
 
 variable "disk_size_mb" {
   type    = number
-  default = 10240 # day0 只裝系統+套件，不含任何服務資料（Harbor/RustFS 那些都是 Stage 2 clone 之後才會有的額外磁碟），10GB 給 Debian + 這份套件清單應該夠餘裕
+  default = 53248 # day0-preseed.cfg.j2 現在用自訂 expert_recipe 切出 /boot(1GB)+root(12GB)+swap(2GB)+home(5GB)+srv(30GB)＝50GB，這裡要跟著調大到至少這個總和——留了 2GB 餘裕給 LVM/分割表本身的 overhead。Harbor/RustFS/data 這些才是 Stage 2 clone 之後才會有的額外磁碟，不在這個總和裡
 }
 
 source "qemu" "debian_day0" {

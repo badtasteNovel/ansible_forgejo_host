@@ -290,8 +290,10 @@ ansible-navigator:
       # task 直接噴 "file (/srv/harbor/harbor.yml) is absent, cannot
       # continue"，但同一個檔案在主機本身是存在的，純粹因為容器完全沒掛
       # 這個目錄，根本看不到。harbor_installer_cache（下載/解壓 offline
-      # installer tgz 用的快取目錄）也特意選在 /srv 底下（/srv/harbor-
-      # installer-cache），所以這裡也明確列一條。
+      # installer tgz 用的快取目錄）現在搬進 harbor_home 底下
+      # （{{ harbor_home }}/installer-cache，不再是跟它同層的
+      # /srv/harbor-installer-cache 兄弟目錄），落在下面 /srv/harbor 這條
+      # 的掛載範圍內，不需要再獨立列一條。
       #
       # 故意不掛整個 /srv，只掛這四個子目錄——/srv 底下還有
       # /srv/podman/keys/ansible_runner_ed25519（ansible-runner 用來 SSH
@@ -301,9 +303,9 @@ ansible-navigator:
       # 的 /tmp 這整套設計——容器是 --user=0 跑、沒有 --cap-drop，UID 0
       # 對 DAC 權限檢查本來就是豁免的，`/srv/podman/keys` 底下那個檔案的
       # 0600 root:root 擋不住容器裡的 root 直接讀，掛載層面本身必須先
-      # 不讓這個路徑進容器可見範圍，不能靠檔案權限補救。只明確列
-      # /srv/harbor、/srv/caddy、/srv/harbor-installer-cache、/srv/forgejo
-      # 這四條，以後 /srv 底下再多開新的子目錄（像 /srv/network、
+      # 不讓這個路徑進容器可見範圍，不能靠檔案權限補救。只明確列下面這幾條
+      # （harbor_installer_cache 搬進 harbor_home 底下之後，不再是獨立
+      # 一條），以後 /srv 底下再多開新的子目錄（像 /srv/network、
       # /srv/init），預設都不會自動進到這個容器裡，要用就要自己明確加一條。
       # 沒有 /srv/forgejo-db 這一條——forgejo-db 的 podman-compose up 本身
       # 整個 delegate_to: ansible_runner_host，不需要容器看到任何路徑；它
@@ -318,9 +320,6 @@ ansible-navigator:
         options: rw
       - src: /srv/caddy
         dest: /srv/caddy
-        options: rw
-      - src: /srv/harbor-installer-cache
-        dest: /srv/harbor-installer-cache
         options: rw
       - src: /srv/forgejo
         dest: /srv/forgejo

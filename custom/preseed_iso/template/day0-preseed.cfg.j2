@@ -102,7 +102,69 @@ d-i partman-lvm/device_remove_lvm boolean true
 d-i partman-md/device_remove_md boolean true
 d-i partman-lvm/confirm boolean true
 d-i partman-lvm/confirm_nooverwrite boolean true
-d-i partman-auto/choose_recipe select home
+### 原本用 Debian 內建的 partman-auto/choose_recipe select home（只切
+### /、swap、/home），換成自訂 expert_recipe，多切一塊 /srv 出來——
+### 實機撞過的真實 bug：/srv 裝了全部 8 個 day-1 服務的東西（設定檔、
+### caddy site、bootstrap-services、Harbor 離線安裝包……），卻一直跟
+### OS 本身擠在同一個被這份 home 配方切出來、只有幾 GB 的 root 分割區裡，
+### Harbor 718MB 的 offline installer 解壓縮時直接 no space left on
+### device。
+###
+### 決定在 day0 這裡切（不是當成跟 Harbor/RustFS 同一層級、Stage 2 才建
+### 的 vm_extra_disks）：day1.deb 的整棵 /srv payload 是在 Stage 2 SSH
+### provisioner 階段、VM 還沒真正部署前就要裝好的，如果 /srv 是一顆要等
+### 「VM 真正開機、磁碟真的接上去」那一次才格式化掛上去的額外磁碟（見
+### format-extra-disks.service 的說明），Stage 2 那個時間點這顆磁碟還
+### 沒格式化/沒掛上，内容只能先寫到系統碟的 /srv 資料夾，等真正開機那
+### 一刻這顆磁碟才格式化掛上去，會直接蓋住（shadow）剛剛裝好的那堆東西
+### ——還得另外寫一段「先把系統碟上現有內容搬到新磁碟」的遷移邏輯，
+### 徒增複雜度。range 跟 production 的 /srv 體積需求本來就不會差太多
+### （都是同一組固定服務的設定檔/腳本，不像 Harbor/RustFS 那樣兩邊差了
+### 好幾倍），所以不需要讓 /srv 的大小跟著 hardware_profile 變——直接在
+### day0 切成系統碟自己底下一塊固定大小的 LVM 邏輯磁區（跟 /、swap、
+### /home 同一層級），Stage 2 裝 day1.deb 時這塊空間本來就已經存在、
+### 已經掛好，完全不會有「空機 vs 真機開機」時機對不上、也不需要任何
+### 遷移邏輯。
+###
+### /boot 維持獨立的實體 primary partition（不進 LVM）——bootloader
+### 本來就不建議裝在 LVM 邏輯磁區上。系統碟（/boot+/+swap+/home）小計
+### 20GB、/srv 30GB，總共 50GB——下面 debian.pkr.hcl 的 disk_size_mb
+### 要跟著調大到至少這個總和，兩邊要對得上。
+d-i partman-auto/expert_recipe string \
+  day0-boot-root-home-srv :: \
+    1024 1024 1024 ext4 \
+      $primary{ } $bootable{ } \
+      method{ format } format{ } \
+      use_filesystem{ } filesystem{ ext4 } \
+      mountpoint{ /boot } \
+    . \
+    12288 12288 12288 ext4 \
+      $lvmok{ } method{ lvm } \
+      vg_name{ debian-day0-vg } lv_name{ root } \
+      method{ format } format{ } \
+      use_filesystem{ } filesystem{ ext4 } \
+      mountpoint{ / } \
+    . \
+    2048 2048 2048 linux-swap \
+      $lvmok{ } method{ lvm } \
+      vg_name{ debian-day0-vg } lv_name{ swap_1 } \
+      method{ swap } format{ } \
+    . \
+    5120 5120 5120 ext4 \
+      $lvmok{ } method{ lvm } \
+      vg_name{ debian-day0-vg } lv_name{ home } \
+      method{ format } format{ } \
+      use_filesystem{ } filesystem{ ext4 } \
+      mountpoint{ /home } \
+    . \
+    30720 30720 30720 ext4 \
+      $lvmok{ } method{ lvm } \
+      vg_name{ debian-day0-vg } lv_name{ srv } \
+      method{ format } format{ } \
+      use_filesystem{ } filesystem{ ext4 } \
+      mountpoint{ /srv } \
+    .
+d-i partman-auto/choose_recipe select day0-boot-root-home-srv
 d-i partman-partitioning/confirm_write_new_label boolean true
 d-i partman/choose_partition select finish
 d-i partman/confirm boolean true

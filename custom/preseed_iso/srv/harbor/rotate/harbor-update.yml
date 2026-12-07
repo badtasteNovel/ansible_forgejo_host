@@ -32,7 +32,7 @@
     harbor_user: harbor
     harbor_home: /srv/harbor
     vm_harbor_mount_path: /var/lib/harbor
-    harbor_installer_cache: /srv/harbor-installer-cache # 跟 harbor-install.yml 同一個理由（見該檔案的說明）——改放 /srv 底下，不用為此在 ansible-navigator.yml 多掛 /var/cache
+    harbor_installer_cache: "{{ harbor_home }}/installer-cache" # 搬進 harbor_home 底下（原本是跟它同一層的兄弟目錄 /srv/harbor-installer-cache）——跟 harbor-install.yml 同一個理由（見該檔案的說明），落在既有的 /srv/harbor 掛載範圍內，不用再額外多開一條 volume-mounts
     harbor_tgz_name: "harbor-offline-installer-{{ harbor_version }}.tgz"
     harbor_tgz_cached_path: "{{ harbor_installer_cache }}/{{ harbor_tgz_name }}"
     harbor_internal_http_port: "{{ (lookup('file', '/srv/harbor/harbor.yml') | from_yaml).http.port }}"
