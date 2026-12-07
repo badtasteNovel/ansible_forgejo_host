@@ -598,7 +598,7 @@
           - "-var"
           - "ansible_runner_private_key_path={{ ansible_runner_key_path }}"
           - "-var"
-          - "is_basic_host={{ is_basic_host | bool }}"
+          - "is_basic_host={{ is_basic_host | bool | lower }}" # | bool 只是把值轉成 Ansible 的布林型別，Jinja 渲染成字串時還是會印成 Python 風格的 True/False（大寫）——HCL2 的布林字面值只認小寫 true/false，大寫會被 Packer 誤判成「引用一個叫 True 的變數」，報 "Variables not allowed"。這裡要跟 debian.yml 自己寫 meta.json 那個任務（is_basic_host | bool | lower）用同一招，不能只靠 | bool
           - "{{ stage2_packer_template }}"
       changed_when: true
 
