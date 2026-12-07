@@ -3,8 +3,15 @@ set -euo pipefail
 
 # 通用的「向 OpenBao 要一組帳密，沒有就現場生成、有就直接回傳既有值」
 # 腳本——forgejo-install.yml/rustfs-install.yml/ci-daemon-install.yml 各自
-# 執行期透過 delegate_to: ansible_runner_host 呼叫這支（sudo 執行），不是
-# 由 openbao-install.yml 一次把每個服務以後會用到的密碼都預先生好。
+# 執行期透過 delegate_to: ansible_runner_host 呼叫這支（`sudo -u
+# {{ openbao_user }}` 執行，不是 sudo 預設切到 root），不是由
+# openbao-install.yml 一次把每個服務以後會用到的密碼都預先生好。切到
+# openbao 身份、不是 root——ansible-runner 本來就已經有
+# `ALL=(%podman-svc) NOPASSWD: ALL` 這條既有授權（openbao 這個使用者也是
+# podman-svc 群組成員，跟 harbor/caddy-proxy 一樣），不需要再為這支腳本
+# 另開一條窄範圍 root 授權；/srv/openbao/secrets/init.json 也配合改成
+# openbao:openbao 擁有（見 openbao-install.yml 寫這個檔案那個 task 的
+# 說明），openbao 身份本來就讀得到，不需要 root。
 #
 # 這樣分開的理由：openbao-install.yml 只負責「把 OpenBao 架起來」這件事
 # 本身（init/unseal/啟用 KV），不應該連帶知道「forgejo 需要 admin
@@ -26,8 +33,8 @@ set -euo pipefail
 # forgejo 的 username 固定是 administrator，不需要生成）。
 #
 # 範例：
-#   sudo /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
-#   sudo /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+#   sudo -u openbao /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
+#   sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
 #
 # **引號/特殊字元安全在這裡不是這支腳本內部的問題**：下面迴圈用
 # `jq --arg f "$field" --arg v "$value"` 組 JSON，只要 $value 真的是
@@ -39,8 +46,13 @@ set -euo pipefail
 # 字串裡，否則值裡的引號/$ 會被 shell 重新解析一次。這是呼叫端（例如
 # 以後真的要處理一份外部 .env 檔案時）的責任，不是這支腳本要解決的事。
 
-if [ "$(id -u)" -ne 0 ]; then
-  echo "錯誤：請用 sudo 執行這支程式" >&2
+# 不再要求一定是 root（UID 0）——init.json 現在是 openbao:openbao 擁有，
+# 正常呼叫方式是 `sudo -u openbao`，這裡用使用者名稱而不是 UID 判斷
+# （openbao 的 UID 是 useradd --system 動態分配出來的，不是固定數字）；
+# root 自己（例如人手動除錯）一樣讀得到 init.json，所以也放行。
+caller_user=$(id -un)
+if [ "$caller_user" != "openbao" ] && [ "$caller_user" != "root" ]; then
+  echo "錯誤：請用 sudo -u openbao 執行這支程式" >&2
   exit 1
 fi
 

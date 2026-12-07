@@ -144,7 +144,7 @@
     # 跟那支腳本自己的說明。
 
     - name: '向 OpenBao 要 rustfs_access_key/secret_key'
-      ansible.builtin.command: sudo /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate # 寫死 "openbao"，不透過 var/openbao.yaml 的 openbao_user——這支 playbook 沒有理由為了一個固定字面值多掛一份 vars_files，跟 vm_user/harbor_tgz_name 這幾個專案裡其他地方各自硬寫同一個常數同一個理由
       delegate_to: ansible_runner_host
       register: rustfs_root_secret
       changed_when: false
@@ -227,6 +227,85 @@
       loop:
         - "{{ rustfs_s3_port }}"
         - "{{ rustfs_console_port }}"
+
+    # ────────────────────────── 排程備份 ──────────────────────────
+    # 原本（day0/day1 兩階段重寫前的舊版 preseed.cfg.j2）是 root 的
+    # 系統 unit——重寫時整個被漏掉沒有搬過去（舊版的「見 preseed.cfg.j2」
+    # 之類的註解到現在還散落在好幾個檔案裡，指向一份已經不存在的檔案），
+    # 這次補回來，順便改成 rustfs 這個 rootless 使用者自己的
+    # systemd --user unit（不再是 root），理由跟頻率（每週，不是每天，
+    # 原始設計沒有考慮到 retention）見 forgejo-volume-sync.sh/
+    # trigger-rustfs-backup.sh 自己開頭的說明。兩個 unit 用 OnSuccess=
+    # 串成一條鏈，不是各自獨立排程互相賽跑：forgejo-volume-sync.service
+    # 先把 Forgejo 的資料寫進 RustFS 的 bucket，成功才接著觸發
+    # rclone-backup.service 把這些 bucket 同步到備份目的地——只有
+    # forgejo-volume-sync.timer 有自己的排程，rclone-backup.service
+    # 沒有獨立的 .timer。
+
+    - name: '建 ~rustfs/.config/systemd/user/（daemon-reload 前要先有目錄——跟 Quadlet 搜尋路徑不是同一個，這裡是純 systemd unit，不是容器）'
+      ansible.builtin.file:
+        path: "/home/{{ rustfs_user }}/.config/systemd/user"
+        state: directory
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0750"
+
+    - name: '裝 forgejo-volume-sync.service（把 Forgejo 的 volume 資料寫進 RustFS bucket，整支以 forgejo 身份執行——窄範圍 sudo，見 postinst.j2）'
+      ansible.builtin.copy:
+        dest: "/home/{{ rustfs_user }}/.config/systemd/user/forgejo-volume-sync.service"
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=備份 Forgejo 的 volume 資料進 RustFS bucket
+          OnSuccess=rclone-backup.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/sudo -u {{ forgejo_user }} /srv/scripts/jobs/backups/forgejo-volume-sync.sh
+
+    - name: '裝 forgejo-volume-sync.timer（每週——原始設計沒有考慮到 retention day，改成每週而不是每天）'
+      ansible.builtin.copy:
+        dest: "/home/{{ rustfs_user }}/.config/systemd/user/forgejo-volume-sync.timer"
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=每週備份 Forgejo 資料進 RustFS
+
+          [Timer]
+          OnCalendar=weekly
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: '裝 rclone-backup.service（把 RustFS 的 bucket 同步到備份目的地——NAS 或本機 vm_rustfs_endpoint_mount_path，由 trigger-rustfs-backup.sh 自己判斷，見該腳本的說明；只透過上面的 OnSuccess= 觸發，沒有自己的 .timer）'
+      ansible.builtin.copy:
+        dest: "/home/{{ rustfs_user }}/.config/systemd/user/rclone-backup.service"
+        owner: "{{ rustfs_user }}"
+        group: "{{ rustfs_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=把 RustFS 的 bucket 同步到備份目的地
+
+          [Service]
+          Type=oneshot
+          ExecStart=/srv/scripts/jobs/backups/trigger-rustfs-backup.sh
+
+    - name: 'systemctl --user daemon-reload + enable --now forgejo-volume-sync.timer（rclone-backup.service 不用 enable——沒有獨立排程，只透過 OnSuccess= 觸發）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ rustfs_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user enable --now forgejo-volume-sync.timer
 
     # ────────────────────────── 收尾 ──────────────────────────
 

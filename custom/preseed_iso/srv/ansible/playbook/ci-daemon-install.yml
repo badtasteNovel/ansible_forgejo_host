@@ -228,7 +228,7 @@
     # podman secret create 的目標就已經備好，不是這次的範圍。
 
     - name: '向 OpenBao 要 Harbor 的 local-robot push 憑證'
-      ansible.builtin.command: "sudo /srv/scripts/encode/openbao.sh harbor/local-robot account=robot${{ harbor_local_account }} secret=generate"
+      ansible.builtin.command: "sudo -u openbao /srv/scripts/encode/openbao.sh harbor/local-robot account=robot${{ harbor_local_account }} secret=generate" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 同一個呼叫同一個理由
       delegate_to: ansible_runner_host
       register: ci_daemon_harbor_push_secret
       changed_when: false

@@ -35,23 +35,42 @@ set -euo pipefail
 # 下一次呼叫這支腳本（不管是 rclone-backup.timer 自動觸發，還是
 # trigger-rustfs-backup.sh 手動觸發）就會自動套用新值。
 #
-# 用法：nas-clone sync <source-path> <dest-path-on-share>——呼叫端
-# （rclone-backup.service 的 ExecStart，見 preseed.cfg.j2）把這支腳本
-# 當成 rclone 本身的直接替代品呼叫。目前只支援 sync 這一種用法，因為
-# 目前唯一的呼叫端只需要這個；之後如果有別的指令要用到 NAS，一樣在這裡
-# 擴充，不用另開一支腳本。
+# 用法：
+#   nas-clone copy <source-path> <dest-path-on-share>
+#   nas-clone prune <dest-path-on-share> <keep-count>
+# 呼叫端（rustfs 的 trigger-rustfs-backup.sh，見該檔案的說明）把這支
+# 腳本當成 rclone 本身的直接替代品呼叫。
 #
-# 以 root 身份跑（rclone-backup.service 是純 root 的 systemd system
-# unit）——讀 /srv/openbao/secrets/init.json（root:root 0600）不需要像
-# /srv/scripts/encode|decode/openbao.sh 那樣額外要求 sudo，這支從頭到尾
-# 就是在 root 的 context 裡執行。
+# copy（原本叫 sync，改名+換內部實作）：故意用 rclone copy，不是
+# rclone sync——sync 的語意是把目的地「鏡像」成跟來源一模一樣，來源
+# 多出來的東西複製過去沒問題，但來源少掉的東西也會把目的地對應的東西
+# 一起刪掉。來源（/var/lib/rustfs 底下每個 bucket）本身只保留最新 2 個
+# 日期子資料夾（forgejo-volume-sync.sh 自己的 retention），但備份目的地
+# 要保留更長的歷史（5 份）——如果用 sync，來源剛轉動掉的舊日期資料夾會
+# 被 sync 的刪除行為連帶從備份目的地也清掉，備份反而比來源保留的還少，
+# 完全不是想要的效果。改用 copy（只新增/更新，從不刪除任何東西），
+# retention 完全交給下面 prune 這個子指令自己控制，跟來源轉動掉什麼
+# 完全無關。
+#
+# prune：RustFS 備份改成「目的地的資料夾結構要跟來源的相對路徑一致、
+# 每個 bucket 各自保留最新幾個日期資料夾」之後，NAS 那一側（跟本機
+# /var/backups/rustfs 不一樣，不能直接 ls/rm）也需要對應的清理手段，
+# 一樣要透過這支腳本才能拿到 NAS 連線資訊。
+#
+# 不再假設自己是 root 直接執行——RustFS 備份整條鏈現在改成 rustfs 這個
+# rootless 使用者自己的 systemd --user unit（見 rustfs-install.yml 開頭的
+# 說明），rustfs 讀不到 /srv/openbao/secrets/init.json（root:root 0600）。
+# 呼叫端（rclone-backup.sh）改成用窄範圍 sudo 把「跑這支腳本」這件事單獨
+# 拉高到 root（見 postinst.j2 裡 rustfs 的 sudoers.d），不是整條備份鏈都用
+# root 跑——這支腳本本身被 sudo 拉到 root 之後，讀 init.json 不需要再多一層
+# sudo。
 
-if [ "$#" -ne 3 ] || [ "$1" != "sync" ]; then
-  echo "用法：$0 sync <source-path> <dest-path-on-share>" >&2
+if [ "$#" -ne 3 ]; then
+  echo "用法：$0 copy <source-path> <dest-path-on-share>" >&2
+  echo "      $0 prune <dest-path-on-share> <keep-count>" >&2
   exit 1
 fi
-source_path="$2"
-dest_path="$3"
+action="$1"
 
 root_token=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
 nas_secret=$(curl -fsS -H "X-Vault-Token: ${root_token}" "http://127.0.0.1:{{ openbao_api_port }}/v1/secret/data/nas/rclone" | jq -r '.data.data')
@@ -67,5 +86,28 @@ nas_password=$(jq -r '.password' <<<"$nas_secret")
 # 的 rclone 二進位驗證過，如果之後實機測試發現 connection string 其實
 # 吃明文，要回來改掉這一行。
 nas_pass_obscured=$(rclone obscure "$nas_password")
+nas_remote=":smb,host=${nas_host},user=${nas_username},pass=${nas_pass_obscured}:"
 
-exec /usr/bin/rclone sync "$source_path" ":smb,host=${nas_host},user=${nas_username},pass=${nas_pass_obscured}:${dest_path}"
+case "$action" in
+  copy)
+    source_path="$2"
+    dest_path="$3"
+    exec /usr/bin/rclone copy "$source_path" "${nas_remote}${dest_path}"
+    ;;
+  prune)
+    dest_path="$2"
+    keep_count="$3"
+    # rclone lsf --dirs-only 列出來的子資料夾名稱本身就是日期
+    # （trigger-rustfs-backup.sh 用 date +%Y-%m-%d 當資料夾名），字串排序
+    # 跟時間先後順序一致，不需要額外解析日期。
+    rclone lsf --dirs-only "${nas_remote}${dest_path}" | sort -r | tail -n "+$((keep_count + 1))" | while IFS= read -r old_dir; do
+      echo "刪掉 NAS 上過舊的備份：${dest_path}/${old_dir%/}" >&2
+      rclone purge "${nas_remote}${dest_path}/${old_dir%/}"
+    done
+    ;;
+  *)
+    echo "用法：$0 copy <source-path> <dest-path-on-share>" >&2
+    echo "      $0 prune <dest-path-on-share> <keep-count>" >&2
+    exit 1
+    ;;
+esac

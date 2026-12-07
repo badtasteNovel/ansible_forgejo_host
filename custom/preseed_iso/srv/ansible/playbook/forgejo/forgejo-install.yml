@@ -539,7 +539,7 @@
     # ——這支腳本本來就要跑在真正的 VM 上，不是 EE 容器裡。
 
     - name: '向 OpenBao 要 forgejo_admin_password（username 固定是 administrator，不需要生成；password 第一次呼叫才會現場生成）'
-      ansible.builtin.command: sudo /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
+      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate # 寫死 "openbao"，理由跟 rustfs-install.yml 同一個呼叫同一個理由（不透過 var/openbao.yaml 多掛一份 vars_files）
       delegate_to: ansible_runner_host
       register: forgejo_admin_secret
       changed_when: false

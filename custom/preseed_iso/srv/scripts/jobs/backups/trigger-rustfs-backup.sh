@@ -1,45 +1,77 @@
 #!/bin/bash
 set -euo pipefail
 
-# /srv/scripts/jobs/ 是給「針對 systemctl 的一次性工作」用的新分類——跟
-# /srv/scripts/await/（等某個背景服務跑完）是不同性質：await/ 底下的腳本
-# 是被動輪詢既有狀態，jobs/ 底下的腳本是主動觸發一次 systemd unit。兩者
-# 都是長期留著用的 VM 端基礎設施，所以放在 /srv/scripts/（不是一次性、
-# 跑完自我刪除的 ~/bootstrap/），道理跟 await-software-install.sh 開頭
-# 說明的一樣。backups/ 這一層是依「這次性工作屬於哪個領域」分的子資料夾
-# ——目前只有 RustFS 這一個備份工作，以後其他服務要加自己的「馬上跑一次」
-# 腳本，開同一層的新子資料夾（例如 jobs/harbor/）即可，不需要改這支腳本。
+# 這支腳本有兩個呼叫端，不是「觸發器」跟「真正做事的腳本」分兩支——
+# rclone-backup.service（rustfs 自己的 systemd --user unit，每週由
+# rclone-backup.timer 自動觸發一次）的 ExecStart 直接指到這支腳本本身；
+# 人手動想「現在就跑一次，不想等到排程時間」時，也是直接 sudo 執行這一支
+# ——這支腳本本身就是那個工作，不需要再多造一個檔案。
 #
-# 這支腳本只做一件事：手動觸發一次 rclone-backup.service（RustFS 的備份，
-# 平常由 rclone-backup.timer 每天 03:00 自動觸發一次，見 preseed.cfg.j2
-# 裡這兩個 unit 的定義）。不是繞過/取代 timer——timer 還是照原來的排程
-# 繼續跑，這支腳本單純是「現在就手動跑一次，不想等到 03:00」用的，跑完
-# 之後 timer 下一次該觸發的時間完全不受影響（systemctl start 一個
-# service 跟 timer 是不是觸發過它，彼此獨立）。
+# 把 vm_rustfs_storage_mount_path（/var/lib/rustfs）底下每個 bucket，
+# 各自複製到備份目的地**相同的相對路徑**——bucket 內部已經有
+# forgejo-volume-sync.sh 自己寫好的日期子資料夾（例如
+# /var/lib/rustfs/forgejo_data/2026-12-07/），這裡原封不動把這個結構
+# 複製過去（/var/backups/rustfs/forgejo_data/2026-12-07/），不會在
+# 外面多包一層自己的日期資料夾——來源跟備份目的地的路徑要能直接對得
+# 起來，不是各自有一套日期編號。
 #
-# rclone-backup.service 是 Type=oneshot：systemctl start 預設會同步等到
-# ExecStart 整個跑完才返回（不是丟到背景就馬上回來），所以這支腳本執行
-# 完，備份就已經真的做完了（或者真的失敗了），不需要額外的等待迴圈
-# （跟 await-software-install.sh 要等的 software-install.service 不一樣，
-# 那支是開機時背景自動觸發、呼叫端跟它沒有同步關係，才需要輪詢）。
-# systemctl start 的 exit code 本身就反映這次啟動有沒有成功（unit 進入
-# failed 狀態會回傳非 0），直接拿來判斷成功/失敗即可。
+# 故意用「複製」不是「鏡像同步」：bucket 本身只保留最新 2 個日期子資料夾
+# （forgejo-volume-sync.sh 自己的 retention），但備份目的地要保留更長
+# 的歷史（5 份）——如果用會刪除目的地多餘內容的鏡像同步，來源剛轉動掉的
+# 舊日期資料夾會被連帶從備份目的地也清掉，備份反而比來源保留的還少。
+# 改成只新增/更新、從不刪除的複製，retention 完全交給下面每個 bucket
+# 自己的那段清理邏輯決定，跟來源轉動掉什麼無關。
 #
-# 用法：sudo /srv/scripts/jobs/backups/trigger-rustfs-backup.sh
+# 目的地有兩種可能，用「/var/backups/rustfs 這個掛載點存不存在」當判斷
+# 依據，不需要另外讀一份 use_nas 的值，這個信號本來就已經隱含在磁碟有沒有
+# 被格式化出這個分割區裡（見 var/hardware/debian-dev.yml 的
+# effective_partitions 說明）：
+#   - 掛載點存在（use_nas=false）：/var/backups/rustfs 本身就是跟
+#     vm_rustfs_storage_mount_path 同一顆磁碟切出來、chown 給 rustfs 的
+#     分割區（見 var/hardware/debian-{dev,production}.yml）——直接
+#     rsync（不加 --delete，同樣是只新增/更新、不刪除的語意，跟上面
+#     nas-clone copy 的理由一致），不需要任何額外工具。
+#   - 掛載點不存在（use_nas=true）：真正的 NAS，透過 nas-clone 存取
+#     （讀 OpenBao 的連線密碼、組 rclone connection string）。nas-clone
+#     本身假設自己被 sudo 拉到 root 才能讀 /srv/openbao/secrets/
+#     init.json（見該腳本的說明），這裡用窄範圍 sudo（postinst.j2 裡
+#     rustfs 的 sudoers.d）只把這一條指令拉高，不是整支腳本都用 root 跑。
+#
+# bucket 名稱不寫死——直接掃 $STORAGE_ROOT 底下實際存在的子目錄，以後
+# vm_rustfs_bucket_names 多幾個 bucket，這支腳本不用跟著改。
+#
+# 可以直接用 rustfs 身份跑（systemd --user 本來就是這個身份），也可以
+# 用 root 身份跑（人手動 sudo 執行）——兩種身份寫 /var/backups/rustfs、
+# 呼叫 sudo nas-clone 都沒問題（root 本來就能寫任何檔案、sudo 到 root
+# 對 root 自己是 no-op），不需要像舊版那樣限定只能 root 執行。
 
-if [ "$(id -u)" -ne 0 ]; then
-  echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/scripts/jobs/backups/trigger-rustfs-backup.sh）" >&2
-  exit 1
+STORAGE_ROOT="/var/lib/rustfs"
+LOCAL_ENDPOINT="/var/backups/rustfs"
+RETENTION=5
+
+echo "開始備份 RustFS（${STORAGE_ROOT}）..." >&2
+
+use_nas=true
+if mountpoint -q "$LOCAL_ENDPOINT"; then
+  use_nas=false
 fi
 
-echo "手動觸發一次 rclone-backup.service（RustFS 備份，不影響 rclone-backup.timer 原本的排程）..." >&2
+for bucket_path in "${STORAGE_ROOT}"/*/; do
+  bucket_name=$(basename "$bucket_path")
 
-if systemctl start rclone-backup.service; then
-  echo "rclone-backup.service 執行成功，最近一次紀錄：" >&2
-  journalctl -u rclone-backup.service -n 20 --no-pager
-  exit 0
-fi
+  if [ "$use_nas" = false ]; then
+    dest_bucket_dir="${LOCAL_ENDPOINT}/${bucket_name}"
+    mkdir -p "$dest_bucket_dir"
+    rsync -a "${bucket_path}" "${dest_bucket_dir}/"
 
-echo "錯誤：rclone-backup.service 執行失敗——用「systemctl status rclone-backup.service」「journalctl -u rclone-backup.service」查原因，常見原因是 /etc/rclone/rclone.conf 裡的 NAS 帳密/位址不對，或是本機備份目的地分割區沒掛上" >&2
-journalctl -u rclone-backup.service -n 20 --no-pager
-exit 1
+    ls -1dt "${dest_bucket_dir}"/*/ 2>/dev/null | tail -n "+$((RETENTION + 1))" | while IFS= read -r old_dir; do
+      echo "刪掉 ${bucket_name} 在本機過舊的備份：${old_dir}" >&2
+      rm -rf "$old_dir"
+    done
+  else
+    sudo /usr/local/bin/nas-clone copy "${bucket_path}" "${bucket_name}"
+    sudo /usr/local/bin/nas-clone prune "${bucket_name}" "$RETENTION"
+  fi
+done
+
+echo "RustFS 備份完成（$(date +%Y-%m-%d)）。" >&2

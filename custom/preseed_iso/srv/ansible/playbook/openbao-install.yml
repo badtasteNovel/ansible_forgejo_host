@@ -310,19 +310,19 @@
       no_log: true
       when: not openbao_init_check.json.initialized
 
-    - name: "確保 {{ openbao_secrets_dir }} 存在（上面 rootless_service_dirs 的 recurse chown 已經建過一次，這裡只是 state: directory 的 idempotent 重申，順便確保權限）"
+    - name: "確保 {{ openbao_secrets_dir }} 存在（上面 rootless_service_dirs 的 recurse chown 已經建過一次，這裡只是 state: directory 的 idempotent 重申，順便確保權限）——group 設成 {{ openbao_user }}、只給 x（不給 r），讓 openbao 這個使用者能「經過」這一層進去讀底下的 init.json，但不能直接 ls 列出目錄內容；跟 /srv 本身 chgrp podman-svc + chmod 710 同一個理由（每一層目錄都要有 x 權限才能繼續往下走，只開 x 不開 r 不會讓內容變得可被列舉）"
       ansible.builtin.file:
         path: "{{ openbao_secrets_dir }}"
         state: directory
         owner: root
-        group: root
-        mode: "0700"
+        group: "{{ openbao_user }}"
+        mode: "0710"
 
-    - name: '把 root_token/unseal_key 寫進本機檔案（root:root、0600——這份機密沒有任何上層系統能保護它，只能靠檔案權限，完整理由見本檔案開頭）'
+    - name: '把 root_token/unseal_key 寫進本機檔案（擁有者改成 openbao 自己，不再是 root——這份機密原本只給 root 讀，但 forgejo-install.yml/rustfs-install.yml/ci-daemon-install.yml 要透過 ansible-runner sudo 到 openbao 身份去跑 /srv/scripts/encode/openbao.sh 讀寫 OpenBao 的 KV（這幾支 playbook 自己的呼叫方式見各自的說明），openbao 自己擁有這份檔案才讀得到；root 依然能直接讀，不受影響，decode.sh 給人手動 sudo 執行的路徑不用改）'
       ansible.builtin.copy:
         dest: "{{ openbao_secrets_dir }}/init.json"
-        owner: root
-        group: root
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_user }}"
         mode: "0600"
         content: |
           {"root_token": "{{ openbao_init_result.json.root_token }}", "unseal_key": "{{ openbao_init_result.json.keys_base64[0] }}"}

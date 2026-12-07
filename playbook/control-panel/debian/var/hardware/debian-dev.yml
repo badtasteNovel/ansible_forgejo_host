@@ -64,3 +64,4 @@ vm_extra_disks:
         owner: "{{ rustfs_user }}"
         bucket_names: "{{ vm_rustfs_bucket_names }}"
       - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 本機備份目的地——這一項只在 use_nas=false 時才會真的被切出來（preseed.cfg.j2 的 effective_partitions 動態濾掉，見該段說明），use_nas=true 時這顆碟只有上面 storage 一個分割區、吃滿 100% 容量
+        owner: "{{ rustfs_user }}" # trigger-rustfs-backup.sh 現在改成 rustfs 自己的 systemd --user unit 執行（見 rustfs-install.yml 開頭的說明），要寫進這個分割區；原本沒設 owner、預設 root:root，rustfs 寫不進去

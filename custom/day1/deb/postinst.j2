@@ -38,6 +38,21 @@ for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_u
   usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" "$u"
 done
 
+### RustFS 備份整條鏈（forgejo-volume-sync.sh/trigger-rustfs-backup.sh，
+### 見兩支腳本自己開頭的說明）現在是 rustfs 這個 rootless 使用者自己的
+### systemd --user unit，不是 root 的系統 unit——需要兩條窄範圍 sudo 授權，
+### 不是把整支腳本都拉到 root 或 forgejo 身份跑：
+###   - forgejo-volume-sync.sh 要讀 Forgejo 的 podman volume/用
+###     podman exec 連 forgejo-db（rootless podman 以呼叫者 uid 區分，
+###     rustfs 自己的身份看不到 forgejo 開的容器），整支腳本要以 forgejo
+###     身份執行，但只放這一支腳本的路徑，不是整個 forgejo 身份。
+###   - nas-clone 要讀 /srv/openbao/secrets/init.json（root:root 0600），
+###     只放這一支腳本的路徑，不是整個 root 身份——跟 day0 已經有的
+###     ansible-runner → openbao.sh 窄授權同一個模式。
+echo 'rustfs ALL=({{ forgejo_user }}) NOPASSWD: /srv/scripts/jobs/backups/forgejo-volume-sync.sh' > /etc/sudoers.d/rustfs-backup
+echo 'rustfs ALL=(root) NOPASSWD: /usr/local/bin/nas-clone' >> /etc/sudoers.d/rustfs-backup
+chmod 440 /etc/sudoers.d/rustfs-backup
+
 ### /srv 底下的擁有者/權限——day-0 已經把 /srv 本身跟 /srv/init 設好了
 ### （chgrp podman-svc /srv、chmod 710）。這幾個 day-1 子目錄
 ### （harbor-installer-cache/forgejo/podman-svc/images/ci-daemon/
