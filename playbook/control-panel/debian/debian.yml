@@ -599,6 +599,10 @@
           - "ansible_runner_private_key_path={{ ansible_runner_key_path }}"
           - "-var"
           - "is_basic_host={{ is_basic_host | bool | lower }}" # | bool 只是把值轉成 Ansible 的布林型別，Jinja 渲染成字串時還是會印成 Python 風格的 True/False（大寫）——HCL2 的布林字面值只認小寫 true/false，大寫會被 Packer 誤判成「引用一個叫 True 的變數」，報 "Variables not allowed"。這裡要跟 debian.yml 自己寫 meta.json 那個任務（is_basic_host | bool | lower）用同一招，不能只靠 | bool
+          - "-var"
+          - "memory_mb={{ [[vm_memory_mb, 2048] | max, 3072] | min }}" # 這裡夾限在 2048~3072MB 之間，不是直接照抄 vm_memory_mb 真正的值——這個數字只影響 Packer 這次暫時開機做 provisioning（SCP 上傳 day1.deb、跑 postinst）用多少記憶體，不是這台 VM 最終部署後真正拿到的記憶體（正式環境的 4096MB/靶場的 2048MB 是分別在 .vmx/range:deploy 那邊套用的，跟這裡完全無關）。下限 2048 是修掉真正的 bug（沒有這個值會退回 qemu builder 自己的 512MB 預設值，is_basic_host=true 時 751MB 的 day1.deb 上傳到 tmpfs 掛載的 /tmp 會因為空間不夠失敗，見 debian.pkr.hcl 這個變數自己的說明）；上限 3072 純粹是不想讓正式環境（vm_memory_mb=4096）這個只是暫時用途的建置步驟，浪費掉比實際需要更多的建置機資源
+          - "-var"
+          - "cpus={{ vm_cpus }}"
           - "{{ stage2_packer_template }}"
       changed_when: true
 

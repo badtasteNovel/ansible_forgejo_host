@@ -274,16 +274,24 @@ d-i preseed/late_command string \
 ### wg-cluster.service/wg-basic.service——WireGuard 本身是 day-0，但
 ### 這兩個 unit 定義本身沒有任何 per-VM 的內容（純粹 wrap wg-quick，
 ### 路徑是固定的 /etc/wireguard/<segment>/wg-*.conf）。故意**不**
-### `systemctl enable`——這兩個 unit 要等 Stage 2 的 cloud-init 把真正
-### 屬於那台 VM 的 wg-cluster.conf/wg-basic.conf 內容（私鑰/peer）寫
-### 進去之後才能真的啟動，如果這裡就 enable，之後每次 clone 開機系統
-### 在 multi-user.target 階段就會嘗試啟動它，但 cloud-init 寫
-### wg-*.conf 這個動作（write_files）在 boot 時機上未必排在那之前。
-### cloud-init 的 write_files 階段保證會在 runcmd 階段*之前*完成，
-### 所以交給 Stage 2 的 runcmd 自己決定什麼時候 enable --now，時序才
-### 是對的。wg-basic.service 是不是真的會被 enable，取決於那台 VM
-### 是不是 is_basic_host——這份 unit 檔案本身不管是不是 basic host 都
-### 無條件存在，只是可能永遠不會被啟動。
+### `systemctl enable`——這兩個 unit 要等 Stage 2 的 Packer shell
+### provisioner 把真正屬於那台 VM 的 wg-cluster.conf/wg-basic.conf 內容
+### （私鑰/peer）透過 file provisioner 上傳、mv 到位之後才能真的啟動，
+### 如果這裡就 enable，之後每次 clone 開機系統在 multi-user.target 階段
+### 就會嘗試啟動它，但那時候根本還沒有任何 VM 專屬的 .conf 內容（這是
+### Stage 2 自己的 shell provisioner 緊接在 mv 完之後才會 `systemctl
+### enable` 的東西，見 debian.pkr.hcl），交給 Stage 2 自己決定什麼時候
+### enable，時序才是對的。wg-basic.service 是不是真的會被 enable，
+### 取決於那台 VM 是不是 is_basic_host——這份 unit 檔案本身不管是不是
+### basic host 都無條件存在，只是可能永遠不會被啟動。
+### /etc/wireguard/cluster/、/etc/wireguard/basic/ 這兩個子目錄也在這裡
+### 先建好——wireguard-tools 這個套件本身只會建 /etc/wireguard/，不會建
+### 這個專案自訂的巢狀子目錄（上面兩個 unit 的 ExecStart 都指到這裡），
+### 這是純靜態結構，跟這兩個 unit 定義本身一樣跟哪台 VM 無關，不該留給
+### Stage 2 的 provisioner 去建——實測撞過這個 bug，Stage 2 的 mv 直接報
+### 「No such file or directory」，一開始修錯地方塞進了 debian.pkr.hcl，
+### 之後才移回這裡歸隊。
+  mkdir -p /target/etc/wireguard/cluster /target/etc/wireguard/basic; \
   echo '[Unit]' > /target/etc/systemd/system/wg-cluster.service; \
   echo 'Description=WireGuard (cluster, 10.105.0.0/24 -- management access + future k3s cluster traffic)' >> /target/etc/systemd/system/wg-cluster.service; \
   echo 'After=network.target' >> /target/etc/systemd/system/wg-cluster.service; \

@@ -88,11 +88,22 @@ variable "ansible_runner_private_key_path" {
 variable "is_basic_host" {
   type = bool
 }
+variable "memory_mb" {
+  type        = number
+  description = "這台 VM 真正要用的記憶體（MB）——debian.yml 從 var/hardware/debian-{dev,production}.yml 讀到的 vm_memory_mb，原封不動傳進來。這裡不像 day0 自己的範本那樣另外給一個固定的建置用預設值：day0 的磁碟跟任何一台真正的 VM 都無關，day1 這裡開的卻已經是這台 VM 自己的磁碟，Packer 這次開機規格理當就是這台 VM 真正的規格。沒有明確給這個值，qemu builder 會退回自己的預設值（512MB）——實測真的撞過這個 bug：day1.deb 透過 SCP 上傳到 /tmp 時，檔案體積大一點（is_basic_host=true 時含 Harbor offline installer，700MB 以上）就會在上傳到快 100% 時失敗，根本原因是 512MB 太小，trixie 預設 tmpfs 掛載的 /tmp 根本放不下這個檔案"
+}
+variable "cpus" {
+  type        = number
+  description = "這台 VM 真正要用的 CPU 核數——理由跟 memory_mb 一樣，debian.yml 從 vm_cpus 原封不動傳進來"
+}
 
 source "qemu" "debian_day1" {
   iso_url      = var.source_qcow2_path
   iso_checksum = "none" # 本機剛產生的工作副本，不是下載下來的第三方檔案，跟 day0 自己的 debian.pkr.hcl 同一個理由
   disk_image   = true   # 關鍵差異——開一顆現成的磁碟，不是從 ISO 裝機；qemu builder 文件明確說這個旗標開著時 iso_url 被當成既有磁碟使用
+
+  memory = var.memory_mb
+  cpus   = var.cpus
 
   format = "qcow2"
   disk_interface = "virtio"
@@ -190,7 +201,7 @@ build {
       "sudo chmod 600 /etc/ssh/ssh_host_ed25519_key",
       "sudo chmod 644 /etc/ssh/ssh_host_ed25519_key.pub",
       "sudo chown root:root /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub",
-      "sudo mv /tmp/wg-cluster.conf /etc/wireguard/cluster/wg-cluster.conf",
+      "sudo mv /tmp/wg-cluster.conf /etc/wireguard/cluster/wg-cluster.conf", # /etc/wireguard/cluster/、/etc/wireguard/basic/ 這兩個子目錄現在是 day0-preseed.cfg.j2 建的（純靜態結構，跟 wg-cluster.service/wg-basic.service 這兩個 unit 定義一樣跟哪台 VM 無關，不該留在這裡——一開始誤放在這支 provisioner 裡，後來移回 day0 歸隊，見那份檔案自己的說明）
       "sudo chmod 600 /etc/wireguard/cluster/wg-cluster.conf",
       "sudo mv /tmp/firewall-day0.sh /srv/init/firewall-day0.sh",
       "sudo chmod 700 /srv/init/firewall-day0.sh",
