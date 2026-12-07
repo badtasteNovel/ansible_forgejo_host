@@ -39,6 +39,7 @@ preseed_packages:
   - rclone
   - rsync
   - libnss-myhostname
+  - parted # format-extra-disks.sh.j2 要用（分割 vm_extra_disks 清單裡每一顆額外磁碟）——漏裝這個會讓 format-extra-disks.service 一開機就 exit 127（command not found），額外磁碟完全沒被分割/掛載，day-1 服務的資料會意外寫進系統碟（真實撞過：Harbor 的離線安裝包寫進只有 7GB 的系統碟，解壓縮時 no space left on device）
 
 # 只有 is_dev 才會多裝的套件（Hyper-V guest 整合工具）——對齊
 # preseed.cfg.j2 原本 `{{ ' hyperv-daemons' if is_dev else '' }}` 那段
