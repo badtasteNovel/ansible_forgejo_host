@@ -105,7 +105,19 @@ source "qemu" "debian_day1" {
   memory = var.memory_mb
   cpus   = var.cpus
 
-  format = "qcow2"
+  # disk_size 一定要明確指定、而且要 >= day0 自己的 disk_size_mb（目前
+  # 52GB，day0-preseed.cfg.j2 的 custom expert_recipe 切出 /boot+/+swap+
+  # /home+/srv 的總和）——disk_image = true 模式下，qemu builder 沒有
+  # 明確指定時會用自己的預設值去 resize 這顆工作副本磁碟，day0 原本是
+  # 10GB、預設值夠大沒事；day0 改成切出 /srv 這塊 30GB 獨立磁區之後總
+  # 容量變成 52GB，比 qemu builder 自己的預設值還大，變成要「縮小」，
+  # qemu-img 直接拒絕（要求加 --shrink，Packer 沒有這個選項）。這裡給一個
+  # 明顯比 day0 任何合理大小都大的值，兩邊是兩支完全獨立的 Packer 範本、
+  # 沒有共用變數的機制，不是跟著 day0 的數字算出來的，之後 day0 的分割
+  # 總量再變大，要記得一起檢查這裡夠不夠。
+  disk_size = "65536M" # 64GB，day0 目前總容量 52GB + 12GB 餘裕
+
+  format         = "qcow2"
   disk_interface = "virtio"
   net_device     = "virtio-net"
 
@@ -132,7 +144,7 @@ source "qemu" "debian_day1" {
   shutdown_timeout = "5m"
 
   output_directory = var.output_dir
-  vm_name           = "disk" # 輸出檔名固定是 disk（不是 disk.qcow2，見 day0 自己的範本同一行的說明），debian.yml 搬動時照這個檔名找
+  vm_name          = "disk" # 輸出檔名固定是 disk（不是 disk.qcow2，見 day0 自己的範本同一行的說明），debian.yml 搬動時照這個檔名找
 }
 
 build {
