@@ -38,6 +38,7 @@ preseed_packages:
   - acl
   - rclone
   - rsync
+  - libnss-myhostname
 
 # 只有 is_dev 才會多裝的套件（Hyper-V guest 整合工具）——對齊
 # preseed.cfg.j2 原本 `{{ ' hyperv-daemons' if is_dev else '' }}` 那段

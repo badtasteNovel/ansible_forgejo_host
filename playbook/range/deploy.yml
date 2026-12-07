@@ -1,0 +1,216 @@
+---
+# 本機靶場 VM 的「開機」：清掉可能殘留的舊 QEMU process、對 task
+# range:build 產出的 pristine qcow2（系統碟＋所有額外磁碟）建一張全新的
+# COW overlay、在背景用 QEMU 開機。
+#
+# 原本整段寫在 custom/scripts/tasks/go-task/range.yaml 的 deploy task
+# 裡——純 bash，自己刻一套「用 port 反查 pid、kill、等到 port 真的釋放、
+# SIGKILL 備援」的邏輯，越寫越長越難讀。改寫成這支 playbook，理由跟
+# playbook/wsl/sync-range.yml 當時的理由一樣：這專案裡「不只是一次性
+# 呼叫一個現成指令」的邏輯，一律用 Ansible 的 task 結構表達，Taskfile
+# 的 bash 只留最外層的使用者互動／前置檢查（讀 vm_name、確認檔案存在），
+# 不該自己內嵌一段獨立的流程控制邏輯。
+#
+# 放進 playbook/range/（新分類，不是 playbook/wsl/ 或 playbook/windows/）
+# ——這裡做的事情跟 WireGuard 哪一側完全無關，純粹是本機 QEMU process/
+# 磁碟管理，對應 custom/range/ 這個既有的靶場專用目錄，用同名的
+# playbook/range/ 比硬塞進 wsl/windows 的分類更直覺。
+#
+# 不用 pidfile 判斷舊 process 死活（曾經試過，實測撞過 pidfile 讀出來
+# 是空的，原因還沒查清楚）；也不是比對 process 名稱（-name
+# "range-<vm_name>"，曾經試過，實測發現上一輪孤兒 process 如果是用別的
+# vm_name 開的就會直接漏掉，因為 hostfwd 的這幾個 port 本身是固定值、跟
+# vm_name 無關）。改成直接查這幾個 port 實際綁定在哪個 pid 上（ss 的
+# -p）：不管占著 port 的是什麼名字、是不是這次的 vm_name，誰占著要用的
+# port，就清掉誰——這才是會真正造成下面開機失敗的直接原因。
+#
+# 呼叫端要帶一個 extra-var：vm_name——task range:deploy 會從
+# /tmp/range-vm-name 讀出來傳進來。
+
+- name: '本機靶場 VM 開機（QEMU）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_root: "{{ playbook_dir }}/../.."
+    pristine_dir: "{{ repo_root }}/custom/range/generated/iso/{{ vm_name }}"
+    pristine_qcow2_path: "{{ pristine_dir }}/{{ vm_name }}-system.qcow2"
+    meta_json_path: "{{ pristine_dir }}/{{ vm_name }}.meta.json"
+    run_dir: "{{ repo_root }}/custom/range/generated/run/{{ vm_name }}"
+    overlay_qcow2_path: "{{ run_dir }}/overlay.qcow2"
+    pidfile: "{{ run_dir }}/qemu.pid"
+    # 52222=SSH、51820=wg-cluster、51821=wg-basic（只有 is_basic_host 才
+    # 會真的用到，但掃描這個沒用到的 port 也無害）——都是固定值，見上面
+    # 的說明。
+    # 這一行刻意全部維持同一個縮排（不要用額外空格去對齊 "(ss"）：YAML 的
+    # folded scalar（>-）只有連續行縮排完全一致才會把換行折成空白，縮排
+    # 多一格的續行會被當成 more-indented line，保留原本的換行符——曾經
+    # 踩過這個雷，渲染出來的字串中間夾了一個真正的換行，讓 `| grep ...`
+    # 變成單獨一行、開頭是裸的 `|`，被 /bin/sh 判定語法錯誤。
+    find_stale_pids_cmd: >-
+      (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/';
+      ss -H -ulnp 2>/dev/null | awk '$4 ~ /:51820$/ || $4 ~ /:51821$/')
+      | grep -oP 'pid=\K[0-9]+' | sort -u
+  tasks:
+    - name: '確認帶了 vm_name（task range:deploy 會用 --extra-vars 傳，這裡沒有就直接中止）'
+      ansible.builtin.assert:
+        that:
+          - vm_name is defined
+          - vm_name | length > 0
+        fail_msg: '沒有帶 vm_name，中止——這支 playbook 不應該被直接呼叫，見 task range:deploy 的說明'
+
+    - name: '確認 task range:build 的產物（pristine 系統碟、meta.json）存在'
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ pristine_qcow2_path }}"
+        - "{{ meta_json_path }}"
+      loop_control:
+        label: "{{ item }}"
+      register: pristine_stat
+
+    - name: '缺任何一個就失敗'
+      ansible.builtin.fail:
+        msg: "找不到 {{ item.item }}，先跑 task range:build（要給一樣的 vm_name）產出這些檔案"
+      loop: "{{ pristine_stat.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: not item.stat.exists
+
+    - name: '建立 run_dir'
+      ansible.builtin.file:
+        path: "{{ run_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: '讀 meta.json'
+      ansible.builtin.set_fact:
+        vm_meta: "{{ lookup('file', meta_json_path) | from_json }}"
+
+    - name: '刪掉舊的 pidfile（新 QEMU 會自己重新寫一份）'
+      ansible.builtin.file:
+        path: "{{ pidfile }}"
+        state: absent
+
+    - name: '查詢目前占著 hostfwd port 的孤兒 pid（SIGTERM 之前）'
+      ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
+      register: stale_pids_before
+      changed_when: false
+
+    - name: 'SIGTERM 清掉這些孤兒 QEMU process'
+      ansible.builtin.command: "kill {{ item }}"
+      loop: "{{ stale_pids_before.stdout_lines }}"
+      loop_control:
+        label: "pid {{ item }}"
+      ignore_errors: true
+
+    - name: '等到這些 port 真的釋放（最多等 10 秒——實測 process 死掉跟 port 真正釋放中間，WSL2 底下有一點延遲，原因還沒查清楚，不值得為了查清楚卡住整個流程）'
+      ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
+      register: stale_pids_wait
+      until: stale_pids_wait.stdout == ""
+      retries: 10
+      delay: 1
+      changed_when: false
+
+    - name: '還沒釋放的話，SIGKILL 強制清掉'
+      ansible.builtin.command: "kill -9 {{ item }}"
+      loop: "{{ stale_pids_wait.stdout_lines }}"
+      loop_control:
+        label: "pid {{ item }}"
+      ignore_errors: true
+
+    - name: 'SIGKILL 之後再等一下，讓 port 真的釋放'
+      ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
+      register: stale_pids_final
+      until: stale_pids_final.stdout == ""
+      retries: 5
+      delay: 1
+      changed_when: false
+
+    - name: '重建系統碟的 overlay（pristine 永遠不直接掛給 VM 用，每次都是全新 COW overlay——效果跟速度對齊 Vagrant 的 linked_clone destroy/up）'
+      ansible.builtin.file:
+        path: "{{ overlay_qcow2_path }}"
+        state: absent
+
+    - name: '建立系統碟的 overlay'
+      ansible.builtin.command: >
+        qemu-img create -f qcow2 -F qcow2
+        -b {{ pristine_qcow2_path }}
+        {{ overlay_qcow2_path }}
+
+    - name: '確認每顆額外磁碟（data/harbor/rustfs……）的 pristine 檔案都存在'
+      ansible.builtin.stat:
+        path: "{{ pristine_dir }}/{{ vm_name }}-{{ item.name }}.qcow2"
+      loop: "{{ vm_meta.vm_extra_disks | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: extra_disk_stat
+
+    - name: '缺任何一顆額外磁碟的 pristine 檔案就失敗'
+      ansible.builtin.fail:
+        msg: "找不到 {{ pristine_dir }}/{{ vm_name }}-{{ item.item.name }}.qcow2——meta.json 說這台 VM 該有一顆叫 {{ item.item.name }} 的額外磁碟，但 task range:build 沒有產出對應的檔案，先確認 debian.yml 是不是真的跑過那個 is_dev 專用的 qemu-img create 任務"
+      loop: "{{ extra_disk_stat.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: not item.stat.exists
+
+    - name: '刪掉每顆額外磁碟的舊 overlay'
+      ansible.builtin.file:
+        path: "{{ run_dir }}/{{ item.name }}-overlay.qcow2"
+        state: absent
+      loop: "{{ vm_meta.vm_extra_disks | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: '建立每顆額外磁碟的新 overlay'
+      ansible.builtin.command: >
+        qemu-img create -f qcow2 -F qcow2
+        -b {{ pristine_dir }}/{{ vm_name }}-{{ item.name }}.qcow2
+        {{ run_dir }}/{{ item.name }}-overlay.qcow2
+      loop: "{{ vm_meta.vm_extra_disks | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: '確認 /dev/kvm 可用'
+      ansible.builtin.stat:
+        path: /dev/kvm
+      register: kvm_stat
+
+    - name: '組 hostfwd 字串（SSH、wg-cluster 固定轉發；wg-basic 只有 is_basic_host 才加）'
+      ansible.builtin.set_fact:
+        hostfwd: >-
+          hostfwd=tcp::52222-:52222,hostfwd=udp::51820-:51820{{ ',hostfwd=udp::51821-:51821' if (vm_meta.is_basic_host | default(false)) else '' }}
+
+    - name: '組額外磁碟的 -drive 參數字串'
+      ansible.builtin.set_fact:
+        extra_drive_args: >-
+          {% for disk in vm_meta.vm_extra_disks | default([]) %} -drive file={{ run_dir }}/{{ disk.name }}-overlay.qcow2,format=qcow2,if=virtio{% endfor %}
+
+    - name: '用 QEMU 背景開機（user-mode networking/SLIRP + hostfwd，見 custom/scripts/tasks/go-task/range.yaml 原本的說明：VM 沒有自己的 LAN IP，只轉發需要的 port，WireGuard 隧道通了之後所有流量都走同一個埠，不需要每個服務另開一條 hostfwd）'
+      ansible.builtin.command: >
+        qemu-system-x86_64
+        -name range-{{ vm_name }}
+        -m {{ vm_meta.vm_memory_mb }}
+        -smp {{ vm_meta.vm_cpus }}
+        {{ '-enable-kvm -cpu host' if kvm_stat.stat.exists else '' }}
+        -drive file={{ overlay_qcow2_path }},format=qcow2,if=virtio
+        {{ extra_drive_args }}
+        -netdev user,id=net0,{{ hostfwd }}
+        -device virtio-net-pci,netdev=net0
+        -vnc 127.0.0.1:0
+        -daemonize
+        -pidfile {{ pidfile }}
+
+    - name: '警告：這台機器拿不到 /dev/kvm'
+      ansible.builtin.debug:
+        msg: '警告：這台機器拿不到 /dev/kvm，QEMU 會退回純軟體模擬（TCG），這台靶場 VM 開機/執行都會明顯變慢'
+      when: not kvm_stat.stat.exists
+
+    - name: '後續操作提示'
+      ansible.builtin.debug:
+        msg:
+          - "靶場 VM（{{ vm_name }}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：{{ pidfile }}），額外掛了 {{ vm_meta.vm_extra_disks | default([]) | length }} 顆磁碟。"
+          - 'SSH：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。'
+          - '想看開機畫面除錯：用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0）。'
+          - '額外磁碟（data/harbor/rustfs……）第一次真正開機時會自動分割格式化（format-extra-disks.service），不需要手動處理。'
+          - '接下來跑 task range:add-peer，把原生 Windows 加進這台 VM 的 WireGuard。'

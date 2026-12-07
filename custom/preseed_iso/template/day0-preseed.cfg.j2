@@ -163,6 +163,20 @@ d-i preseed/late_command string \
   in-target systemctl disable dhcpcd.service; \
   in-target systemctl mask networking.service; \
   in-target systemctl enable NetworkManager.service; \
+### libnss-myhostname（已經在 preseed_packages 裡裝好套件本身，這裡只負責
+### 接上 NSS）——Stage 2 用 `hostnamectl set-hostname` 改這台 VM 真正的
+### hostname 時，只會動到 /etc/hostname 跟當下的 kernel hostname，不會
+### 連帶同步 /etc/hosts；這份 image 的 /etc/nsswitch.conf 預設只有
+### `files dns`，沒有任何東西能讓系統自己認得「現在設定的 hostname」，
+### 導致每次 sudo 都印「unable to resolve host <hostname>」（反查不到
+### 自己，純粹是煩人的警告，不影響 sudo 真的執行）。接上 myhostname 這個
+### NSS 模組後，系統會自動把「當下設定的 hostname」解析回 loopback，不管
+### Stage 2 之後把 hostname 改成什麼都不用再手動同步 /etc/hosts——比先前
+### 那版「Stage 2 用 sed 改 /etc/hosts 的 127.0.1.1 那行」更一勞永逸，見
+### debian.pkr.hcl 那行已經拿掉的說明。擺在 files 後面、dns 前面：/etc/hosts
+### 裡其他真正的紀錄（WireGuard peer 的 *.internal 之類）優先權不變，只有
+### 查不到的名字才會落到這個模組，不會動到其他行為。
+  sed -i -E 's/^hosts:[[:space:]].*/hosts:          files myhostname dns/' /target/etc/nsswitch.conf; \
 ### ansible-runner——day-0 的基礎設施帳號（見本檔案開頭的說明），不是
 ### day-1 服務帳號，所以沒有 harbor/caddy-proxy/forgejo/rustfs/
 ### ci-daemon/openbao/prometheus/perses 那一串 useradd 迴圈——那 8 個

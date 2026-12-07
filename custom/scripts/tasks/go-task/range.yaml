@@ -81,7 +81,7 @@ tasks:
         echo "接下來跑 task range:deploy，會直接在 WSL2 本機用 QEMU 開機。" >&2
 
   deploy:
-    desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，見下面的說明"
+    desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，實際流程見 playbook/range/deploy.yml（原本整段寫在這裡的 bash，改寫成那支 playbook，理由見它自己的開頭說明——這裡只留最外層的使用者前置檢查）"
     silent: true
     cmds:
       - |
@@ -96,94 +96,8 @@ tasks:
           exit 1
         fi
 
-        # pristine qcow2 永遠不直接掛給 VM 用——跟 Vagrant 的 box 檔案、
-        # day0→day1 clone 用的 qemu-img create -b 是同一個概念，真正掛給
-        # QEMU 的是下面對它建的一張 COW overlay。
-        pristine_qcow2_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-system.qcow2"
-        meta_json_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}.meta.json"
-        if [ ! -f "$pristine_qcow2_path" ] || [ ! -f "$meta_json_path" ]; then
-          echo "錯誤：找不到 $pristine_qcow2_path 或 $meta_json_path，先跑 task range:build（要給一樣的 vm_name）產出這些檔案" >&2
-          exit 1
-        fi
-
-        run_dir="$(pwd)/custom/range/generated/run/${vm_name}"
-        mkdir -p "$run_dir"
-        overlay_qcow2_path="${run_dir}/overlay.qcow2"
-        pidfile="${run_dir}/qemu.pid"
-
-        # 先停掉舊的 QEMU process（如果還活著）——跟以前先刪掉卡住同名的
-        # 舊 Hyper-V VM 同一個理由：舊的 overlay 磁碟如果還被 QEMU 開著，
-        # 底下要刪掉重建會先失敗（"Failed to get "write" lock"）。
-        if [ -f "$pidfile" ]; then
-          old_pid=$(cat "$pidfile")
-          if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
-            echo "停掉舊的 QEMU process（pid $old_pid）..." >&2
-            kill "$old_pid" 2>/dev/null || true
-            for _ in $(seq 1 20); do
-              kill -0 "$old_pid" 2>/dev/null || break
-              sleep 0.5
-            done
-            kill -9 "$old_pid" 2>/dev/null || true
-          fi
-          rm -f "$pidfile"
-        fi
-
-        # 每次都重建全新的 overlay——這一步才是「destroy and up」真正對齊
-        # Vagrant linked_clone 速度的地方：qemu-img create -b 建 COW
-        # overlay 是秒級操作（不複製 pristine 任何一個 byte），VM 開機後
-        # 寫的任何東西只落在這張 overlay 上，不會動到 pristine 本身；下次
-        # 想丟掉這次亂改的東西、瞬間回到剛 build 好的乾淨狀態，直接重跑
-        # task range:deploy 就好（不用重跑 task range:build）。
-        rm -f "$overlay_qcow2_path"
-        qemu-img create -f qcow2 -F qcow2 -b "$pristine_qcow2_path" "$overlay_qcow2_path"
-
-        vm_cpus=$(jq -r '.vm_cpus' "$meta_json_path")
-        vm_memory_mb=$(jq -r '.vm_memory_mb' "$meta_json_path")
-        is_basic_host=$(jq -r '.is_basic_host // false' "$meta_json_path")
-
-        accel_args=()
-        if [ -e /dev/kvm ]; then
-          accel_args=(-enable-kvm -cpu host)
-        else
-          echo "警告：這台機器拿不到 /dev/kvm，QEMU 會退回純軟體模擬（TCG），這台靶場 VM 開機/執行都會明顯變慢" >&2
-        fi
-
-        # user-mode networking（SLIRP）+ hostfwd，不是 bridge/tap：VM 自己
-        # 沒有一個獨立的 LAN IP，只把需要的 port 轉發到 WSL2 自己的
-        # 0.0.0.0——在 mirrored networking 模式下（你已經確認目前就是這個
-        # 模式、防火牆也打通），這個綁定會透過共享的網路堆疊一併出現在
-        # Windows 本機（127.0.0.1 直接通）跟真正的 LAN 位址上，不用額外
-        # 設定 bridge、也不會動到 WSL2 自己的網路設定。只轉發 SSH
-        # （52222）跟 WireGuard 的埠——WireGuard 本身是整段加密隧道，一旦
-        # UDP 埠通了，隧道內所有流量（SSH over WG 位址、caddy-proxy 代理
-        # 的各個服務……）都走這同一個埠，不需要每個服務 port 都另開一條
-        # hostfwd。VM 端 ufw/authorized_keys 的 is_dev 分支已經額外放行
-        # QEMU SLIRP 固定的 gateway 位址（10.0.2.2）——見 debian.yml 的
-        # range_qemu_slirp_gateway、firewall-day0.sh.j2——這個模式下
-        # hostfwd 轉進來的連線，VM 看到的來源位址一律是這個固定值，不是
-        # 真正打過來的那個位址。
-        hostfwd="hostfwd=tcp::52222-:52222,hostfwd=udp::51820-:51820"
-        if [ "$is_basic_host" = "true" ]; then
-          hostfwd="${hostfwd},hostfwd=udp::51821-:51821"
-        fi
-
-        qemu-system-x86_64 \
-          -name "range-${vm_name}" \
-          -m "${vm_memory_mb}" \
-          -smp "${vm_cpus}" \
-          "${accel_args[@]}" \
-          -drive "file=${overlay_qcow2_path},format=qcow2,if=virtio" \
-          -netdev "user,id=net0,${hostfwd}" \
-          -device virtio-net-pci,netdev=net0 \
-          -vnc 127.0.0.1:0 \
-          -daemonize \
-          -pidfile "$pidfile"
-
-        echo "" >&2
-        echo "靶場 VM（${vm_name}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：$pidfile）。" >&2
-        echo "SSH：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。" >&2
-        echo "想看開機畫面除錯：用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0）。" >&2
-        echo "接下來跑 task range:add-peer，把原生 Windows 加進這台 VM 的 WireGuard。" >&2
+        ansible-playbook playbook/range/deploy.yml \
+          --extra-vars "vm_name=${vm_name}"
 
   sync:
     desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新 build/deploy、不用重開機），快速測試裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"

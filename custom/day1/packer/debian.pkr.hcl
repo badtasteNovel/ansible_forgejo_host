@@ -208,7 +208,7 @@ build {
       "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519", # /srv/podman/keys 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p
       "sudo chmod 600 /srv/podman/keys/ansible_runner_ed25519",
       "sudo chown root:root /srv/podman/keys/ansible_runner_ed25519",
-      "sudo hostnamectl set-hostname '${var.vm_hostname}'",
+      "sudo hostnamectl set-hostname '${var.vm_hostname}'", # 不需要再手動同步 /etc/hosts 的 127.0.1.1 那行了——day0 已經把 libnss-myhostname 接上 NSS（見 day0-preseed.cfg.j2 自己的說明），系統會自動認得「當下設定的 hostname」，不管這裡改成什麼都不用再管 /etc/hosts
       "echo '${var.charlie_authorized_keys_content}' | sudo tee /home/charlie/.ssh/authorized_keys >/dev/null",
       "sudo chmod 600 /home/charlie/.ssh/authorized_keys",
       "sudo chown charlie:charlie /home/charlie/.ssh/authorized_keys",

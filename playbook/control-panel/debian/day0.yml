@@ -139,8 +139,6 @@
           {{ iso_path }}
           {{ day0_preseed_output_dir }}
           {{ day0_output_iso }}
-      args:
-        creates: "{{ day0_output_iso }}"
       tags: [prepare]
 
     - name: '確保 Packer 的 qemu builder 插件已經抓好（packer init 本身是 idempotent——插件已經在就直接跳過，不用另外自己判斷要不要跑）'

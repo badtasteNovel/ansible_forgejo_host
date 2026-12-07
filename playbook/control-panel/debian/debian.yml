@@ -343,7 +343,7 @@
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/"
         dest: "{{ day1_payload_dir }}/srv/"
-        mode: "0600"
+        mode: "0700" # 不能用 0600——實測撞過真的 bug：這個任務底下複製的東西包含大量 shell script（/srv/scripts/、各服務的 *.sh……），mode: "0600" 會無差別把每個檔案的執行位元都抹掉，不管來源檔案本身在 repo 裡是不是標成可執行；0700（不是只放行讀寫、也放行 owner 執行）才能讓這些腳本真的跑得起來。跟舊的單階段設計（late_command 的 `cp -r` 之後整批 `chmod -R 700 /target/srv`）是同一個道理、同一個數值，這裡只是換了個地方做同一件事
 
     - name: '刪掉 day1_payload_dir/srv/init/——day-0 的範圍，已經在 day0 image 裡了，不該被帶進 day1.deb（上面整批複製進來的那份，下面會先整個砍掉，再重新建一個只放 firewall-day1.sh 這一個檔案的乾淨版本）'
       ansible.builtin.file:
@@ -690,6 +690,15 @@
       loop_control:
         label: "{{ item.name }}"
 
+    - name: '用 qemu-img 建立額外資料碟（空碟，is_dev 專用——跟上面 vmkfstools 那個任務做同一件事，格式換成 qcow2；一樣不分割/格式化，交給 format-extra-disks.service 在 task range:deploy 真正開機、磁碟真的接上去的那一次自動處理）'
+      ansible.builtin.command:
+        cmd: "qemu-img create -f qcow2 {{ iso_output_dir }}/{{ vm_name }}-{{ item.name }}.qcow2 {{ item.size_gb }}G"
+        creates: "{{ iso_output_dir }}/{{ vm_name }}-{{ item.name }}.qcow2"
+      when: is_dev
+      loop: "{{ vm_extra_disks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
     - name: '清掉這次 build 的暫存（day0 工作副本、day1.deb staging、Packer 輸出——已經轉檔上傳了，這份暫存留著沒用）'
       ansible.builtin.file:
         path: "{{ stage2_build_dir }}"
@@ -707,7 +716,7 @@
           - "6. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: not is_dev
 
-    - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb/is_basic_host）——task range:deploy 要用這幾個值在 WSL2 本機組出對應規格的 QEMU 指令列（-smp/-m，以及要不要多轉發 wg-basic 的 UDP 埠），debian.yml 自己已經讀到這些值，不需要讓 Taskfile 另外去解析 YAML，直接讓這支 playbook 寫出來最簡單'
+    - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb/is_basic_host/vm_extra_disks）——task range:deploy 要用這幾個值在 WSL2 本機組出對應規格的 QEMU 指令列（-smp/-m、要不要多轉發 wg-basic 的 UDP 埠、對上面建好的每顆額外磁碟各自建一張 COW overlay 掛上去），debian.yml 自己已經讀到這些值，不需要讓 Taskfile 另外去解析 YAML，直接讓這支 playbook 寫出來最簡單。vm_extra_disks 直接把整份清單（name/size_gb/partitions……）塞進去，不特地精簡成只留 name/size_gb——range:deploy 那邊用 jq 挑自己要的欄位就好，這裡不需要為了省幾個 bytes 多包一層篩選邏輯'
       ansible.builtin.copy:
         dest: "{{ iso_output_dir }}/{{ vm_name }}.meta.json"
         mode: "0644"
@@ -715,7 +724,8 @@
           {
             "vm_cpus": {{ vm_cpus }},
             "vm_memory_mb": {{ vm_memory_mb }},
-            "is_basic_host": {{ is_basic_host | bool | lower }}
+            "is_basic_host": {{ is_basic_host | bool | lower }},
+            "vm_extra_disks": {{ vm_extra_disks | to_json }}
           }
       when: is_dev
 
