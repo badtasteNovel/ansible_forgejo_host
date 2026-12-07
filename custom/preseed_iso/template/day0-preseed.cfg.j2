@@ -146,8 +146,14 @@ d-i preseed/late_command string \
   echo 'Port {{ vm_ssh_port }}' >> /target/etc/ssh/sshd_config; \
   echo '{{ vm_user }} ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/{{ vm_user }}; \
   chmod 440 /target/etc/sudoers.d/{{ vm_user }}; \
-### NetworkManager 切換——完全是靜態的，跟哪一台 VM 無關，見
-### preseed.cfg.j2 同一段自己的完整說明（不重複抄一次）。
+### NetworkManager 切換——完全是靜態的，跟哪一台 VM 無關。/etc/network/
+### interfaces 只留 lo，其餘介面全部交給 NetworkManager（managed=true）。
+### mask networking.service 是事後補的：實機跑出來發現這個 ifupdown 自己的
+### unit 開機時會報 [FAILED]（"Raise network interfaces"）——不是真的網路
+### 起不來（NetworkManager 早就把介面帶起來了，ens3 一樣拿得到 DHCP），
+### 純粹是 ifupdown 跟 NetworkManager 兩套機制同時存在時的已知良性衝突，
+### /etc/network/interfaces 根本沒有任何非 lo 的 stanza 讓它去處理。直接
+### mask 掉，不留這個每次開機都會嚇人的紅字。
   echo '# interfaces(5) file used by ifup(8) and ifdown(8)' > /target/etc/network/interfaces; \
   echo 'auto lo' >> /target/etc/network/interfaces; \
   echo 'iface lo inet loopback' >> /target/etc/network/interfaces; \
@@ -155,6 +161,7 @@ d-i preseed/late_command string \
   echo '[ifupdown]' > /target/etc/NetworkManager/conf.d/10-globally-managed-devices.conf; \
   echo 'managed=true' >> /target/etc/NetworkManager/conf.d/10-globally-managed-devices.conf; \
   in-target systemctl disable dhcpcd.service; \
+  in-target systemctl mask networking.service; \
   in-target systemctl enable NetworkManager.service; \
 ### ansible-runner——day-0 的基礎設施帳號（見本檔案開頭的說明），不是
 ### day-1 服務帳號，所以沒有 harbor/caddy-proxy/forgejo/rustfs/
@@ -297,20 +304,34 @@ d-i preseed/late_command string \
   echo 'ExecStop=/usr/bin/wg-quick down /etc/wireguard/basic/wg-basic.conf' >> /target/etc/systemd/system/wg-basic.service; \
   echo '[Install]' >> /target/etc/systemd/system/wg-basic.service; \
   echo 'WantedBy=multi-user.target' >> /target/etc/systemd/system/wg-basic.service; \
-### cloud-init——Stage 2 靠這個套件在每一次 clone 的「第一次真正開機」
-### 讀取 NoCloud 資料來源（attach 的一顆小 ISO，裡面是 user-data/
-### meta-data），寫身分、寫 WireGuard 的 .conf 內容、覆寫 firewall-day0.sh
-### 成最終版本、送 day-1 的內容。這裡只負責把 datasource 釘死成
-### NoCloud 一種（預設的 cloud-init 會依序嘗試 OVF/VMware guest info
-### 等多種 datasource，裝了 open-vm-tools 之後更可能被誤判成別的
-### datasource），避免它在真正開機時浪費時間探測、或探測到錯的東西。
-### ssh_deletekeys 明確設成 true（雖然這是 cloud-init 本來的預設值，
-### 這裡選擇明確寫出來，不依賴預設）：每台 clone 第一次真正開機時，
-### cloud-init 偵測到是一個新的 instance-id（Stage 2 的 meta-data
-### 每次都會給一個不同的 instance-id），就會砍掉這裡裝機時
-### openssh-server 自己產生的 SSH host key、重新產生一組全新的——這樣
-### 不同 VM 才不會共用同一把 host key。
+### cloud-init——舊設計（Stage 2 靠讀 NoCloud seed ISO 寫身分/WireGuard/
+### firewall-day0/day-1 內容）已經被兩階段 day0/day1 重寫取代：現在這些
+### 全部是 custom/day1/packer/debian.pkr.hcl 的 file/shell provisioner
+### 透過 SSH 直接寫，從頭到尾沒有人會 attach 任何 NoCloud seed 資料給
+### 這台 VM（day0 build 本身、Stage 2 的 disk_image 模式 Packer 都不會），
+### 所以 cloud-init 每次真正開機都會乖乖地「找不到任何 datasource」，這是
+### 預期中的事，不代表功能壞掉——純粹是個裝了但沒人用的套件（見
+### CLAUDE.md「kept only as a safety net」）。
+### datasource_list 還是釘死成 NoCloud 一種，理由跟當初不一樣：純粹是
+### 防呆——預設的 cloud-init 會依序嘗試 OVF/VMware guest info 等多種
+### datasource，正式環境裝了 open-vm-tools、跑在真正的 ESXi 上，是真的
+### 有機會探測到 VMware 的 guest-info 通道的，不想讓 cloud-init 真的
+### 找到、處理一個來源不明的 instance 設定。
+### ssh_deletekeys 那行已經拿掉——那是建立在「cloud-init 真的會找到
+### NoCloud 來源、處理一個新 instance-id」這個已經不成立的假設上；這台
+### VM 真正的 SSH host key是 Packer 的 file provisioner 直接寫好的（見
+### debian.yml 的 ssh_host_private_key_path），不該有任何東西事後再去
+### 砍掉重生一把。
   mkdir -p /target/etc/cloud/cloud.cfg.d; \
   echo 'datasource_list: [ NoCloud ]' > /target/etc/cloud/cloud.cfg.d/99-datasource.cfg; \
-  echo 'ssh_deletekeys: true' > /target/etc/cloud/cloud.cfg.d/99-ssh-keys.cfg; \
+### 底下這幾個 unit 永遠不會有真正的工作可做（find_source 保證找不到
+### 任何 datasource，見上面的說明），mask 掉純粹是為了不要讓每一台
+### VM、每一次開機的 console 都跳出一排嚇人的 [FAILED]——跟上面
+### networking.service 同一個理由、同一個處理方式。四個 unit 名稱照
+### 這個版本的 cloud-init 實機截圖裡出現的字面寫（cloud-init-network.
+### service/cloud-config.service），另外兩個（cloud-init-local.service/
+### cloud-final.service）沒有在截圖裡出現過，但照標準 4 段式設計補上；
+### systemctl mask 對不存在的 unit 名稱一樣安全（只是建一個 mask
+### symlink，不要求 unit 真的存在）。
+  in-target systemctl mask cloud-init-local.service cloud-init-network.service cloud-config.service cloud-final.service; \
   true
