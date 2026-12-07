@@ -32,17 +32,25 @@ fi
 
 # (1) WireGuard 自己的 UDP 監聽埠——只准實體 LAN 網段連進來（handshake
 #     封包是從 peer 還沒加入隧道前的真實來源位址打過來的，不能用
-#     WireGuard 子網本身去限制，否則自己把隧道堵死）；is_dev（本機靶場，
-#     見 task range:deploy）額外放行 range_qemu_slirp_gateway：這個網路
-#     環境是 QEMU user-mode networking（SLIRP），VM 透過 hostfwd 收到的
-#     任何連線，來源位址一律會被 NAT 改寫成 QEMU 固定的 gateway 位址
-#     （10.0.2.2），不是真正打過來的那個位址，lan_subnet 這條規則對這個
-#     模式完全不會命中，所以要另外放行這個位址；
+#     WireGuard 子網本身去限制，否則自己把隧道堵死）；
+#     range_qemu_slirp_gateway（QEMU user-mode networking/SLIRP 固定的
+#     gateway 位址，10.0.2.2）無條件放行，不是只有 is_dev 才放——這個位址
+#     只會在「這台 VM 本身正被 QEMU 用 SLIRP 開機」的時候才可能出現在
+#     來源欄位，正式部署到 ESXi 之後的真實硬體網路環境裡，這個位址永遠
+#     不會出現，放行它對正式環境是無害的。放這條的理由不只是 range：
+#     day0 image 自己的建置（task day0:build）也是透過 QEMU/Packer 用
+#     SLIRP 開機跑完整個無人值守安裝，day0.yml 渲染這份檔案時固定套用
+#     is_dev=false 的安全基準值（見該檔案自己的說明），如果這條規則還
+#     綁在 is_dev 底下，day0 自己的建置一旦套用這份防火牆，會連 Packer
+#     自己輪詢 /srv/done/software-installed.done 用的 SSH 連線都一併
+#     擋死——實測真的撞到這個 bug：防火牆套用之後，host 端用同一把建置
+#     金鑰、同一個 port 連過去，連 SSH banner 都收不到，build 卡死在那裡
+#     永遠不會觸發 Packer 的自動 poweroff；
 # (2) SSH port——只准 WireGuard peer 子網，跟 sshd 自己的 ListenAddress
-#     鎖定是同一個不變量，ufw 只是再加一層；is_dev 一樣要多放兩條：
-#     lan_subnet（保留——如果之後換成真正的 bridge/tap 網路模式，這條
-#     規則不用跟著改）跟 range_qemu_slirp_gateway（目前 SLIRP 模式實際
-#     會用到的那條，理由跟上面一樣）；
+#     鎖定是同一個不變量，ufw 只是再加一層；range_qemu_slirp_gateway
+#     同上，無條件放行；lan_subnet 則仍然只有 is_dev 才放（這條是真正
+#     跟「正式 vs. 靶場」這個區分有關的規則，留著 is_dev 閘門——如果之後
+#     range 換成真正的 bridge/tap 網路模式，才會真的用到這條）；
 # (3) ansible-runner 用來 SSH 回這台 VM 自己的那條連線（EE 容器現在接的
 #     是 ansible-builder-network，不是 --network=host，見
 #     inventory/ansible_runner.ini 的說明）；
@@ -53,16 +61,14 @@ fi
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow from {{ lan_subnet }} to any port {{ wireguard_cluster_listen_port }} proto udp
-{% if is_dev %}
 ufw allow from {{ range_qemu_slirp_gateway }} to any port {{ wireguard_cluster_listen_port }} proto udp
-{% endif %}
 {% if is_basic_host %}
 ufw allow from {{ lan_subnet }} to any port {{ wireguard_basic_listen_port }} proto udp
 {% endif %}
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ vm_ssh_port }} proto tcp
+ufw allow from {{ range_qemu_slirp_gateway }} to any port {{ vm_ssh_port }} proto tcp
 {% if is_dev %}
 ufw allow from {{ lan_subnet }} to any port {{ vm_ssh_port }} proto tcp
-ufw allow from {{ range_qemu_slirp_gateway }} to any port {{ vm_ssh_port }} proto tcp
 {% endif %}
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port {{ vm_ssh_port }} proto tcp
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port 123 proto udp
