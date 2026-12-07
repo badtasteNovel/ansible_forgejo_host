@@ -209,6 +209,11 @@
           連線資訊看起來不對：{{ nas_probe_result.stderr | default('(沒有 stderr 輸出)') }}
       when: use_nas | bool and nas_probe_result is defined and nas_probe_result.rc != 0
 
+    - name: '先清掉上一次留下的 Stage 2 建置暫存（如果有），確保這次是全新建置，不會混進舊內容——跟 day0.yml 開頭同一個理由：day0 工作副本/day1.deb/Packer 輸出目錄全部都是「每次建置都該反映當下內容」的衍生物，上一輪如果中途失敗、沒跑到最後清暫存那一步，會留下舊檔案——不只是內容舊的問題（day0_work_qcow2_path 的 creates: 已經拿掉），Packer 的 qemu builder 本身還會要求 output_directory 事先不存在，撞到的話整個 packer build 直接失敗，連建置都起不來'
+      ansible.builtin.file:
+        path: "{{ stage2_build_dir }}"
+        state: absent
+
     - name: '確保工作目錄存在'
       ansible.builtin.file:
         path: "{{ item }}"

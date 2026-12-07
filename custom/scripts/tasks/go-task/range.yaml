@@ -99,6 +99,25 @@ tasks:
         ansible-playbook playbook/range/deploy.yml \
           --extra-vars "vm_name=${vm_name}"
 
+  stop:
+    desc: "停掉本機還在跑的靶場 QEMU process——不刪除任何磁碟/build 產物，純粹只是關機（跟 task range:clean 不一樣，clean 還會刪掉 custom/range/generated/ 底下的東西）。task range:build 要對 pristine 磁碟取得獨占寫入權，如果上一輪 task range:deploy 開的 QEMU 還在跑，建置會直接因為拿不到 write lock 失敗——先跑這個再重跑 task range:build 就會過了，實際流程見 playbook/range/stop.yml"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        if [ ! -f /tmp/range-vm-name ]; then
+          echo "錯誤：找不到 /tmp/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
+          exit 1
+        fi
+        vm_name=$(cat /tmp/range-vm-name)
+        if [ -z "$vm_name" ]; then
+          echo "錯誤：VM 名稱不能是空的" >&2
+          exit 1
+        fi
+
+        ansible-playbook playbook/range/stop.yml \
+          --extra-vars "vm_name=${vm_name}"
+
   sync:
     desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新 build/deploy、不用重開機），快速測試裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
     silent: true
