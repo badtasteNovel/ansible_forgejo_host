@@ -41,11 +41,23 @@ d-i netcfg/get_domain string
 ### 套件快取那整套機制已經隨著這次改動整個拿掉（day0 本身就是
 ### 「裝一次、clone 很多次」，不需要再靠本地快取去省下每次 build 都要
 ### 重新下載套件的時間——真正的省時間來源是 Stage 2 不用再跑一次 d-i，
-### 不是本地快取）。
+### 不是本地快取）。manifest.json 對應的 ISO 必須是 netinst（不是
+### DVD）——實測撞過一次真的 bug：用 DVD-1 裝的時候，buildah/
+### podman-compose/pipx/squid-openssl/uidmap/rclone/hyperv-daemons/
+### cloud-init 全部報 Unable to locate package，因為 d-i 對 CD/DVD
+### 媒介的 apt-setup/use_mirror 預設值是 false（假設光碟本身就夠用，
+### 不會額外啟用網路 mirror），這幾個套件剛好不在 DVD-1 這張光碟的
+### 套件池裡，DVD-2/3 可能有、也可能沒有，但這裡根本沒機會用到它們。
+### netinst 的媒介本身幾乎沒有套件（只有裝好基本系統的那一小撮），
+### apt-setup 對這種媒介的預設行為才會是「一定要用網路 mirror」。
+### 下面這行 use_mirror boolean true 是事後補的防呆——不管以後
+### manifest.json 又被改成哪種媒介，都不再依賴 d-i 這個因媒介類型
+### 而不同的隱性預設值。
 d-i mirror/country string manual
 d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
+d-i apt-setup/use_mirror boolean true
 
 ### Account setup——跟 preseed.cfg.j2 一樣不設 root 密碼、不給任何密碼
 ### 登入，只能用 SSH 金鑰。這裡 authorized_keys 放的是 day0.yml

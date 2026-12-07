@@ -1,7 +1,7 @@
 # Debian 映像檔案下載處
 ![下載教學](./docs/picture/tutorial.png)
 [Debian iso DVD 下載位置](https://www.debian.org/CD/http-ftp/#stable)
-![DVD版本](./docs/picture/download-recommand.png.png)
+![DVD版本](./docs/picture/iso-netinstall.png.png)
 請到主機打以下指令
 ```bash
 uname -m
