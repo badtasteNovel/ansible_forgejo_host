@@ -48,7 +48,8 @@ wireguard_basic_listen_port: 51821 # 不能跟 wireguard_cluster_listen_port 共
 # ansible-playbook 測試（不透過 task build:debian、沒有表單）時不會
 # 噴 undefined 錯誤，真正的值永遠是表單問出來的。
 is_basic_host: false
-# 給本機 Vagrant/Hyper-V 靶場用的旗標，不是給正式 build:debian 用的
+# 給本機靶場（task range:build/range:deploy，直接在 WSL2 本機用 QEMU
+# 開機）用的旗標，不是給正式 build:debian 用的
 # ——這個網路環境連不到 WireGuard（Windows host 不會額外加入
 # wg-cluster 當 peer，否則就失去「本機快速迴圈」的意義），所以開著
 # 這個旗標時，sshd 的 ListenAddress 鎖定／ssh.service 對

@@ -1,6 +1,7 @@
 ---
 # 把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步
-# 到已經開著的本機 Vagrant/Hyper-V 靶場 VM，不用重新封裝 box、不用重開機
+# 到已經開著的本機靶場 VM（task range:deploy 在 WSL2 本機用 QEMU 開的那一
+# 台），不用重新 build/deploy、不用重開機
 # ——快速測試 late_command 以外、裝機後才會被人或腳本呼叫執行的東西
 # （bootstrap/services/*.sh、srv/ansible/playbook/*.yml、
 # srv/caddy|harbor/*……）。
@@ -25,12 +26,13 @@
 # 任何額外工具；VM 上已經有 pkgsel/include 裝好的 ansible 套件（連帶裝好
 # python3），模組本身跑得起來。
 #
-# VM 的 IP 是 Hyper-V External Switch 配出來的 LAN DHCP IP，每次可能不
-# 一樣，沒有固定 inventory 可以寫——用 ansible.builtin.add_host 在第一個
-# play 裡動態登記成一個臨時 host，跟 inventory/windows.ini 那種固定主機
-# 不同，這裡的連線目標本來就是每次都要現場決定的。
+# VM 現在固定透過 QEMU hostfwd 轉發到 127.0.0.1（見 task range:deploy），
+# 不是像以前 Hyper-V External Switch 那樣配一個會變動的 LAN DHCP IP，但
+# 這支 playbook 本身不假設這件事——沒有固定 inventory 可以寫，用
+# ansible.builtin.add_host 在第一個 play 裡動態登記成一個臨時 host，跟
+# inventory/windows.ini 那種固定主機不同。
 #
-# 呼叫端要帶一個 extra-var：vm_ip——task range:sync 現場問出來的那個值。
+# 呼叫端要帶一個 extra-var：vm_ip——task range:sync 固定傳 127.0.0.1。
 
 - name: '動態註冊靶場 VM 的連線資訊'
   hosts: localhost
@@ -52,9 +54,8 @@
         ansible_user: charlie # 跟 debian.yml 的 vm_user 固定值一致
         ansible_port: 52222 # 跟 debian.yml 的 vm_ssh_port 固定值一致
         ansible_ssh_private_key_file: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
-        # 不持久化 known_hosts：拋棄式測試環境，vagrant destroy + up 一輪
-        # 就會換一把新的 host key，同一個 IP 也可能被不同次 build 的 VM
-        # 重複用到——跟 task ssh:range 同一個理由。
+        # 不持久化 known_hosts：拋棄式測試環境，每次 task range:deploy
+        # 都會換一把新的 host key——跟 task ssh:range 同一個理由。
         ansible_ssh_common_args: '-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new'
 
 - name: '把 bootstrap/、srv/ 的最新內容同步過去'

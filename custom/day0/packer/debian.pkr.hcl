@@ -69,7 +69,16 @@ source "qemu" "debian_day0" {
   disk_interface = "virtio"
   net_device     = "virtio-net"
 
-  headless  = true
+  # headless = false——QEMU 會真的開一個顯示視窗（如果這台機器的 WSL2
+  # 有 WSLg，這個視窗會直接出現在 Windows 桌面上），不是只留一個 VNC
+  # port（headless = true 時 Packer 印出來的 vnc://127.0.0.1:5960 那行）。
+  # 這整個裝機過程完全無人值守（d-i 吃 preseed.cfg，不需要任何鍵盤/滑鼠
+  # 操作），開視窗純粹是為了「卡在哪一步」能直接用眼睛確認，不是真的要
+  # 手動操作裡面的畫面。如果這台機器的 WSL2 沒有 WSLg、開不出視窗，
+  # 退回用任意 VNC client 連 Packer 印出來的那個 vnc:// 位址一樣看得到
+  # 同一個畫面——headless 只決定「要不要額外開一個視窗」，VNC server
+  # 不管 headless 是不是 true 都會啟動。
+  headless  = false
   boot_wait = "2s" # ISO 已經是全自動安裝（remaster-iso.sh 改過開機選單），不需要任何鍵盤輸入
 
   communicator         = "ssh"

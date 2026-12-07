@@ -29,8 +29,9 @@
 #   4. 用 custom/day1/packer/debian.pkr.hcl（disk_image 模式）開這顆
 #      工作副本，SSH provisioner 裝 day1.deb、寫入這台 VM 真正的身分，
 #      shutdown_command 把臨時金鑰換回真正的 charlie 身分、關機
-#   5. 把這份已經 100% 裝好的最終 qcow2 轉成部署目標需要的格式（ESXi
-#      吃 vmdk、range 的 Hyper-V/Vagrant 吃 vhdx），上傳/clone 到目標
+#   5. 正式環境把這份已經 100% 裝好的最終 qcow2 轉成 ESXi 吃的 vmdk、
+#      上傳到目標；range 保持 qcow2 原樣，直接在 WSL2 本機用 QEMU 開機
+#      （task range:deploy），不碰 Windows/Hyper-V，也不需要任何轉檔
 #
 # 這支完全不碰 ESXi 的 vSphere/vCenter API，只靠 SSH + scp + ESXi 自己
 # 的本地 CLI（vmkfstools）。VM 的「註冊」跟「開機」仍然刻意留給人工在
@@ -67,6 +68,7 @@
     vm_user: charlie
     vm_data_mount_path: "/data"
     vm_ssh_port: 52222
+    range_qemu_slirp_gateway: "10.0.2.2" # 只給 is_dev 用：QEMU user-mode networking（SLIRP，task range:deploy 用這個模式開機）的預設 gateway/NAT 位址——VM 看到的任何從 host 轉發進來的連線（SSH、WireGuard 的 UDP handshake），來源位址一律會被改寫成這個固定值，不是真正的 LAN 來源位址，所以 is_dev 原本「額外放行 lan_subnet」的規則對這個模式沒用，要額外放行這個位址才行（見 firewall-day0.sh.j2、下面的 authorized_keys from=）
 
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys"
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
@@ -93,7 +95,7 @@
 
     iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}" # 這次 build 真正的交付物（.vmx、轉檔好的最終磁碟），沿用舊設計的路徑慣例
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
-    system_disk_format: "{{ 'vhdx' if is_dev else 'vmdk' }}" # production 走 ESXi 吃的 vmdk；range 走 Hyper-V/Vagrant 吃的 vhdx——來源永遠是 Stage 2 Packer build 產出的那份已經裝好 day-1 的最終 qcow2
+    system_disk_format: "{{ 'qcow2' if is_dev else 'vmdk' }}" # production 走 ESXi 吃的 vmdk；range 現在直接在 WSL2 本機用 QEMU 開機（task range:deploy，不碰 Windows/Hyper-V），保持 qcow2 原樣就好，不需要轉檔——這個變數對 range 來說只影響下面那份輸出檔名的副檔名
     system_disk_converted_path: "{{ iso_output_dir }}/{{ vm_name }}-system.{{ system_disk_format }}"
 
     datastore_vm_dir: "/vmfs/volumes/{{ hypervisor_datastore }}/{{ vm_name }}"
@@ -580,7 +582,7 @@
           - "-var"
           - "vm_hostname={{ vm_name }}"
           - "-var"
-          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet if is_dev else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
+          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet + ',' + range_qemu_slirp_gateway if is_dev else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
           - "-var"
           - "ansible_runner_authorized_keys_content=from=\"127.0.0.1,10.90.0.0/24\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ansible_runner_public_key_raw.content | b64decode).strip() }}"
           - "-var"
@@ -691,20 +693,21 @@
           - "6. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: not is_dev
 
-    - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb）——task range:deploy（Windows 側）要用這幾個值建對應規格的 Hyper-V VM，debian.yml 自己已經從 var/hardware/debian-dev.yml 讀到這些值，不需要讓 Windows 端另外去解析 YAML，直接讓這支 playbook 寫出來最簡單'
+    - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb/is_basic_host）——task range:deploy 要用這幾個值在 WSL2 本機組出對應規格的 QEMU 指令列（-smp/-m，以及要不要多轉發 wg-basic 的 UDP 埠），debian.yml 自己已經讀到這些值，不需要讓 Taskfile 另外去解析 YAML，直接讓這支 playbook 寫出來最簡單'
       ansible.builtin.copy:
         dest: "{{ iso_output_dir }}/{{ vm_name }}.meta.json"
         mode: "0644"
         content: |
           {
             "vm_cpus": {{ vm_cpus }},
-            "vm_memory_mb": {{ vm_memory_mb }}
+            "vm_memory_mb": {{ vm_memory_mb }},
+            "is_basic_host": {{ is_basic_host | bool | lower }}
           }
       when: is_dev
 
     - name: '印出 is_dev 本機靶場後續手動步驟需要的資訊'
       ansible.builtin.debug:
         msg:
-          - "is_dev=true，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容），沒有上傳到任何 hypervisor。"
-          - "接下來跑 task range:deploy，會把這顆磁碟複製到 Windows、直接建一台 Hyper-V VM 掛上去——不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
+          - "is_dev=true，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容）。"
+          - "接下來跑 task range:deploy——會直接在 WSL2 本機用 QEMU 開機（SLIRP user-mode networking + hostfwd 轉發 SSH/WireGuard 埠），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
       when: is_dev

@@ -98,7 +98,12 @@ source "qemu" "debian_day1" {
   disk_interface = "virtio"
   net_device     = "virtio-net"
 
-  headless  = true
+  # headless = false，同一個理由跟 custom/day0/packer/debian.pkr.hcl
+  # 一樣：開真的視窗（WSLg 的話會出現在 Windows 桌面上）才能看到進度，
+  # 不是只留一個要另外用 VNC client 連的 port，見那份檔案同一行的
+  # 完整說明。這裡開機後完全沒有 d-i（disk_image 模式，不裝機），
+  # 但一樣有助於確認 shell provisioner 卡在哪一步。
+  headless  = false
   boot_wait = "2s"
 
   communicator         = "ssh"

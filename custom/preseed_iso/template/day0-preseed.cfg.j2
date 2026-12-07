@@ -68,13 +68,23 @@ d-i clock-setup/utc boolean true
 d-i time/zone string Asia/Taipei
 d-i clock-setup/ntp boolean true
 
-### Partitioning——day0 只有系統碟，引導式整顆磁碟 + LVM，跟
-### preseed.cfg.j2 一樣分 /、swap、/home。額外磁碟（Harbor/RustFS 那些）
-### 完全不在這裡——哪台 VM 需要哪些額外磁碟（vm_extra_disks，依
-### hardware_profile/use_nas 而定）要等 Stage 2 真正知道這是哪一台 VM
-### 才能決定，day0 階段連「這顆磁碟以後會被 clone 給誰用」都
-### 不知道，不可能預先分割。
-d-i partman-auto/disk string /dev/sda
+### Partitioning——day0 只有系統碟，引導式整顆磁碟 + LVM，分 /、swap、
+### /home。額外磁碟（Harbor/RustFS 那些）完全不在這裡——哪台 VM 需要
+### 哪些額外磁碟（vm_extra_disks，依 hardware_profile/use_nas 而定）要
+### 等 Stage 2 真正知道這是哪一台 VM 才能決定，day0 階段連「這顆磁碟
+### 以後會被 clone 給誰用」都不知道，不可能預先分割。
+###
+### 目標裝置是 /dev/vda，不是 /dev/sda——day0 現在是用 Packer 的 qemu
+### builder 裝機（custom/day0/packer/debian.pkr.hcl 的 disk_interface =
+### "virtio"），QEMU 的 virtio-blk 磁碟在 Debian installer 裡會列舉成
+### /dev/vda，不是 ESXi/pvscsi 那種環境才會看到的 /dev/sda——指到一個
+### 不存在的裝置，partman 什麼都切不出來，d-i 會卡在「no root file
+### system is defined」。這份磁碟之後轉成 vmdk、掛到 ESXi 的 pvscsi
+### 控制器變成真正的 /dev/sda 不會有問題：partman-auto/method 用的是
+### lvm，fstab/grub 認的是 LVM 的 device-mapper 名稱（跟 UUID），不是
+### 裝機當下的裸裝置路徑，底層磁碟介面換了（vda → sda）對開機完全沒
+### 影響，只有「裝機這一刻 d-i 要對哪個裝置下手」這件事才需要對上。
+d-i partman-auto/disk string /dev/vda
 d-i partman-auto/method string lvm
 d-i partman-lvm/device_remove_lvm boolean true
 d-i partman-md/device_remove_md boolean true

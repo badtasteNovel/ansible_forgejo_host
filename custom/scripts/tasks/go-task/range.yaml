@@ -1,36 +1,31 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: '3'
 
-# 本機 Hyper-V 靶場（見 custom/range/ 自己的說明）專用的 task namespace，
-# 跟 build:debian 分開成獨立檔案——理由不變（build:debian 最後一步是
-# SSH 上傳到正式 hypervisor，靶場完全不該碰那一塊）。
+# 本機靶場（見 custom/range/ 自己的說明）專用的 task namespace，跟
+# build:debian 分開成獨立檔案——理由不變（build:debian 最後一步是 SSH
+# 上傳到正式 hypervisor，靶場完全不該碰那一塊）。
 #
 # 現在跟 build:debian 共用同一支 playbook/control-panel/debian/debian.yml
 # （只差 is_dev=true/false），因為兩邊都是「clone day0 的 qcow2、裝好
-# day1.deb、轉成目標格式」這同一套 Stage 2 流程，差別只在最後上傳到哪裡
-# （ESXi 用 vmkfstools；range 用 win_copy 搬到 Windows 直接開 Hyper-V
-# VM）。原本這裡有一整套「封裝成 Vagrant box → vagrant up」的流程
-# （task range:pack/range:up，呼叫 Packer 對 Hyper-V 跑一次完整裝機）
-# ——已經整個拿掉：day-1 的內容現在是 Stage 2 建置期間就裝好的，不是
-# 開機後才裝，Vagrant/Packer-on-Hyper-V 存在的理由（封裝一次、反覆測試
-# 裝機後內容）不再成立，見 playbook/windows/deploy-range.yml 開頭的
-# 完整說明。
+# day1.deb、轉成目標格式」這同一套 Stage 2 流程，差別只在最後交付物怎麼
+# 處理（正式環境轉 vmdk、上傳到 ESXi；range 保持 qcow2 原樣，直接在
+# WSL2 本機用 QEMU 開機，完全不碰 Windows/Hyper-V——見 task range:deploy
+# 自己的說明，這是這一輪改掉的地方，取代原本「搬 vhdx 去 Windows、
+# New-VM/Start-VM 開一台 Hyper-V VM」的做法）。
+#
+# 原本有一整套「封裝成 Vagrant box → vagrant up」的流程（task
+# range:pack/range:up，呼叫 Packer 對 Hyper-V 跑一次完整裝機）——已經
+# 整個拿掉：day-1 的內容現在是 Stage 2 建置期間就裝好的，不是開機後才
+# 裝，Vagrant/Packer-on-Hyper-V 存在的理由（封裝一次、反覆測試裝機後
+# 內容）不再成立。
 
 tasks:
   build:
-    desc: "clone task day0:build 建好的 qcow2，透過 Packer 裝好 day1.deb + 這台 VM 的身分（is_dev=true），產出本機靶場要用的最終磁碟（vhdx）——只產生檔案，不碰任何 hypervisor"
+    desc: "clone task day0:build 建好的 qcow2，透過 Packer 裝好 day1.deb + 這台 VM 的身分（is_dev=true），產出本機靶場要用的最終磁碟（qcow2）——只產生檔案，不開機、不碰任何 hypervisor"
     silent: true
     cmds:
       - |
         set -euo pipefail
-        # 跟 build-vm.yaml 的 add-peer 同一個理由：這支 task 產出的磁碟
-        # 下一步一定要搬到 Windows 側開 Hyper-V VM，SSH 連不到本機
-        # Windows 的話，花時間跑完整個 Stage 2 也沒用——先擋下來。
-        if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:build" >&2
-          exit 1
-        fi
-
         if [ ! -f custom/.env ]; then
           echo "錯誤：找不到 custom/.env，先 cp custom/.env.example custom/.env 並填好真實值" >&2
           exit 1
@@ -82,20 +77,15 @@ tasks:
           --extra-vars "nas_path=${nas_path}"
 
         echo "" >&2
-        echo "靶場用的最終磁碟已經產好（custom/range/generated/iso/${vm_name}/${vm_name}-system.vhdx），已經裝好 day-0+day-1 全部內容。" >&2
-        echo "接下來跑 task range:deploy，會把這顆磁碟搬到 Windows 側、直接建一台 Hyper-V VM 並開機。" >&2
+        echo "靶場用的最終磁碟已經產好（custom/range/generated/iso/${vm_name}/${vm_name}-system.qcow2），已經裝好 day-0+day-1 全部內容。" >&2
+        echo "接下來跑 task range:deploy，會直接在 WSL2 本機用 QEMU 開機。" >&2
 
   deploy:
-    desc: "把 task range:build 產出的最終磁碟搬到 Windows 側、直接建一台 Hyper-V VM 掛上去並開機（見 playbook/windows/deploy-range.yml 自己的說明——跟舊的 Packer/Vagrant 流程不一樣，這整支是全自動的，不需要手動跑任何指令）"
+    desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，見下面的說明"
     silent: true
     cmds:
       - |
         set -euo pipefail
-        if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:deploy" >&2
-          exit 1
-        fi
-
         if [ ! -f /tmp/range-vm-name ]; then
           echo "錯誤：找不到 /tmp/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
           exit 1
@@ -106,25 +96,94 @@ tasks:
           exit 1
         fi
 
-        vhdx_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-system.vhdx"
+        # pristine qcow2 永遠不直接掛給 VM 用——跟 Vagrant 的 box 檔案、
+        # day0→day1 clone 用的 qemu-img create -b 是同一個概念，真正掛給
+        # QEMU 的是下面對它建的一張 COW overlay。
+        pristine_qcow2_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}-system.qcow2"
         meta_json_path="$(pwd)/custom/range/generated/iso/${vm_name}/${vm_name}.meta.json"
-        if [ ! -f "$vhdx_path" ] || [ ! -f "$meta_json_path" ]; then
-          echo "錯誤：找不到 $vhdx_path 或 $meta_json_path，先跑 task range:build（要給一樣的 vm_name）產出這些檔案" >&2
+        if [ ! -f "$pristine_qcow2_path" ] || [ ! -f "$meta_json_path" ]; then
+          echo "錯誤：找不到 $pristine_qcow2_path 或 $meta_json_path，先跑 task range:build（要給一樣的 vm_name）產出這些檔案" >&2
           exit 1
         fi
 
-        # 算這份磁碟的 sha256，讓 deploy-range.yml 能判斷 Windows 上現有的
-        # pristine vhdx 內容是不是已經跟這次一樣——一樣就直接沿用，不用
-        # 整顆重新複製一次，只重建差異磁碟+VM（秒級），效果跟速度都對齊
-        # 以前 Vagrant 的 linked_clone + destroy/up，見該 playbook 開頭的
-        # 完整說明。
-        vhdx_sha256=$(sha256sum "$vhdx_path" | awk '{print $1}')
+        run_dir="$(pwd)/custom/range/generated/run/${vm_name}"
+        mkdir -p "$run_dir"
+        overlay_qcow2_path="${run_dir}/overlay.qcow2"
+        pidfile="${run_dir}/qemu.pid"
 
-        ansible-playbook playbook/windows/deploy-range.yml -i inventory/windows.ini \
-          --extra-vars "vhdx_path=${vhdx_path}" \
-          --extra-vars "vhdx_sha256=${vhdx_sha256}" \
-          --extra-vars "meta_json_path=${meta_json_path}" \
-          --extra-vars "vm_name=${vm_name}"
+        # 先停掉舊的 QEMU process（如果還活著）——跟以前先刪掉卡住同名的
+        # 舊 Hyper-V VM 同一個理由：舊的 overlay 磁碟如果還被 QEMU 開著，
+        # 底下要刪掉重建會先失敗（"Failed to get "write" lock"）。
+        if [ -f "$pidfile" ]; then
+          old_pid=$(cat "$pidfile")
+          if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+            echo "停掉舊的 QEMU process（pid $old_pid）..." >&2
+            kill "$old_pid" 2>/dev/null || true
+            for _ in $(seq 1 20); do
+              kill -0 "$old_pid" 2>/dev/null || break
+              sleep 0.5
+            done
+            kill -9 "$old_pid" 2>/dev/null || true
+          fi
+          rm -f "$pidfile"
+        fi
+
+        # 每次都重建全新的 overlay——這一步才是「destroy and up」真正對齊
+        # Vagrant linked_clone 速度的地方：qemu-img create -b 建 COW
+        # overlay 是秒級操作（不複製 pristine 任何一個 byte），VM 開機後
+        # 寫的任何東西只落在這張 overlay 上，不會動到 pristine 本身；下次
+        # 想丟掉這次亂改的東西、瞬間回到剛 build 好的乾淨狀態，直接重跑
+        # task range:deploy 就好（不用重跑 task range:build）。
+        rm -f "$overlay_qcow2_path"
+        qemu-img create -f qcow2 -F qcow2 -b "$pristine_qcow2_path" "$overlay_qcow2_path"
+
+        vm_cpus=$(jq -r '.vm_cpus' "$meta_json_path")
+        vm_memory_mb=$(jq -r '.vm_memory_mb' "$meta_json_path")
+        is_basic_host=$(jq -r '.is_basic_host // false' "$meta_json_path")
+
+        accel_args=()
+        if [ -e /dev/kvm ]; then
+          accel_args=(-enable-kvm -cpu host)
+        else
+          echo "警告：這台機器拿不到 /dev/kvm，QEMU 會退回純軟體模擬（TCG），這台靶場 VM 開機/執行都會明顯變慢" >&2
+        fi
+
+        # user-mode networking（SLIRP）+ hostfwd，不是 bridge/tap：VM 自己
+        # 沒有一個獨立的 LAN IP，只把需要的 port 轉發到 WSL2 自己的
+        # 0.0.0.0——在 mirrored networking 模式下（你已經確認目前就是這個
+        # 模式、防火牆也打通），這個綁定會透過共享的網路堆疊一併出現在
+        # Windows 本機（127.0.0.1 直接通）跟真正的 LAN 位址上，不用額外
+        # 設定 bridge、也不會動到 WSL2 自己的網路設定。只轉發 SSH
+        # （52222）跟 WireGuard 的埠——WireGuard 本身是整段加密隧道，一旦
+        # UDP 埠通了，隧道內所有流量（SSH over WG 位址、caddy-proxy 代理
+        # 的各個服務……）都走這同一個埠，不需要每個服務 port 都另開一條
+        # hostfwd。VM 端 ufw/authorized_keys 的 is_dev 分支已經額外放行
+        # QEMU SLIRP 固定的 gateway 位址（10.0.2.2）——見 debian.yml 的
+        # range_qemu_slirp_gateway、firewall-day0.sh.j2——這個模式下
+        # hostfwd 轉進來的連線，VM 看到的來源位址一律是這個固定值，不是
+        # 真正打過來的那個位址。
+        hostfwd="hostfwd=tcp::52222-:52222,hostfwd=udp::51820-:51820"
+        if [ "$is_basic_host" = "true" ]; then
+          hostfwd="${hostfwd},hostfwd=udp::51821-:51821"
+        fi
+
+        qemu-system-x86_64 \
+          -name "range-${vm_name}" \
+          -m "${vm_memory_mb}" \
+          -smp "${vm_cpus}" \
+          "${accel_args[@]}" \
+          -drive "file=${overlay_qcow2_path},format=qcow2,if=virtio" \
+          -netdev "user,id=net0,${hostfwd}" \
+          -device virtio-net-pci,netdev=net0 \
+          -vnc 127.0.0.1:0 \
+          -daemonize \
+          -pidfile "$pidfile"
+
+        echo "" >&2
+        echo "靶場 VM（${vm_name}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：$pidfile）。" >&2
+        echo "SSH：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。" >&2
+        echo "想看開機畫面除錯：用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0）。" >&2
+        echo "接下來跑 task range:add-peer，把原生 Windows 加進這台 VM 的 WireGuard。" >&2
 
   sync:
     desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的靶場 VM（見 playbook/wsl/sync-range.yml 自己的說明——不用重新 build/deploy、不用重開機），快速測試裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
@@ -137,37 +196,31 @@ tasks:
           echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
           exit 1
         fi
-        vm_ip=$(gum input --header '請輸入靶場 VM 的 IP')
-        if [ -z "$vm_ip" ]; then
-          echo "錯誤：VM 的 IP 不能是空的" >&2
-          exit 1
-        fi
 
+        # VM 現在固定透過 QEMU hostfwd 轉發 SSH（見 task range:deploy），
+        # 不是像以前 Hyper-V External Switch 那樣配一個會變動的 LAN DHCP
+        # IP，不需要再現場問。
         ansible-playbook playbook/wsl/sync-range.yml \
-          --extra-vars "vm_ip=${vm_ip}"
+          --extra-vars "vm_ip=127.0.0.1"
 
   add-peer:
-    desc: "把目前這台機器加進靶場 VM 的 WireGuard 點對點網路（VM 要先 task range:deploy 開機、知道它的 IP 才能跑這個）"
+    desc: "把目前這台機器加進靶場 VM 的 WireGuard 點對點網路（VM 要先 task range:deploy 開機才能跑這個）"
     silent: true
     cmds:
       - |
         set -euo pipefail
-        # 跟根目錄 task add-peer 幾乎一樣的邏輯（windows:test 連線檢查、問
-        # VM IP、選 vm_name、呼叫同一支 playbook/windows/add-peer.yml——
-        # 逐字相同的檔案，它完全不知道 is_dev 是什麼，見該檔案開頭的說明），
-        # 差別只在：掃的是 custom/range/generated/iso/（不是
-        # custom/generated/iso/）；靶場的 sshd 本來就開放 lan_subnet（見
-        # day0-preseed.cfg.j2/firewall-day0.sh.j2 的 is_dev 分支），不需要
-        # 先跑 playbook/wsl/connect.yml 接通任何隧道，直接把 vm_ip 當
-        # driving_ssh_target 傳給 add-peer.yml。
+        # 跟根目錄 task add-peer 幾乎一樣的邏輯（windows:test 連線檢查、選
+        # vm_name、呼叫同一支 playbook/windows/add-peer.yml——逐字相同的
+        # 檔案，它完全不知道 is_dev 是什麼，見該檔案開頭的說明），差別
+        # 只在：掃的是 custom/range/generated/iso/（不是
+        # custom/generated/iso/）；driving_ssh_target/vm_endpoint_ip 兩個
+        # 都固定傳 127.0.0.1——VM 現在沒有自己的 LAN IP，是透過 QEMU
+        # hostfwd 轉發（見 task range:deploy），在 mirrored networking
+        # 模式下 WSL2 跟原生 Windows 的 127.0.0.1 本來就是互通的，不需要
+        # 再現場問 IP；也不需要先跑 playbook/wsl/connect.yml 接通任何
+        # 隧道，直接把 127.0.0.1 當 driving_ssh_target 傳給 add-peer.yml。
         if ! task windows:test; then
           echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
-          exit 1
-        fi
-
-        vm_ip=$(gum input --header '請輸入靶場 virtual machine ip')
-        if [ -z "$vm_ip" ]; then
-          echo "錯誤：VM 的 IP 不能是空的" >&2
           exit 1
         fi
 
@@ -190,18 +243,32 @@ tasks:
 
         ansible-playbook playbook/windows/add-peer.yml \
           -i inventory/windows.ini \
-          --extra-vars "vm_endpoint_ip=${vm_ip}" \
+          --extra-vars "vm_endpoint_ip=127.0.0.1" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "windows_peer_address=${windows_peer_address}" \
           --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \
-          --extra-vars "driving_ssh_target=${vm_ip}" \
+          --extra-vars "driving_ssh_target=127.0.0.1" \
           --extra-vars "driving_known_hosts_path=/dev/null"
 
   clean:
-    desc: "刪除靶場專用的 build 產物（custom/range/generated/ 底下的 iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的磁碟/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
+    desc: "停掉本機還在跑的 QEMU 靶場 process、刪除靶場專用的 build 產物（custom/range/generated/ 底下的 run/iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的磁碟/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"
     silent: true
     cmds:
+      - |
+        set -euo pipefail
+        # 先停掉所有還在跑的 QEMU 靶場 process——不然底下刪 run/ 目錄時
+        # overlay 磁碟還被佔用，QEMU process 也會變成孤兒（檔案被刪掉但
+        # process 還活著，佔用著記憶體/hostfwd 的 port）。
+        for pidfile in custom/range/generated/run/*/qemu.pid; do
+          [ -f "$pidfile" ] || continue
+          pid=$(cat "$pidfile")
+          if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "停掉還在跑的 QEMU process（pid $pid，$pidfile）..." >&2
+            kill "$pid" 2>/dev/null || true
+          fi
+        done
       - rm -f /tmp/range-vm-name # range:build 寫的跨 task 暫存——留著的話，清掉輸出之後 range:deploy 還是會先讀到這個檔案，才在找磁碟那一步才告訴你檔案不存在，不如這裡一起清掉
+      - rm -rf custom/range/generated/run
       - git clean -fdX custom/range/generated/iso
       - git clean -fdX custom/range/generated/preseed
       - |
