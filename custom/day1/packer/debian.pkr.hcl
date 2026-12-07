@@ -205,16 +205,14 @@ build {
       "sudo chmod 600 /etc/wireguard/cluster/wg-cluster.conf",
       "sudo mv /tmp/firewall-day0.sh /srv/init/firewall-day0.sh",
       "sudo chmod 700 /srv/init/firewall-day0.sh",
-      "sudo mkdir -p /srv/podman/keys",
-      "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519",
+      "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519", # /srv/podman/keys 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p
       "sudo chmod 600 /srv/podman/keys/ansible_runner_ed25519",
       "sudo chown root:root /srv/podman/keys/ansible_runner_ed25519",
       "sudo hostnamectl set-hostname '${var.vm_hostname}'",
       "echo '${var.charlie_authorized_keys_content}' | sudo tee /home/charlie/.ssh/authorized_keys >/dev/null",
       "sudo chmod 600 /home/charlie/.ssh/authorized_keys",
       "sudo chown charlie:charlie /home/charlie/.ssh/authorized_keys",
-      "sudo mkdir -p /home/ansible-runner/.ssh",
-      "echo '${var.ansible_runner_authorized_keys_content}' | sudo tee /home/ansible-runner/.ssh/authorized_keys >/dev/null",
+      "echo '${var.ansible_runner_authorized_keys_content}' | sudo tee /home/ansible-runner/.ssh/authorized_keys >/dev/null", # /home/ansible-runner/.ssh 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p
       "sudo chmod 700 /home/ansible-runner/.ssh",
       "sudo chmod 600 /home/ansible-runner/.ssh/authorized_keys",
       "sudo chown -R ansible-runner:ansible-runner /home/ansible-runner/.ssh",
