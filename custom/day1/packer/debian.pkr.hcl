@@ -121,7 +121,7 @@ source "qemu" "debian_day1" {
   shutdown_timeout = "5m"
 
   output_directory = var.output_dir
-  vm_name           = "disk" # 輸出檔名固定是 disk.qcow2，跟 day0 自己的範本一致，debian.yml 搬動時照這個檔名找
+  vm_name           = "disk" # 輸出檔名固定是 disk（不是 disk.qcow2，見 day0 自己的範本同一行的說明），debian.yml 搬動時照這個檔名找
 }
 
 build {

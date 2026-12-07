@@ -152,9 +152,9 @@
     # ────────────────────────── packer build 本身：見 task day0:build 的 Taskfile，不在這支 playbook 裡 ──────────────────────────
 
     # ────────────────────────── finish：packer build 跑完之後的收尾 ──────────────────────────
-    - name: '把 Packer 的輸出（disk.qcow2）搬到真正的 day0 路徑'
+    - name: '把 Packer 的輸出（disk，Packer 的 qemu builder 不會自動幫輸出檔名加上 format 的副檔名，real output 就是這個 vm_name 本身，沒有 .qcow2——實測撞過這個 bug，day0:build 第一次真正跑完後，這個任務一直找不到檔案）搬到真正的 day0 路徑'
       ansible.builtin.copy:
-        src: "{{ day0_packer_output_dir }}/disk.qcow2"
+        src: "{{ day0_packer_output_dir }}/disk"
         dest: "{{ day0_qcow2_path }}"
         remote_src: true
         mode: "0644"

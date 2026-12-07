@@ -592,11 +592,11 @@
           - "{{ stage2_packer_template }}"
       changed_when: true
 
-    - name: "把 Packer 的輸出（已經裝好 day-0+day-1 的最終磁碟）轉成這次部署目標需要的格式（{{ system_disk_format }}）"
+    - name: "把 Packer 的輸出（已經裝好 day-0+day-1 的最終磁碟，檔名就是 disk，Packer 的 qemu builder 不會自動加上 format 的副檔名——見 day0.yml 同一個任務的說明，同一個 bug）轉成這次部署目標需要的格式（{{ system_disk_format }}）"
       ansible.builtin.command:
         cmd: >
           qemu-img convert -O {{ system_disk_format }}
-          {{ stage2_packer_output_dir }}/disk.qcow2
+          {{ stage2_packer_output_dir }}/disk
           {{ system_disk_converted_path }}
       args:
         creates: "{{ system_disk_converted_path }}"

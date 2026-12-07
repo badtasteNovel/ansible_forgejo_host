@@ -103,7 +103,7 @@ source "qemu" "debian_day0" {
   shutdown_timeout = "5m"
 
   output_directory = var.output_dir
-  vm_name           = "disk" # 輸出檔名固定是 disk.qcow2，day0.yml 搬動時照這個檔名找
+  vm_name           = "disk" # 輸出檔名固定是 disk（Packer 的 qemu builder 不會自動幫輸出檔名加上 format 的副檔名，實測確認過——不是 disk.qcow2），day0.yml 搬動時照這個檔名找
 }
 
 build {
