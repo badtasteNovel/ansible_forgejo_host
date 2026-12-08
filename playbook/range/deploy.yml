@@ -57,11 +57,22 @@
     # passt 本身仍然成立（殺掉 passt 就等於切斷這幾個對外埠），但 QEMU
     # 這一側一旦跟它的 passt 失聯，並不會自己跟著退出，變成抓不到 port
     # 的孤兒行程。額外用 pgrep -f 比對 process 名稱補上這一塊——刻意只
-    # 比對 'qemu-system-x86_64 -name range-' 這個固定前綴，不帶具體的
+    # 比對 '[q]emu-system-x86_64 -name range-' 這個固定前綴，不帶具體的
     # vm_name：跟最上面說明過的「比對到特定 vm_name，換一個 vm_name 建的
     # 孤兒就抓不到」是同一類風險，但這裡反過來利用它——不管哪個 vm_name
     # 開的都抓，因為這台機器本來就只會同時跑一個靶場 VM，沒有「這個孤兒
     # 其實是別的、不該殺」的情境。
+    # 實機撞過的 bug：第一版 pattern 寫的是不帶中括號的
+    # 'qemu-system-x86_64 -name range-'——ansible.builtin.shell 執行這整段
+    # 時，Ansible 自己拿來跑這個指令的那個 shell process，它的 cmdline
+    # 本身就是這段指令的完整文字，剛好原封不動包含這個比對字串，於是
+    # pgrep -f 每次都把「正在執行這次健康檢查的那個 shell 自己」也算成一個
+    # 符合的孤兒，永遠抓不到「真的釋放」的狀態，「等到這些 port 真的釋放」
+    # 那個 retry task 因此必定 10 次全部失敗。經典的 ps/grep 自比對問題，
+    # 標準修法是把比對字串其中一個字元包進中括號（[q]emu...）：對 regex
+    # 來說這條件還是只吃字面上的 q，所以真正的 qemu process 一樣比對得到；
+    # 但執行這個指令的 shell 自己的 cmdline 裡那段文字是帶著中括號的
+    # 原始原始碼（[q]emu...），不會被這個 regex 比對到，自己就排除掉了。
     # 這一行刻意全部維持同一個縮排（不要用額外空格去對齊 "(ss"）：YAML 的
     # folded scalar（>-）只有連續行縮排完全一致才會把換行折成空白，縮排
     # 多一格的續行會被當成 more-indented line，保留原本的換行符——曾經
@@ -71,7 +82,7 @@
       { (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/';
       ss -H -ulnp 2>/dev/null | awk '$4 ~ /:51820$/ || $4 ~ /:51821$/')
       | grep -oP 'pid=\K[0-9]+';
-      pgrep -f 'qemu-system-x86_64 -name range-'; }
+      pgrep -f '[q]emu-system-x86_64 -name range-'; }
       | sort -u
   tasks:
     - name: '確認帶了 vm_name（task range:deploy 會用 --extra-vars 傳，這裡沒有就直接中止）'
