@@ -117,6 +117,12 @@
         - "{{ passt_socket_path }}"
 
     - name: '查詢目前占著 hostfwd port 的孤兒 pid（SIGTERM 之前）'
+      # become: true——實機撞過的 bug：ss -p 要看到 users:(("...",pid=...))
+      # 這段，一般權限下完全看不到（即使查的是自己啟動的 process），沒加
+      # become 的話 grep -oP 'pid=\K[0-9]+' 永遠抓不到任何東西，等於這整套
+      # 清理機制從頭到尾都在空轉，舊的 passt/QEMU 永遠不會被清掉，下一次
+      # 開機因為 port 還被占用直接失敗（"Address already in use"）。
+      become: true
       ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
       register: stale_pids_before
       changed_when: false
@@ -129,6 +135,7 @@
       ignore_errors: true
 
     - name: '等到這些 port 真的釋放（最多等 10 秒——實測 process 死掉跟 port 真正釋放中間，WSL2 底下有一點延遲，原因還沒查清楚，不值得為了查清楚卡住整個流程）'
+      become: true # 理由同上一個 task
       ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
       register: stale_pids_wait
       until: stale_pids_wait.stdout == ""
@@ -144,6 +151,7 @@
       ignore_errors: true
 
     - name: 'SIGKILL 之後再等一下，讓 port 真的釋放'
+      become: true # 理由同上面第一個查 pid 的 task
       ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
       register: stale_pids_final
       until: stale_pids_final.stdout == ""

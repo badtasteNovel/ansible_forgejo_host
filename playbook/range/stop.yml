@@ -55,6 +55,12 @@
         fail_msg: '沒有帶 vm_name，中止——這支 playbook 不應該被直接呼叫，見 task range:stop 的說明'
 
     - name: '查詢目前占著 hostfwd port 的 pid（SIGTERM 之前）'
+      # become: true——實機撞過的 bug：ss -p 要看到 users:(("...",pid=...))
+      # 這段，一般權限下完全看不到（即使查的是自己啟動的 process），沒加
+      # become 的話 grep -oP 'pid=\K[0-9]+' 永遠抓不到任何東西，等於這整套
+      # 清理機制從頭到尾都在空轉，見 playbook/range/deploy.yml 同一個
+      # task 的完整說明。
+      become: true
       ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
       register: stale_pids_before
       changed_when: false
@@ -72,6 +78,7 @@
       ignore_errors: true
 
     - name: '等到這些 port 真的釋放（最多等 10 秒——process 死掉跟 port 真正釋放中間，WSL2 底下有一點延遲，原因還沒查清楚，不值得為了查清楚卡住整個流程）'
+      become: true # 理由同上一個查 pid 的 task，見 playbook/range/deploy.yml 同類 task 的完整說明
       ansible.builtin.shell: "{{ find_stale_pids_cmd }}"
       register: stale_pids_wait
       until: stale_pids_wait.stdout == ""

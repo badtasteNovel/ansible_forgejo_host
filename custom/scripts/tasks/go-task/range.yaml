@@ -96,7 +96,13 @@ tasks:
           exit 1
         fi
 
+        # --ask-become-pass：deploy.yml 查孤兒 passt/QEMU process 的那幾個
+        # ss -p task 要 become: true 才看得到 pid（實測撞過：一般權限下
+        # ss -p 完全看不到 users:(("...",pid=...))，等於清理機制整個空轉），
+        # 跟 task network:wsl 同一個理由，本機的 sudo 不是 NOPASSWD 的話
+        # 沒這個旗標會直接失敗。
         ansible-playbook playbook/range/deploy.yml \
+          --ask-become-pass \
           --extra-vars "vm_name=${vm_name}"
 
   stop:
@@ -115,7 +121,9 @@ tasks:
           exit 1
         fi
 
+        # --ask-become-pass：理由同 task range:deploy，見那邊的說明。
         ansible-playbook playbook/range/stop.yml \
+          --ask-become-pass \
           --extra-vars "vm_name=${vm_name}"
 
   sync:
