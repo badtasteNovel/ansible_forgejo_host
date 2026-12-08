@@ -11,6 +11,6 @@ tasks:
         # --ask-become-pass：這支 playbook 的第一個 play 在 localhost 上動
         # ufw/mount/systemd（都要 become: true），跟 add-peer 同一個理由，
         # 本機的 sudo 不是 NOPASSWD 的話沒這個旗標會直接失敗。
-        ansible-playbook playbook/wsl/network.yml \
+        ansible-playbook playbook/wsl/network/network.yml \
           --ask-become-pass \
           -i inventory/windows.ini

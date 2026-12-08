@@ -122,7 +122,7 @@
           #!/usr/bin/env bash
           set -euo pipefail
 
-          # 跟 playbook/wsl/network.yml 開頭的說明是同一套邏輯，這支腳本被
+          # 跟 playbook/wsl/network/network.yml 開頭的說明是同一套邏輯，這支腳本被
           # Ansible 複製到這個固定路徑，開機時 systemd 會自動重跑一次，確保
           # wsl --shutdown / 重開機之後，例外規則還是排在 blanket 規則前面。
           BLANKET_RULE="to 127.0.0.0/8 lookup local"
@@ -523,6 +523,11 @@
     - name: '寫入固定 IP 的套用腳本（固定路徑，立即執行跟開機自動執行都呼叫這支，邏輯只寫一次）'
       ansible.windows.win_copy:
         dest: "{{ fixed_ip_script_path }}"
+        # 腳本內容全部刻意用純 ASCII（包括 Write-Error 的訊息）——
+        # win_copy 寫入的 content 沒有 BOM，PowerShell 在沒有 BOM 時會用
+        # 系統的 ANSI codepage（不是 UTF-8）解析 .ps1，中文字的多位元組
+        # 序列會被錯誤切斷，實測直接把後面的引號/大括號吃掉，整支腳本
+        # parse 失敗（"missing terminator"/"missing closing '}'"）。
         content: |
           $fixedIp = '{{ range_wireguard_endpoint_ip }}'
           $ifaceAlias = '{{ range_fixed_ip_interface_alias }}'
@@ -533,9 +538,9 @@
             exit 0
           }
 
-          $iface = Get-NetAdapter -Name $ifaceAlias -ErrorAction SilentlyContinue
+          $iface = Get-NetIPInterface -InterfaceAlias $ifaceAlias -ErrorAction SilentlyContinue
           if (-not $iface) {
-            Write-Error "找不到介面 '$ifaceAlias'（Windows 內建的 loopback 虛擬介面，正常情況下一定存在——這台機器上的名稱可能不同，用 Get-NetAdapter 確認實際名稱）"
+            Write-Error "Interface '$ifaceAlias' not found (Windows built-in loopback interface should always exist -- name may differ on this machine, check with Get-NetIPInterface)"
             exit 1
           }
 
