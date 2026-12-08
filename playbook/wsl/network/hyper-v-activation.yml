@@ -1,0 +1,85 @@
+---
+# 確認/啟用 Windows 的完整 Hyper-V 功能（Microsoft-Hyper-V-All）——不是
+# WSL2 自己依賴的那個精簡版 Virtual Machine Platform（兩者是
+# Get-WindowsOptionalFeature 裡分開的項目，WSL2 本身不需要這支啟用的
+# 東西）。之所以需要完整 Hyper-V：network.yml 的「固定一個額外 IP」那個
+# play 要用 New-VMSwitch 建一張獨立的 Internal Virtual Switch 來掛
+# WireGuard Endpoint 用的固定 IP（見那個 play 開頭的完整背景說明），
+# New-VMSwitch 屬於 Hyper-V 的 PowerShell 管理模組，沒有完整 Hyper-V
+# 就沒有這個 cmdlet。
+#
+# task network:wsl 執行順序固定是 windows-connection.yml → 這支 →
+# network.yml——這支要先確認連線通了才能跑，network.yml 的固定 IP 那個
+# play 又需要這支先把 Hyper-V 啟用好。
+#
+# 啟用 Windows 選用功能一定要重開機才會真的生效（-NoRestart 只是不要讓
+# 這個 task 自己觸發重開機，不代表不需要重開機）——如果這支偵測到剛好是
+# 第一次啟用，會故意讓這個 play 失敗並印出清楚的訊息，task network:wsl
+# 的腳本看到非 0 結束碼就會停在這裡，不會繼續跑 network.yml（那支會因為
+# vEthernet (WSL-Internal) 還不存在而失敗，訊息沒有這裡清楚）。已經啟用
+# 過的機器（這台機器本來就因為舊的 Hyper-V range 設計留著 vEthernet
+# (External Switch) 等介面，大概早就是這個狀態）會直接跳過，不會要求
+# 不必要的重開機。
+#
+# 未驗證：關掉完整 Hyper-V（Microsoft-Hyper-V-All）之後 WSL2 本身是否
+# 真的不受影響——理論上 WSL2 只依賴 VirtualMachinePlatform，這兩個是
+# Windows 選用功能列表裡分開的項目，微軟官方 WSL 安裝文件也是叫人啟用
+# VirtualMachinePlatform 而不是 Microsoft-Hyper-V-All，但沒有在這台機器
+# 上實測關閉後重開機驗證過；另外要注意：New-VMSwitch 建立的 vEthernet
+# 介面本身是 Hyper-V 管理的物件，關掉完整 Hyper-V 之後這張介面也會跟著
+# 消失，等於這整套 WireGuard Endpoint 固定 IP 的機制會跟著失效——這不是
+# 這支 playbook 的 bug，是「完整 Hyper-V 保持開啟」變成這個機制長期的
+# 前提，不是一次性的動作。
+
+- name: '載入 .env（windows group 的連線帳密要靠這個先備好）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: '載入 custom/.env'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../../custom/.env"
+
+- name: '確認/啟用 Windows 完整 Hyper-V 功能'
+  hosts: windows
+  gather_facts: false
+  vars:
+    hyperv_check_script_path: 'C:\ProgramData\ansible-hyperv-activation.ps1'
+  tasks:
+    - name: '寫入 Hyper-V 檢查/啟用腳本（內容全部刻意用純 ASCII，理由見 network.yml 的 win_copy 任務註解）'
+      ansible.windows.win_copy:
+        dest: "{{ hyperv_check_script_path }}"
+        content: |
+          $feature = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All
+
+          if ($feature.State -eq 'Enabled') {
+            Write-Output "ALREADY_ENABLED"
+            exit 0
+          }
+
+          $result = Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart
+
+          if ($result.RestartNeeded) {
+            Write-Output "ENABLED_NEEDS_REBOOT"
+          } else {
+            Write-Output "ENABLED_NO_REBOOT"
+          }
+
+    - name: '執行 Hyper-V 檢查/啟用腳本'
+      ansible.windows.win_shell: "powershell.exe -ExecutionPolicy Bypass -File {{ hyperv_check_script_path }}"
+      register: hyperv_result
+      changed_when: "'ENABLED_NEEDS_REBOOT' in hyperv_result.stdout or 'ENABLED_NO_REBOOT' in hyperv_result.stdout"
+
+    - name: '印出 Hyper-V 檢查/啟用結果'
+      ansible.builtin.debug:
+        msg: "{{ hyperv_result.stdout_lines }}"
+
+    - name: '剛啟用、需要重開機——讓這個 play 直接失敗，task network:wsl 不會繼續跑 network.yml'
+      ansible.builtin.fail:
+        msg: >-
+          Windows 完整 Hyper-V 功能剛剛啟用（之前是關閉的），需要重開機
+          才會真的生效。請重開 Windows，開機後再重跑 task network:wsl
+          （這支會自動跳過，直接進到 network.yml）。
+      when: "'ENABLED_NEEDS_REBOOT' in hyperv_result.stdout"

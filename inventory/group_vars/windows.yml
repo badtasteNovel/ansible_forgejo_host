@@ -13,22 +13,32 @@
 # dotenv_vars 這個 fact（見該檔案開頭說明，為什麼不能讓 windows 這個 play
 # 自己讀）——沒有這個前提，下面 ansible_password 會因為
 # hostvars['localhost'].dotenv_vars 還不存在而範本解析失敗，錯誤訊息會很
-# 明確地指出是這裡出問題。playbook_dir 則是不管在哪個檔案裡用都會解析成
-# 「目前真正在跑的那個 playbook」所在目錄，不是這個 group_vars 檔案自己
-# 的位置，實測驗證過。
+# 明確地指出是這裡出問題。
 #
 # 金鑰 + 密碼兩者都給：ansible_ssh_private_key_file 指向的這把金鑰，公鑰
 # 要先被放進 Windows 的 administrators_authorized_keys 才會被接受（見
-# playbook/wsl/network.yml 裡部署公鑰那幾個 task）——部署公鑰那個 task
-# 本身也需要先連得上 Windows，這是雞生蛋蛋生雞：靠 SSH 用戶端的標準行為
-# 繞過去，同時給金鑰跟密碼，用戶端會先試金鑰，金鑰還沒被授權時認證失敗，
-# 自動退回密碼認證（Windows OpenSSH 預設開著 PasswordAuthentication），
-# 成功之後才有機會執行「把公鑰寫進 administrators_authorized_keys」那個
-# task；一旦公鑰部署成功，之後每次連線金鑰認證就會直接過，不會再用到
-# 密碼這條路，但密碼留著也無妨，不影響已經用金鑰認證成功的連線。
+# playbook/wsl/network/windows-connection.yml 裡部署公鑰那幾個 task）——
+# 部署公鑰那個 task 本身也需要先連得上 Windows，這是雞生蛋蛋生雞：靠 SSH
+# 用戶端的標準行為繞過去，同時給金鑰跟密碼，用戶端會先試金鑰，金鑰還沒被
+# 授權時認證失敗，自動退回密碼認證（Windows OpenSSH 預設開著
+# PasswordAuthentication），成功之後才有機會執行「把公鑰寫進
+# administrators_authorized_keys」那個 task；一旦公鑰部署成功，之後每次
+# 連線金鑰認證就會直接過，不會再用到密碼這條路，但密碼留著也無妨，不影響
+# 已經用金鑰認證成功的連線。
 ansible_user: "{{ hostvars['localhost'].dotenv_vars.WINDOWS_USERNAME }}"
 ansible_password: "{{ hostvars['localhost'].dotenv_vars.WINDOWS_PASSWORD }}"
 # 放在 repo 根目錄的 keys/（不是 custom/generated/keys/）：這把金鑰是連線
 # 身分，不是哪次 build 的產物，刻意放在不會被 task clean 掃到的獨立位置，
 # 跟 inventory/windows.ini 的 known_hosts 放法一致。
-ansible_ssh_private_key_file: "{{ playbook_dir }}/../../keys/ssh/windows_ed25519"
+#
+# 用 inventory_dir（inventory/windows.ini 所在目錄），不是 playbook_dir：
+# 這個 group_vars 檔案會被「任何 hosts: windows 的 play」套用，而這些
+# play 分散在不同深度的目錄裡（playbook/windows/、playbook/wsl/、
+# playbook/wsl/network/……），playbook_dir 會隨著呼叫的那支檔案的實際
+# 深度跑掉（實測抓到：network.yml 從 playbook/wsl/ 搬進
+# playbook/wsl/network/ 多一層之後，這裡原本寫的 2 層 ../../ 就解析到不
+# 存在的路徑，SSH 金鑰認證會悄悄失敗——因為這個值是 Ansible 連線本身用
+# 的，不是某個 task 的參數，解析錯誤不會像一般 task 那樣印出明確的檔案
+# 找不到訊息）。inventory_dir 永遠是 inventory/windows.ini 自己的目錄，
+# 跟哪支 playbook、放在多深都無關，不會再重演這個問題。
+ansible_ssh_private_key_file: "{{ inventory_dir }}/../keys/ssh/windows_ed25519"

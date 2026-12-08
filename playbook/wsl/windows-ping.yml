@@ -20,7 +20,7 @@
 # 一個 play，第二個 play 一開始連線就會因為 dotenv_vars 不存在直接範本解析
 # 失敗。
 #
-# 這支 playbook 只負責「測連線」，假設 playbook/wsl/network.yml 已經先跑過
+# 這支 playbook 只負責「測連線」，假設 playbook/wsl/network/windows-connection.yml 已經先跑過
 # 一次（那支才是真正產生 SSH 金鑰、把公鑰部署到 Windows 的
 # administrators_authorized_keys 的地方）——如果金鑰還沒部署過，這裡一樣
 # 能連得上（金鑰認證失敗會自動退回密碼認證，見 group_vars/windows.yml 開頭

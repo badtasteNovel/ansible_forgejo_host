@@ -1,0 +1,105 @@
+---
+# 從 network.yml 拉出來的獨立檔案——SSH 金鑰的產生/部署、連線穩定性
+# 確認，原本跟 ip rule 修復、k3s 掛載/防火牆設定擠在同一個 ansible-playbook
+# 流程裡，現在拆開單獨跑。task network:wsl 會先跑這支，確認「Windows 這端
+# 的 SSH 連線真的建立起來了」，再跑 hyper-v-activation.yml，最後才跑
+# network.yml——順序本身就是目的：後面兩支都要能連得上 Windows 才能做事，
+# 先在這裡把連線這件事單獨驗證過，比三件事混在一起、連線一旦有問題卻要從
+# 一堆 Hyper-V/防火牆的錯誤訊息裡回頭猜是不是連線問題好除錯。
+#
+# 自成一個檔案（跟 playbook/windows/add-peer.yml 同一個模式）：開頭自己的
+# hosts: localhost play 重新產生/讀取 SSH 金鑰 + 載入 .env（inventory/
+# group_vars/windows.yml 的密碼認證要靠這個），不依賴跟 network.yml 同一次
+# ansible-playbook 呼叫共享 hostvars——Ansible 沒有「呼叫子 playbook」的
+# 機制，這段小小的重複（金鑰產生、.env 載入）是目前唯一的做法，跟
+# add-peer.yml 開頭的重複邏輯是同一個理由。
+
+- name: '準備連 Windows 用的 SSH 金鑰 + 載入 .env'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    windows_ssh_key_path: "{{ playbook_dir }}/../../../keys/ssh/windows_ed25519"
+  tasks:
+    - name: '產生連 Windows 用的 SSH 金鑰對（若已存在則不重建）'
+      community.crypto.openssh_keypair:
+        path: "{{ windows_ssh_key_path }}"
+        type: ed25519
+        comment: "wsl2-to-windows"
+
+    - name: "讀取公鑰內容（給下面 hosts: windows 的 play 部署到 administrators_authorized_keys 用）"
+      ansible.builtin.slurp:
+        src: "{{ windows_ssh_key_path }}.pub"
+      register: windows_ssh_public_key_raw
+
+    - name: '載入 custom/.env（windows group 的連線帳密要靠這個先備好，見 custom/scripts/tasks/ansible/load_env.yml 開頭說明）'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../../custom/.env"
+
+- name: '部署 SSH 公鑰到 Windows，並確認連線真的通了'
+  hosts: windows
+  gather_facts: false
+  tasks:
+    # 部署公鑰本身也是雞生蛋蛋生雞：這個 task 要先連得上 Windows 才能跑，
+    # 但公鑰還沒部署之前，金鑰認證本來就會失敗——靠 SSH 用戶端的標準行為
+    # 繞過去：inventory/group_vars/windows.yml 同時給了金鑰跟密碼，用戶端
+    # 會先試金鑰，失敗後自動退回密碼認證（Windows OpenSSH 預設開著
+    # PasswordAuthentication），這一步才連得上去。一旦這個 task 成功、公鑰
+    # 寫進 administrators_authorized_keys，之後每次連線金鑰認證就會直接
+    # 過，不會再用到密碼這條路——細節見 inventory/group_vars/windows.yml
+    # 開頭的說明。
+    #
+    # 原本這裡是下面五個 task 各自 register + until: is succeeded + retries:
+    # 10 + delay: 2，同一段防呆邏輯複製貼上五次——理由都寫著「第一次連線
+    # 剛好會踩到 sshd 服務剛啟用/剛改完防火牆規則，服務還沒完全穩定」，
+    # 這其實是「連線本身」不穩，不是這五個 win_* 操作各自會失敗，用
+    # ansible.builtin.wait_for_connection 在最前面一次性把連線等穩（這是
+    # Ansible 內建、專門處理「等遠端主機真的連得上」的 API，官方自己也是
+    # 拿來接在 win_reboot 之後用的同一個模組），比每個操作各自包一層
+    # retries 更準——等的是真正的病灶（連線還沒穩），不是每個操作各自去
+    # 猜「如果連線不穩，重試應該會過」。連線穩了之後，下面五個操作本身都
+    # 是一般的本機檔案/ACL 操作，沒有理由會因為暫時性問題失敗，不需要再
+    # 各自包一層 retries。timeout 拉長到 5 分鐘：wait_for_connection 只要
+    # 連線一通就會立刻回來，拉長 timeout 不影響正常情況的等待時間，只是
+    # 把「真的連不上」的判定門檻放寬，給 sshd/防火牆規則更多餘裕生效。
+    - name: '等 Windows 那端的 SSH 連線真的穩了（sshd 剛啟用/防火牆規則剛改完，不一定馬上就能連）'
+      ansible.builtin.wait_for_connection:
+        delay: 5
+        timeout: 300
+
+    - name: '確保 C:\ProgramData\ssh 存在'
+      ansible.windows.win_file:
+        path: C:\ProgramData\ssh
+        state: directory
+
+    - name: '把公鑰寫進 administrators_authorized_keys（content-based，內容沒變就不會重寫，idempotent）'
+      ansible.windows.win_copy:
+        content: "{{ (hostvars['localhost'].windows_ssh_public_key_raw.content | b64decode).strip() }}\n"
+        dest: C:\ProgramData\ssh\administrators_authorized_keys
+
+    - name: '關閉 administrators_authorized_keys 的 ACL 繼承（OpenSSH 嚴格檢查這個檔案的權限，繼承來的權限太寬鬆會被直接拒絕）'
+      ansible.windows.win_acl_inheritance:
+        path: C:\ProgramData\ssh\administrators_authorized_keys
+        state: absent
+        reorganize: false
+
+    - name: '只給 Administrators 完整權限'
+      ansible.windows.win_acl:
+        path: C:\ProgramData\ssh\administrators_authorized_keys
+        user: Administrators
+        rights: FullControl
+        type: allow
+        state: present
+
+    - name: '只給 SYSTEM 完整權限'
+      ansible.windows.win_acl:
+        path: C:\ProgramData\ssh\administrators_authorized_keys
+        user: SYSTEM
+        rights: FullControl
+        type: allow
+        state: present
+
+    - name: 'win_ping'
+      ansible.windows.win_ping:

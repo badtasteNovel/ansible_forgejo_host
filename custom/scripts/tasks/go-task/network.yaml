@@ -3,12 +3,25 @@ version: '3'
 
 tasks:
   wsl:
-    desc: "設定這台 WSL2 控制端的網路（修 ip rule 讓 SSH 連得到本機 Windows、k3s agent 用的防火牆/掛載）+ Windows 端的防火牆規則，見 playbook/wsl/network.yml"
+    desc: "設定這台 WSL2 控制端的網路（修 ip rule 讓 SSH 連得到本機 Windows、k3s agent 用的防火牆/掛載）+ Windows 端的防火牆規則/Hyper-V/固定 IP，見 playbook/wsl/network/"
     silent: true
     cmds:
       - |
         set -euo pipefail
-        # --ask-become-pass：這支 playbook 的第一個 play 在 localhost 上動
+        # 固定順序：windows-connection.yml（先確認 SSH 連線真的通了）→
+        # hyper-v-activation.yml（確認/啟用完整 Hyper-V，剛啟用的話會在
+        # 這裡直接失敗、要求重開機後重跑，不會繼續往下）→ network.yml
+        # （ip rule 修復、Windows 防火牆規則、固定 IP 的 Internal
+        # VMSwitch——這個 VMSwitch 要等 Hyper-V 真的啟用好才能建）。三支
+        # 分開跑是因為每支各自獨立、可能各自需要重跑，不是當成一支
+        # ansible-playbook 多檔案呼叫。
+        ansible-playbook playbook/wsl/network/windows-connection.yml \
+          -i inventory/windows.ini
+
+        ansible-playbook playbook/wsl/network/hyper-v-activation.yml \
+          -i inventory/windows.ini
+
+        # --ask-become-pass：network.yml 的第一個 play 在 localhost 上動
         # ufw/mount/systemd（都要 become: true），跟 add-peer 同一個理由，
         # 本機的 sudo 不是 NOPASSWD 的話沒這個旗標會直接失敗。
         ansible-playbook playbook/wsl/network/network.yml \

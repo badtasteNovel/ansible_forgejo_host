@@ -60,7 +60,7 @@ tasks:
         # 本機 Windows）——連不上就直接擋下來、不進入後面的互動輸入（VM
         # IP、選 VM），不要問完一輪才在最後失敗，浪費你的時間。
         if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml），再跑 task add-peer" >&2
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task add-peer" >&2
           exit 1
         fi
 

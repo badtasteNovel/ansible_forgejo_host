@@ -13,8 +13,9 @@
 # 連線方式是 SSH（Windows 內建 OpenSSH Server），不是 WinRM/NTLM：WinRM
 # 一路踩了太多坑（NTLM loopback check 擋自己連自己、OpenSSL 3.x 預設關掉
 # NTLM 需要的 MD4、本機帳號空密碼被網路登入政策擋），改用這個專案本來就
-# 在用的 SSH 金鑰模式，見下面「SSH 金鑰」那段跟 hosts: windows 那個 play
-# 開頭的部署公鑰邏輯。
+# 在用的 SSH 金鑰模式——金鑰的產生/部署邏輯已經拉到同資料夾的
+# windows-connection.yml（task network:wsl 會先跑那支，確認連線真的通了，
+# 再跑 hyper-v-activation.yml，最後才跑這支），這裡只假設連線已經建立好。
 #
 # ---------- ip rule（WSL2 連 Windows 本機）----------
 #
@@ -42,14 +43,15 @@
 # 額外裝一支開機自動套用的 systemd service——跟 lg-laravel 的
 # wsl-agent-network.service 是獨立的兩支，不互相依賴、不互相覆蓋。
 #
-# ---------- SSH 金鑰 ----------
+# ---------- SSH 金鑰（已搬到 windows-connection.yml，這裡只是留一段指引）----------
 #
-# 在 localhost 這端產生一把連 Windows 專用的 SSH 金鑰對，放在 repo 根目錄
-# 的 keys/（不是 custom/generated/keys/，理由見 inventory/windows.ini 開頭
-# 說明）。公鑰要被部署到 Windows 的 administrators_authorized_keys（見
-# hosts: windows 那個 play 的開頭），因為 custom/.env 裡 WINDOWS_USERNAME
-# 是本機系統管理員帳號，OpenSSH 對管理員帳號強制走這個系統層的檔案，不是
-# 使用者自己的 .ssh/authorized_keys。
+# 連 Windows 用的 SSH 金鑰對的產生、公鑰部署到 Windows 的
+# administrators_authorized_keys（因為 custom/.env 裡 WINDOWS_USERNAME 是
+# 本機系統管理員帳號，OpenSSH 對管理員帳號強制走這個系統層的檔案，不是
+# 使用者自己的 .ssh/authorized_keys）、連線穩定性確認，這三件事現在都在
+# 同資料夾的 windows-connection.yml 裡，task network:wsl 會在跑這支之前
+# 先跑那支——這支 playbook 的所有 hosts: windows play 都假設那支已經成功
+# 跑過，SSH 連線已經建立好。
 #
 # ---------- firewall:agent（cilium VXLAN/health + WireGuard wgx）----------
 #
@@ -95,22 +97,8 @@
     ip_rule_fix_service_path: /etc/systemd/system/ansible-wsl-network-fix.service
     root_mount_shared_script_path: /usr/local/sbin/ansible-root-mount-shared.sh
     root_mount_shared_service_path: /etc/systemd/system/ansible-root-mount-shared.service
-    windows_ssh_key_path: "{{ playbook_dir }}/../../keys/ssh/windows_ed25519"
 
   tasks:
-    # ---------- SSH 金鑰 ----------
-
-    - name: '產生連 Windows 用的 SSH 金鑰對（若已存在則不重建）'
-      community.crypto.openssh_keypair:
-        path: "{{ windows_ssh_key_path }}"
-        type: ed25519
-        comment: "wsl2-to-windows"
-
-    - name: "讀取公鑰內容（給下面 hosts: windows 的 play 部署到 administrators_authorized_keys 用）"
-      ansible.builtin.slurp:
-        src: "{{ windows_ssh_key_path }}.pub"
-      register: windows_ssh_public_key_raw
-
     # ---------- ip rule ----------
 
     - name: '寫入 ip rule 修復腳本（固定路徑，systemd unit 跟手動執行都呼叫這支，邏輯只寫一次）'
@@ -163,7 +151,7 @@
         mode: "0644"
         content: |
           [Unit]
-          Description=修正 WSL2 mirrored networking 的 ip rule 順序，讓這個專案的 SSH(22) 連線能跨到本機 Windows（見 playbook/wsl/network.yml，跟 lg-laravel 的 wsl-agent-network.service 是獨立的兩支）
+          Description=修正 WSL2 mirrored networking 的 ip rule 順序，讓這個專案的 SSH(22) 連線能跨到本機 Windows（見 playbook/wsl/network/network.yml，跟 lg-laravel 的 wsl-agent-network.service 是獨立的兩支）
           After=network-online.target
           Wants=network-online.target
 
@@ -300,78 +288,16 @@
 
     - name: '載入 custom/.env（windows group 的連線帳密要靠這個先備好，見 custom/scripts/tasks/ansible/load_env.yml 開頭說明）'
       ansible.builtin.include_tasks:
-        file: "{{ playbook_dir }}/../../custom/scripts/tasks/ansible/load_env.yml"
+        file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/load_env.yml"
       vars:
-        dotenv_path: "{{ playbook_dir }}/../../custom/.env"
-
-- name: '部署 SSH 公鑰到 Windows，並確認 ip rule 修復後連線真的通了'
-  hosts: windows
-  gather_facts: false
-  tasks:
-    # 部署公鑰本身也是雞生蛋蛋生雞：這個 task 要先連得上 Windows 才能跑，
-    # 但公鑰還沒部署之前，金鑰認證本來就會失敗——靠 SSH 用戶端的標準行為
-    # 繞過去：inventory/group_vars/windows.yml 同時給了金鑰跟密碼，用戶端
-    # 會先試金鑰，失敗後自動退回密碼認證（Windows OpenSSH 預設開著
-    # PasswordAuthentication），這一步才連得上去。一旦這個 task 成功、公鑰
-    # 寫進 administrators_authorized_keys，之後每次連線金鑰認證就會直接
-    # 過，不會再用到密碼這條路——細節見 inventory/group_vars/windows.yml
-    # 開頭的說明。
-    #
-    # 原本這裡是下面五個 task 各自 register + until: is succeeded + retries:
-    # 10 + delay: 2，同一段防呆邏輯複製貼上五次——理由都寫著「第一次連線
-    # 剛好會踩到 sshd 服務剛啟用/剛改完防火牆規則，服務還沒完全穩定」，
-    # 這其實是「連線本身」不穩，不是這五個 win_* 操作各自會失敗，用
-    # ansible.builtin.wait_for_connection 在最前面一次性把連線等穩（這是
-    # Ansible 內建、專門處理「等遠端主機真的連得上」的 API，官方自己也是
-    # 拿來接在 win_reboot 之後用的同一個模組），比每個操作各自包一層
-    # retries 更準——等的是真正的病灶（連線還沒穩），不是每個操作各自去
-    # 猜「如果連線不穩，重試應該會過」。連線穩了之後，下面五個操作本身都
-    # 是一般的本機檔案/ACL 操作，沒有理由會因為暫時性問題失敗，不需要再
-    # 各自包一層 retries。timeout 拉長到 5 分鐘：wait_for_connection 只要
-    # 連線一通就會立刻回來，拉長 timeout 不影響正常情況的等待時間，只是
-    # 把「真的連不上」的判定門檻放寬，給 sshd/防火牆規則更多餘裕生效。
-    - name: '等 Windows 那端的 SSH 連線真的穩了（sshd 剛啟用/防火牆規則剛改完，不一定馬上就能連）'
-      ansible.builtin.wait_for_connection:
-        delay: 5
-        timeout: 300
-
-    - name: '確保 C:\ProgramData\ssh 存在'
-      ansible.windows.win_file:
-        path: C:\ProgramData\ssh
-        state: directory
-
-    - name: '把公鑰寫進 administrators_authorized_keys（content-based，內容沒變就不會重寫，idempotent）'
-      ansible.windows.win_copy:
-        content: "{{ (hostvars['localhost'].windows_ssh_public_key_raw.content | b64decode).strip() }}\n"
-        dest: C:\ProgramData\ssh\administrators_authorized_keys
-
-    - name: '關閉 administrators_authorized_keys 的 ACL 繼承（OpenSSH 嚴格檢查這個檔案的權限，繼承來的權限太寬鬆會被直接拒絕）'
-      ansible.windows.win_acl_inheritance:
-        path: C:\ProgramData\ssh\administrators_authorized_keys
-        state: absent
-        reorganize: false
-
-    - name: '只給 Administrators 完整權限'
-      ansible.windows.win_acl:
-        path: C:\ProgramData\ssh\administrators_authorized_keys
-        user: Administrators
-        rights: FullControl
-        type: allow
-        state: present
-
-    - name: '只給 SYSTEM 完整權限'
-      ansible.windows.win_acl:
-        path: C:\ProgramData\ssh\administrators_authorized_keys
-        user: SYSTEM
-        rights: FullControl
-        type: allow
-        state: present
-
-    - name: 'win_ping'
-      ansible.windows.win_ping:
+        dotenv_path: "{{ playbook_dir }}/../../../custom/.env"
 
 # ---------- Windows 端設定（照抄 firewall:agent 的 Windows 分支，原本因為 WSL
 # 的 UAC 限制只能印指令要人工貼，現在走 SSH 直接自動建立）----------
+#
+# SSH 公鑰部署/連線確認已經搬到同資料夾的 windows-connection.yml，
+# task network:wsl 會在這支之前先跑那支——下面每個 hosts: windows play
+# 都假設 SSH 連線已經建立好。
 
 - name: 'Windows 端的防火牆規則（cilium VXLAN/health + WireGuard wgx + Hyper-V VM 網路）'
   hosts: windows
@@ -472,19 +398,22 @@
 # （兩者都已經個別驗證過是對的），指向這個 mirrored loopback forwarding
 # 本身對 UDP 不可靠。
 #
-# 修法：不要讓 Windows 連 127.0.0.1，改連 Windows 自己「Loopback
-# Pseudo-Interface 1」上額外加的一個固定 IP——這張是 Windows 內建、
-# 每台機器開機就一定存在的虛擬迴圈介面（`route print`/`ipconfig /all`
-# 都能看到，TCP/IP 堆疊自己建立的，不是 Hyper-V/WSL2 的東西，也不是
-# 要另外裝硬體或驅動的 KM-TEST Loopback Adapter），不受實體網路狀態、
-# Hyper-V 功能開關影響，不需要 devcon/pnputil/Chocolatey 之類額外依賴
-# ——比前兩版（vEthernet 虛擬網卡額外 IP、KM-TEST Loopback Adapter）
-# 都更簡單。mirrored 模式會把 Windows 全部網卡（不只實體網卡）一併同步
-# 進 WSL2，所以 QEMU 的 hostfwd（綁 0.0.0.0，見 task range:deploy）本來
-# 就會一併監聽到這個新位址；Windows 連自己這張介面上的一個位址，完全
-# 不會經過那條有問題的 127.0.0.1 loopback forwarding 路徑，繞開問題，
-# 不是修好問題本身（原因還沒有100%查清楚，但不值得為了查清楚卡住整個
-# 流程，跟這個專案一路的做法一致）。
+# 修法：不要讓 Windows 連 127.0.0.1，改連 Windows 自己建立的一張獨立
+# 「內部虛擬交換器（Internal Virtual Switch）」上的固定 IP——
+# New-VMSwitch -SwitchType Internal 建立的 vEthernet 介面是一張真正的
+# NDIS 虛擬網卡（不是 TCP/IP 堆疊內部的 loopback pseudo-interface，那個
+# 已經實測失敗過，見下面「已驗證失敗」那段），mirrored 模式才會把它當成
+# 一張真正的網卡同步進 WSL2。選 Internal（不是 External/Private）：
+# 這張交換器只需要 Windows 主機自己連自己，不需要連實體網卡（Internal
+# 類型本身就不綁實體網卡），也不需要讓其他 VM 互連（那是 Private 的
+# 場景）。取自己的名字（WSL-Internal），不借用系統內建的 Default
+# Switch——Default Switch 的 IP 設定會被 HNS（Host Network Service）
+# 在特定情況下重置，自己建的交換器完全由這支 playbook 自己管理、不會被
+# 系統其他機制動到。這個機制需要完整的 Hyper-V 虛擬交換器管理服務
+# （New-VMSwitch 屬於 Hyper-V 的 PowerShell 模組），不是 WSL2 自己那個
+# 精簡版的 Virtual Machine Platform 就有的東西，所以要先跑同資料夾的
+# hyper-v-activation.yml 確認完整 Hyper-V 已經啟用（如果剛啟用，需要重開
+# 機後才能繼續，見那支檔案的說明）。
 #
 # -SkipAsSource $true：沒有這個旗標，Windows 在某些對外發送、沒有明確
 # 指定來源 IP 的連線（例如對區網的廣播）有機會誤選這個新位址當來源，
@@ -499,24 +428,31 @@
 # QEMU SLIRP 的 10.0.2.0/24）都不重疊；不管 WSL2 的 dnsTunneling 設定
 # 是 true 還是 false，都不會跟這個位址衝突，不需要為此另外寫檢查。
 #
-# New-NetIPAddress 本身是會持久化的設定（寫進網卡設定，不是像 ip rule
-# 那種每次 wsl --shutdown 就會還原的東西），但這裡還是額外裝一個開機
-# 時重跑一次的 Scheduled Task——跟上面 ip_rule_fix/root_mount_shared
-# 同一個谨慎心態：萬一哪次 Windows Update 重置了網路設定，開機時能自動
-# 補回來，不用重新手動跑一次這支 playbook 才會發現。
+# New-VMSwitch/New-NetIPAddress 本身都是會持久化的設定（寫進 Hyper-V/
+# 網卡設定，不是像 ip rule 那種每次 wsl --shutdown 就會還原的東西），
+# 但這裡還是額外裝一個開機時重跑一次的 Scheduled Task——跟上面
+# ip_rule_fix/root_mount_shared 同一個谨慎心態：萬一哪次 Windows Update
+# 重置了網路設定，開機時能自動補回來，不用重新手動跑一次這支 playbook
+# 才會發現。
 #
-# 未驗證：Loopback Pseudo-Interface 1 底下綁的這個額外 IP，在 mirrored
-# 模式下是不是真的會被同步進 WSL2——目前只確認這張介面本身一定存在，
-# 還沒有實機跑完整條鏈（建 IP → WSL2 看到同一個位址 → QEMU hostfwd
-# 聽到 → WireGuard 握手成功）驗證過，跟這個專案一路的誠實標準一致，
-# 第一次真的跑之前自己先核對。
+# 已驗證失敗：第一版（New-NetIPAddress 直接綁在既有實體網卡/vEthernet
+# (Default Switch) 上）、第二版（綁在 Windows 內建的 Loopback
+# Pseudo-Interface 1）都已經實機測過會失敗——第二版實測 Windows 端確實
+# 多了這個 IP，但 WSL2 的 `ip addr show lo` 完全沒有同步到，證實 TCP/IP
+# 堆疊內部的 loopback pseudo-interface 不是 mirrored 模式會同步的對象，
+# 才改成這個「自己建一張真正 NDIS 網卡」的版本。
+#
+# 未驗證：這個新版本（Internal VMSwitch 的 vEthernet 介面）在 mirrored
+# 模式下是不是真的會被同步進 WSL2——還沒有實機跑完整條鏈（建交換器+IP →
+# WSL2 看到同一個位址 → QEMU hostfwd 聽到 → WireGuard 握手成功）驗證過，
+# 跟這個專案一路的誠實標準一致，第一次真的跑之前自己先核對。
 
-- name: 'Windows 端固定一個額外 IP（靶場 WireGuard Endpoint 用，繞開 mirrored 模式對 UDP loopback forwarding 的已知限制）'
+- name: 'Windows 端建立獨立 Internal VMSwitch，固定一個額外 IP（靶場 WireGuard Endpoint 用，繞開 mirrored 模式對 UDP loopback forwarding 的已知限制）'
   hosts: windows
   gather_facts: false
   vars:
     range_wireguard_endpoint_ip: "10.254.254.1" # 跟 custom/scripts/tasks/go-task/range.yaml 的 add-peer task 傳進 vm_endpoint_ip 的那個值必須一致，兩邊各自硬寫同一個字面值，沒有共用變數的機制（同一個專案慣例，見其他地方 harbor_tgz_name 之類的說明）
-    range_fixed_ip_interface_alias: 'Loopback Pseudo-Interface 1' # Windows 內建、一定存在的虛擬迴圈介面，見上面的說明——不是要建立的新網卡，不需要 devcon/KM-TEST 驅動
+    range_fixed_ip_vmswitch_name: 'WSL-Internal' # 自己建的 Internal VMSwitch，不借用系統內建的 Default Switch，見上面的說明
     fixed_ip_script_path: 'C:\ProgramData\ansible-range-fixed-ip.ps1'
     fixed_ip_task_name: 'AnsibleRangeFixedIp'
   tasks:
@@ -530,22 +466,31 @@
         # parse 失敗（"missing terminator"/"missing closing '}'"）。
         content: |
           $fixedIp = '{{ range_wireguard_endpoint_ip }}'
-          $ifaceAlias = '{{ range_fixed_ip_interface_alias }}'
+          $switchName = '{{ range_fixed_ip_vmswitch_name }}'
+          $ifaceAlias = "vEthernet ($switchName)"
+
+          $switch = Get-VMSwitch -Name $switchName -ErrorAction SilentlyContinue
+          if ($switch) {
+            Write-Output "SWITCH_ALREADY_EXISTS"
+          } else {
+            New-VMSwitch -Name $switchName -SwitchType Internal | Out-Null
+            Write-Output "SWITCH_CREATED_NOW"
+          }
 
           $existing = Get-NetIPAddress -IPAddress $fixedIp -ErrorAction SilentlyContinue
           if ($existing) {
-            Write-Output "ALREADY_EXISTS"
+            Write-Output "IP_ALREADY_EXISTS"
             exit 0
           }
 
-          $iface = Get-NetIPInterface -InterfaceAlias $ifaceAlias -ErrorAction SilentlyContinue
+          $iface = Get-NetAdapter -Name $ifaceAlias -ErrorAction SilentlyContinue
           if (-not $iface) {
-            Write-Error "Interface '$ifaceAlias' not found (Windows built-in loopback interface should always exist -- name may differ on this machine, check with Get-NetIPInterface)"
+            Write-Error "Interface '$ifaceAlias' not found right after creating/confirming VMSwitch '$switchName' -- Hyper-V may not be fully enabled yet (see hyper-v-activation.yml)"
             exit 1
           }
 
           New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $ifaceAlias -SkipAsSource $true | Out-Null
-          Write-Output "CREATED_NOW"
+          Write-Output "IP_CREATED_NOW"
 
     - name: '立刻執行一次固定 IP 套用腳本'
       ansible.windows.win_shell: "powershell.exe -ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
@@ -556,7 +501,7 @@
       ansible.builtin.debug:
         msg: "{{ fixed_ip_result.stdout_lines }}"
 
-    - name: '註冊開機自動重跑這支腳本的 Scheduled Task（網卡被手動移除重建、或 Windows Update 重置網路設定時能自動補回來）'
+    - name: '註冊開機自動重跑這支腳本的 Scheduled Task（交換器/網卡被手動移除重建、或 Windows Update 重置網路設定時能自動補回來）'
       community.windows.win_scheduled_task:
         name: "{{ fixed_ip_task_name }}"
         actions:

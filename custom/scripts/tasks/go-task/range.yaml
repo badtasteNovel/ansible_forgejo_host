@@ -157,7 +157,7 @@ tasks:
         # 下，TCP 的 127.0.0.1 loopback forwarding（SSH 52222）沒問題，
         # 但 UDP（WireGuard 51820）從 Windows 連 127.0.0.1 一直握手失敗
         # ——金鑰、ufw 規則都個別驗證過是對的，問題在這條 UDP loopback
-        # forwarding 路徑本身。改成 playbook/wsl/network.yml 額外幫
+        # forwarding 路徑本身。改成 playbook/wsl/network/network.yml 額外幫
         # Windows 固定的那個位址（10.254.254.1，掛在 Windows 內建的
         # Loopback Pseudo-Interface 1 上，task network:wsl 建的，見該
         # 檔案的說明）——這個位址透過 mirrored networking 一樣會同步
@@ -165,7 +165,7 @@ tasks:
         # 位址完全不會經過有問題的 127.0.0.1 loopback forwarding，繞開
         # 問題。
         if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
           exit 1
         fi
 
