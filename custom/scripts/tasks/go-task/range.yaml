@@ -158,8 +158,9 @@ tasks:
         # 但 UDP（WireGuard 51820）從 Windows 連 127.0.0.1 一直握手失敗
         # ——金鑰、ufw 規則都個別驗證過是對的，問題在這條 UDP loopback
         # forwarding 路徑本身。改成 playbook/wsl/network.yml 額外幫
-        # Windows 固定的那個位址（10.255.255.1，task network:wsl 建的，
-        # 見該檔案的說明）——這個位址透過 mirrored networking 一樣會同步
+        # Windows 固定的那個位址（10.254.254.1，掛在 Windows 內建的
+        # Loopback Pseudo-Interface 1 上，task network:wsl 建的，見該
+        # 檔案的說明）——這個位址透過 mirrored networking 一樣會同步
         # 進 WSL2，QEMU 的 hostfwd 本來就綁 0.0.0.0，Windows 連自己這個
         # 位址完全不會經過有問題的 127.0.0.1 loopback forwarding，繞開
         # 問題。
@@ -187,7 +188,7 @@ tasks:
 
         ansible-playbook playbook/windows/add-peer.yml \
           -i inventory/windows.ini \
-          --extra-vars "vm_endpoint_ip=10.255.255.1" \
+          --extra-vars "vm_endpoint_ip=10.254.254.1" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "windows_peer_address=${windows_peer_address}" \
           --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \
