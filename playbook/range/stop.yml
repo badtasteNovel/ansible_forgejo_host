@@ -14,10 +14,10 @@
 # 硬寫同一個公式是同一個理由）。
 #
 # 不靠 pidfile 本身判斷死活（實測撞過讀出來是空的，原因還沒查清楚），
-# 改成直接查 hostfwd 的這幾個固定 port（52222=SSH、51820=wg-cluster、
-# 51821=wg-basic，都跟 vm_name 無關）目前實際綁定在哪個 pid 上
-# （ss 的 -p）：不管占著的是什麼名字、是不是這次的 vm_name，誰占著
-# 這幾個 port，就清掉誰。
+# 改成直接查這幾個固定 port（52222=SSH、51820=wg-cluster、51821=
+# wg-basic、5900=QEMU 自己的 VNC，都跟 vm_name 無關）目前實際綁定在
+# 哪個 pid 上（ss 的 -p）：不管占著的是什麼名字、是不是這次的
+# vm_name，誰占著這幾個 port，就清掉誰。
 #
 # 呼叫端要帶一個 extra-var：vm_name——task range:stop 會從
 # /tmp/range-vm-name 讀出來傳進來（跟 task range:deploy 同一個慣例）。
@@ -34,16 +34,17 @@
     # 同名變數的說明。
     passt_socket_path: "{{ run_dir }}/passt.sock"
     passt_pidfile: "{{ run_dir }}/passt.pid"
-    # 跟 playbook/range/deploy.yml 裡那個同名變數完全一樣（包含改用 passt
-    # 之後 QEMU 自己不再綁定這幾個固定 port、理論上可能變成抓不到的孤兒
-    # 這個邊角情況——刻意不處理，見 deploy.yml 自己的說明）——這一行刻意
+    # 跟 playbook/range/deploy.yml 裡那個同名變數完全一樣（包含 5900
+    # VNC port 也列進檢查清單——改用 passt 之後 QEMU 自己不再綁定
+    # 52222/51820/51821，實機真的撞過「上一輪 QEMU 沒被清掉，卡住下一輪
+    # QEMU 要綁的 VNC port」，見 deploy.yml 自己的完整說明）——這一行刻意
     # 全部維持同一個縮排，不要用額外空格去對齊 "(ss"：YAML 的 folded
     # scalar（>-）只有連續行縮排完全一致才會把換行折成空白，縮排多一格
     # 的續行會被當成 more-indented line、保留原本的換行符，曾經踩過這個
     # 雷（渲染出來的字串中間夾了一個真正的換行，讓 `| grep ...` 變成
     # 單獨一行、開頭是裸的 `|`，被 /bin/sh 判定語法錯誤）。
     find_stale_pids_cmd: >-
-      (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/';
+      (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/ || $4 ~ /:5900$/';
       ss -H -ulnp 2>/dev/null | awk '$4 ~ /:51820$/ || $4 ~ /:51821$/')
       | grep -oP 'pid=\K[0-9]+' | sort -u
   tasks:
@@ -67,7 +68,7 @@
 
     - name: '目前沒有任何靶場 QEMU process 在跑的提示'
       ansible.builtin.debug:
-        msg: '沒有偵測到任何還在跑的靶場 QEMU process（port 52222/51820/51821 都是空的），什麼都不用做。'
+        msg: '沒有偵測到任何還在跑的靶場 QEMU process（port 52222/51820/51821/5900 都是空的），什麼都不用做。'
       when: stale_pids_before.stdout_lines | length == 0
 
     - name: 'SIGTERM 停掉'
