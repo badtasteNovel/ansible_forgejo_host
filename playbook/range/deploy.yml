@@ -246,14 +246,26 @@
     # 同一個值現在也被 day0 自己的 SLIRP 建置沿用，見 day0.yml 的說明）
     # 規則一個字都不用改，VM 側
     # 完全不受影響，只有這裡的網路後端換了。
-    - name: '用 passt 起網路後端（取代 -netdev user/SLIRP，見上面的說明）'
+    #
+    # -t/-u 都加了 127.0.0.1/ 這個位址前綴（實測驗證過：passt 支援把
+    # 位址寫一次、後面用逗號接多個 port，每個都會綁到同一個位址，不用
+    # 每個 port 各自重複寫一次位址）——沒有這個前綴，passt 預設跟原本
+    # SLIRP 的 hostfwd 一樣綁萬用位址（0.0.0.0），WSL2 mirrored
+    # networking 底下，這代表同一個區網上的其他機器（不只是 Windows
+    # 自己）只要 Windows 防火牆開個洞，也能直接連到這幾個 port——這個
+    # 靶場刻意只給原生 Windows 用，不想讓區網其他機器連得到，所以明確
+    # 只綁 127.0.0.1：WSL2 mirrored networking 共享的是「loopback 位址」
+    # 本身（跟 hostfwd/passt 是不是綁萬用位址無關），所以 Windows 經由
+    # 127.0.0.1 連過來的路徑完全不受影響，只有「綁在其他網卡上因此被
+    # 區網看得到」這一塊被收掉。
+    - name: '用 passt 起網路後端（取代 -netdev user/SLIRP，見上面的說明；-t/-u 只綁 127.0.0.1，不讓區網其他機器連到）'
       ansible.builtin.command: >
         passt
         --socket {{ passt_socket_path }}
         --pid {{ passt_pidfile }}
         -a 10.0.2.15 -n 24 -g 10.0.2.2
-        -t 52222
-        -u {{ passt_udp_ports }}
+        -t 127.0.0.1/52222
+        -u 127.0.0.1/{{ passt_udp_ports }}
 
     - name: '等 passt 的 socket 真的落地（passt 回報初始化完成才會 fork 到背景，但 socket 建立跟它真的回傳之間可能有極短的時間差，QEMU 連線時 socket 還沒就位會直接失敗）'
       ansible.builtin.wait_for:
