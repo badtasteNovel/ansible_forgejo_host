@@ -53,6 +53,23 @@ echo 'rustfs ALL=({{ forgejo_user }}) NOPASSWD: /srv/scripts/jobs/backups/forgej
 echo 'rustfs ALL=(root) NOPASSWD: /usr/local/bin/nas-clone' >> /etc/sudoers.d/rustfs-backup
 chmod 440 /etc/sudoers.d/rustfs-backup
 
+### /srv/scripts/encode、/srv/scripts/decode——這兩個資料夾本質上就是
+### OpenBao 的管理工具，理所當然該由 openbao 這個使用者擁有，不是
+### root:root。實機撞到的真實症狀：forgejo-install.yml 用
+### sudo -u {{ openbao_user }} /srv/scripts/encode/openbao.sh ... 呼叫，
+### sudo 的授權本身沒問題（ansible-runner ALL=(%podman-svc)、openbao 是
+### podman-svc 成員），但 sudo 把身份真的換成 openbao 之後，核心檢查
+### 檔案權限看到的是 root:root 0700，openbao 連「踏進」/srv/scripts/
+### encode 都做不到，execve() 直接 "Permission denied"——這跟 sudoers
+### 授權範圍無關，sudoers 只管「能不能切換身份」，不管「切換過去那個
+### 身份能不能摸到檔案」。只改擁有者，不改權限位：這兩個資料夾在
+### day1.deb payload 裡的 mode 本來就是 0700（debian.yml 那個整包
+### /srv/ 複製任務的說明有提到，owner 本來就有 rwx），改成 openbao 擁有
+### 之後，這組既有的 owner rwx 直接套用在 openbao 身上，不需要額外
+### chmod。要等這裡（openbao 這個名字在目標機器上才能解析）才能做，
+### 不能在打包時就 chown by name。
+chown -R {{ openbao_user }}:{{ openbao_user }} /srv/scripts/encode /srv/scripts/decode
+
 ### /srv 底下的擁有者/權限——day-0 已經把 /srv 本身跟 /srv/init 設好了
 ### （chgrp podman-svc /srv、chmod 710）。這幾個 day-1 子目錄
 ### （harbor-installer-cache/forgejo/podman-svc/images/ci-daemon/
