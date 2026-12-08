@@ -76,7 +76,7 @@
   gather_facts: false
 
   vars_files:
-    # 這三份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # 這幾份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
     # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
     # 檔案。nas_host/nas_username/nas_password（rustfs.yaml 裡用
@@ -90,6 +90,7 @@
     - /srv/ansible/var/rustfs.yaml
     - /srv/ansible/var/images.yaml # rustfs_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
+    - /srv/ansible/var/forgejo.yaml # forgejo_user——forgejo-volume-sync.service 的 ExecStart 要用（這支 service 整個是在備份 Forgejo 的 volume，本來就得知道 Forgejo 那邊的身份）
 
   vars:
     rustfs_s3_port: 9000 # S3 API，寫死常數——跟 caddy_proxy_internal_port 待遇一樣，查官方文件得到的標準埠，不是每台 VM 不一樣的東西
