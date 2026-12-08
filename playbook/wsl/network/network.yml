@@ -42,19 +42,28 @@
 # lg-laravel 的 wsl-agent-network.service 是獨立的兩支，不互相依賴、不
 # 互相覆蓋。
 #
-# 目前有兩條例外規則，方向刻意不一樣，不要混著套同一個模板：
+# 目前有兩條例外規則，判斷準則不太一樣：
 #   - SSH（22，原本 WinRM 時期是 5985，換成 SSH 之後連線用的 port 變了，
 #     這裡要跟著改，不然這條例外規則對新的連線方式沒有作用）：WSL2 是
 #     「連過去」的那一端，固定的是目的地埠，所以用 `to 127.0.0.1
 #     ipproto tcp dport 22`。
 #   - WireGuard（51820/51821，task range:deploy 用 passt 當網路後端，
 #     見 playbook/range/deploy.yml 的說明）：WSL2／passt 是「回覆」的
-#     那一端，固定的是來源埠（passt 自己監聽的那個埠），目的地埠是
-#     Windows 那端隨機挑的 ephemeral port、每次連線都不一樣，不能拿來
-#     當比對條件，所以用 `from 127.0.0.1 ipproto udp sport 51820`（跟
-#     51821）。實機 tcpdump 抓到的真實症狀：passt 把 guest 的 WireGuard
-#     Response 封包轉送回 127.0.0.1 之後，這個回覆只出現在 WSL2 自己的
-#     `lo` 介面上（被 blanket 規則導去 local table，在 WSL2 自己的
+#     那一端，目的地埠是 Windows 那端隨機挑的 ephemeral port、每次連線
+#     都不一樣，固定的是來源埠（passt 自己監聽的那個埠）。第一版寫的是
+#     `from 127.0.0.1 ipproto udp sport 51820`——實機測試發現完全沒用，
+#     套用之後行為沒有任何改變，回覆封包還是卡在 `lo`：passt 監聽的是
+#     萬用位址（0.0.0.0），不是明確綁 127.0.0.1，核心要「決定用哪個本機
+#     位址當來源」這件事本身就是路由查詢的一部分結果——在真正查
+#     `ip rule` 的那一刻，`from 127.0.0.1` 這個條件還沒被決定出來，等於
+#     拿一個要靠路由查詢才能決定的值去當查路由用的比對條件，自己矛盾。
+#     改成跟 SSH 規則同一個模式，比對目的地（`to 127.0.0.1`，這個值
+#     永遠提早就知道，不受路由決策影響）+ 來源埠（`sport 51820`，這是
+#     socket 綁定時就固定的屬性，也不受路由決策影響）：
+#     `to 127.0.0.1 ipproto udp sport 51820`。這才是真正可行的版本。
+#     實機 tcpdump 抓到的真實症狀：passt 把 guest 的 WireGuard Response
+#     封包轉送回 127.0.0.1 之後，這個回覆只出現在 WSL2 自己的 `lo`
+#     介面上（被 blanket 規則導去 local table，在 WSL2 自己的
 #     namespace 裡就地消化掉了），從來沒有真的送到 `loopback0`（mirrored
 #     networking 橋接回 Windows 的那個介面）——跟這條 SSH 的例外規則
 #     要解的根本問題完全一樣，只是方向相反。
@@ -132,8 +141,8 @@
           BLANKET_RULE="to 127.0.0.0/8 lookup local"
           EXCEPTION_RULES=(
             "to 127.0.0.1 ipproto tcp dport 22 lookup 127"
-            "from 127.0.0.1 ipproto udp sport 51820 lookup 127"
-            "from 127.0.0.1 ipproto udp sport 51821 lookup 127"
+            "to 127.0.0.1 ipproto udp sport 51820 lookup 127"
+            "to 127.0.0.1 ipproto udp sport 51821 lookup 127"
           )
 
           RULES=$(ip rule show)
