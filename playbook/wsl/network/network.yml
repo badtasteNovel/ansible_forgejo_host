@@ -31,17 +31,33 @@
 # refused、Windows 本機自己連完全沒問題）確認是這個根因，不是連線方式的
 # 設定、不是 Windows Firewall per-app 規則的問題。
 #
-# 解法：在 blanket 規則之前，插一條更精確的例外規則，只把「目的地剛好是
-# 127.0.0.1、剛好是 TCP、剛好是 port 22（SSH，原本 WinRM 時期是 5985，
-# 換成 SSH 之後連線用的 port 變了，這裡要跟著改，不然這個例外規則對新的
-# 連線方式沒有作用）」這個三元組改查 table 127（連去 Windows），其他所有
-# 127.0.0.0/8 流量完全不受影響——跟 lg-laravel 那邊真正在用的 ip rule 完全
-# 不衝突，各自管各自的範圍。`ip rule` 在同一個 priority 下是按插入順序
-# 比對，這個版本的 `ip` 不吃負數 priority，沒辦法插隊，所以用「刪掉
-# blanket 規則 → 先插例外規則 → 再插回 blanket 規則」的順序來保證例外
-# 規則排在前面。這個修正不會持久化（reboot/wsl --shutdown 會還原），所以
-# 額外裝一支開機自動套用的 systemd service——跟 lg-laravel 的
-# wsl-agent-network.service 是獨立的兩支，不互相依賴、不互相覆蓋。
+# 解法：在 blanket 規則之前，插更精確的例外規則，把「目的地/來源剛好是
+# 127.0.0.1、剛好是某個固定協定+埠」這個三元組改查 table 127（連去
+# Windows），其他所有 127.0.0.0/8 流量完全不受影響——跟 lg-laravel 那邊
+# 真正在用的 ip rule 完全不衝突，各自管各自的範圍。`ip rule` 在同一個
+# priority 下是按插入順序比對，這個版本的 `ip` 不吃負數 priority，沒辦法
+# 插隊，所以用「刪掉 blanket 規則 → 先插所有例外規則 → 再插回 blanket
+# 規則」的順序來保證例外規則排在前面。這個修正不會持久化（reboot/wsl
+# --shutdown 會還原），所以額外裝一支開機自動套用的 systemd service——跟
+# lg-laravel 的 wsl-agent-network.service 是獨立的兩支，不互相依賴、不
+# 互相覆蓋。
+#
+# 目前有兩條例外規則，方向刻意不一樣，不要混著套同一個模板：
+#   - SSH（22，原本 WinRM 時期是 5985，換成 SSH 之後連線用的 port 變了，
+#     這裡要跟著改，不然這條例外規則對新的連線方式沒有作用）：WSL2 是
+#     「連過去」的那一端，固定的是目的地埠，所以用 `to 127.0.0.1
+#     ipproto tcp dport 22`。
+#   - WireGuard（51820/51821，task range:deploy 用 passt 當網路後端，
+#     見 playbook/range/deploy.yml 的說明）：WSL2／passt 是「回覆」的
+#     那一端，固定的是來源埠（passt 自己監聽的那個埠），目的地埠是
+#     Windows 那端隨機挑的 ephemeral port、每次連線都不一樣，不能拿來
+#     當比對條件，所以用 `from 127.0.0.1 ipproto udp sport 51820`（跟
+#     51821）。實機 tcpdump 抓到的真實症狀：passt 把 guest 的 WireGuard
+#     Response 封包轉送回 127.0.0.1 之後，這個回覆只出現在 WSL2 自己的
+#     `lo` 介面上（被 blanket 規則導去 local table，在 WSL2 自己的
+#     namespace 裡就地消化掉了），從來沒有真的送到 `loopback0`（mirrored
+#     networking 橋接回 Windows 的那個介面）——跟這條 SSH 的例外規則
+#     要解的根本問題完全一樣，只是方向相反。
 #
 # ---------- SSH 金鑰（已搬到 windows-connection.yml，這裡只是留一段指引）----------
 #
@@ -114,25 +130,45 @@
           # Ansible 複製到這個固定路徑，開機時 systemd 會自動重跑一次，確保
           # wsl --shutdown / 重開機之後，例外規則還是排在 blanket 規則前面。
           BLANKET_RULE="to 127.0.0.0/8 lookup local"
-          EXCEPTION_RULE="to 127.0.0.1 ipproto tcp dport 22 lookup 127"
+          EXCEPTION_RULES=(
+            "to 127.0.0.1 ipproto tcp dport 22 lookup 127"
+            "from 127.0.0.1 ipproto udp sport 51820 lookup 127"
+            "from 127.0.0.1 ipproto udp sport 51821 lookup 127"
+          )
 
           RULES=$(ip rule show)
-          EXCEPTION_POS=$(printf '%s\n' "$RULES" | grep -n "$EXCEPTION_RULE" | head -1 | cut -d: -f1 || true)
           BLANKET_POS=$(printf '%s\n' "$RULES" | grep -n "$BLANKET_RULE" | head -1 | cut -d: -f1 || true)
 
-          if [ -n "$EXCEPTION_POS" ] && [ -n "$BLANKET_POS" ] && [ "$EXCEPTION_POS" -lt "$BLANKET_POS" ]; then
-            echo "ℹ️ ip rule 已經是目標狀態（SSH 例外規則排在 blanket 規則之前），跳過"
+          ALL_OK=1
+          if [ -z "$BLANKET_POS" ]; then
+            ALL_OK=0
+          else
+            for RULE in "${EXCEPTION_RULES[@]}"; do
+              POS=$(printf '%s\n' "$RULES" | grep -n "$RULE" | head -1 | cut -d: -f1 || true)
+              if [ -z "$POS" ] || [ "$POS" -ge "$BLANKET_POS" ]; then
+                ALL_OK=0
+                break
+              fi
+            done
+          fi
+
+          if [ "$ALL_OK" -eq 1 ]; then
+            echo "ℹ️ ip rule 已經是目標狀態（所有例外規則都排在 blanket 規則之前），跳過"
             exit 0
           fi
 
-          # 不管目前是哪種狀態（blanket 不存在、例外規則不存在、順序顛倒），
-          # 統一用「先清掉兩條、再照正確順序插回去」來處理，比針對每種狀態
-          # 寫對應的修法簡單、也比較不容易漏掉邊界情況。
+          # 不管目前是哪種狀態（blanket 不存在、某條例外規則不存在、順序
+          # 顛倒），統一用「先把全部清掉、再照正確順序插回去」來處理，比
+          # 針對每種狀態寫對應的修法簡單、也比較不容易漏掉邊界情況。
           ip rule del pref 0 $BLANKET_RULE 2>/dev/null || true
-          ip rule del pref 0 $EXCEPTION_RULE 2>/dev/null || true
-          ip rule add pref 0 $EXCEPTION_RULE
+          for RULE in "${EXCEPTION_RULES[@]}"; do
+            ip rule del pref 0 $RULE 2>/dev/null || true
+          done
+          for RULE in "${EXCEPTION_RULES[@]}"; do
+            ip rule add pref 0 $RULE
+          done
           ip rule add pref 0 $BLANKET_RULE
-          echo "✅ 已修正 ip rule 順序：SSH(22) 例外規則排在 127.0.0.0/8 → local 之前"
+          echo "✅ 已修正 ip rule 順序：SSH(22)/WireGuard(51820/51821) 例外規則排在 127.0.0.0/8 → local 之前"
 
     - name: '立刻執行一次 ip rule 修復腳本'
       become: true
@@ -151,7 +187,7 @@
         mode: "0644"
         content: |
           [Unit]
-          Description=修正 WSL2 mirrored networking 的 ip rule 順序，讓這個專案的 SSH(22) 連線能跨到本機 Windows（見 playbook/wsl/network/network.yml，跟 lg-laravel 的 wsl-agent-network.service 是獨立的兩支）
+          Description=修正 WSL2 mirrored networking 的 ip rule 順序，讓這個專案的 SSH(22)/WireGuard(51820/51821) 連線能跨到本機 Windows（見 playbook/wsl/network/network.yml，跟 lg-laravel 的 wsl-agent-network.service 是獨立的兩支）
           After=network-online.target
           Wants=network-online.target
 
