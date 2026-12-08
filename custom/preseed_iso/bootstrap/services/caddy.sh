@@ -28,8 +28,15 @@ source /srv/ansible/config.sh
 # registries.conf.d mirror 設定這時候都還不存在），不是可以修的 bug，是
 # 裝機順序本身決定的——只有 harbor_finalize 之後才裝的 Forgejo 這類服務，
 # 才真的吃得到 pull-through cache。
-echo "==> 開始安裝 caddy-proxy（ansible-navigator run caddy-proxy-install.yml）..." >&2
-run_navigator "$CADDY_PROXY_PLAYBOOK"
+if [ -f "$CADDY_PROXY_PLAYBOOK" ]; then
+  echo "==> 開始安裝 caddy-proxy（ansible-navigator run caddy-proxy-install.yml）..." >&2
+  run_navigator "$CADDY_PROXY_PLAYBOOK"
+else
+  # $CADDY_PROXY_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——
+  # 不存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+  # 跟 harbor.sh 的 harbor_install() 同一個理由。
+  echo "==> $CADDY_PROXY_PLAYBOOK 已經不存在（上次已經成功裝過 caddy-proxy），跳過重裝..." >&2
+fi
 
 # 獨立的健康檢查，跟 harbor.sh 的 harbor_healthcheck() 同一個理由——這支
 # playbook 本身已經有 wait_for 那個 task 在等 TCP port 通（見

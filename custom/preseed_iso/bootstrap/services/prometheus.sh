@@ -16,9 +16,17 @@ source /srv/ansible/config.sh
 # （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
-echo "==> 開始安裝 Prometheus（ansible-navigator run prometheus-install.yml）..." >&2
-run_navigator "$PROMETHEUS_PLAYBOOK"
+if [ -f "$PROMETHEUS_PLAYBOOK" ]; then
+  echo "==> 開始安裝 Prometheus（ansible-navigator run prometheus-install.yml）..." >&2
+  run_navigator "$PROMETHEUS_PLAYBOOK"
+else
+  # $PROMETHEUS_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——
+  # 不存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+  # 跟 harbor.sh 的 harbor_install() 同一個理由。
+  echo "==> $PROMETHEUS_PLAYBOOK 已經不存在（上次已經成功裝過 Prometheus），跳過重裝..." >&2
+fi
 
 # 沒有另外的獨立健康檢查——prometheus-install.yml 自己那個 wait_for 已經
 # delegate_to: ansible_runner_host 量測過 TCP 狀態，跟 rustfs.sh/ci-daemon.sh
-# 同一個理由，這裡不用再交叉驗證一次。
+# 同一個理由，這裡不用再交叉驗證一次；裝過就跳過重裝這件事本身也不額外
+# 驗證服務現在是不是真的活著，交給 playbook 自己的 wait_for 把關。

@@ -320,3 +320,16 @@
           - "Caddy 反代已就緒，監聽 {{ caddy_proxy_https_port }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2 的 ufw/nat 規則）"
           - "打 http://<hostname> 會被 force-https 導去 https（sites.d/force-https.caddy）"
           - "目前代理的服務數量：{{ caddy_proxy_site_files.files | length }}（每多裝一個服務，這裡會多一個 site 設定，force-https.caddy/catch-all.caddy 這兩個固定存在的也算在內）"
+
+    # 只刪 caddy-proxy-install.yml 自己——跟 harbor-install.yml 同一個理由
+    # （見那支檔案結尾同名 task 的說明）：caddy.sh 用這個檔案還存不存在
+    # 判斷「要不要重裝」，不存在就代表上一輪已經成功裝過，直接跳過
+    # run_navigator。這支檔案原本沒有這個 task（8 支 install playbook
+    # 裡唯一缺的一支），導致 caddy.sh 從頭到尾都無條件呼叫
+    # run_navigator，apply.sh 重跑時只要 caddy-proxy 已經裝過，一樣會
+    # 重跑一次完整安裝——不是致命錯誤（整支 playbook 本身是幂等的），但
+    # 跟其他 7 支「裝過就跳過」的行為不一致，這裡補上讓 8 支一致。
+    - name: '刪掉 caddy-proxy-install.yml（playbook 自己——apply.sh 用這個檔案還在不在判斷「要不要重裝」，見 caddy.sh 的說明）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/caddy-proxy-install.yml
+        state: absent

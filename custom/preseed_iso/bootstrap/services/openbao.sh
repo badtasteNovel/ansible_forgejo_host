@@ -20,9 +20,19 @@ source /srv/ansible/config.sh
 # openbao-install.yml 自己的 vars_files 讀 /srv/ansible/var/harbor.yaml
 # 就直接拿到，這支腳本不用再自己 grep/傳任何東西。
 
-echo "==> 開始安裝 OpenBao（ansible-navigator run openbao-install.yml）..." >&2
-run_navigator "$OPENBAO_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"
+if [ -f "$OPENBAO_PLAYBOOK" ]; then
+  echo "==> 開始安裝 OpenBao（ansible-navigator run openbao-install.yml）..." >&2
+  run_navigator "$OPENBAO_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"
+else
+  # $OPENBAO_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——
+  # 不存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+  # 跟 harbor.sh 的 harbor_install() 同一個理由。
+  echo "==> $OPENBAO_PLAYBOOK 已經不存在（上次已經成功裝過 OpenBao），跳過重裝..." >&2
+fi
 
 # 沒有另外的獨立健康檢查——openbao-install.yml 自己那個 wait_for 已經
 # delegate_to: ansible_runner_host 量測過 TCP 狀態，跟 rustfs.sh/
-# ci-daemon.sh 同一個理由，這裡不用再交叉驗證一次。
+# ci-daemon.sh 同一個理由，這裡不用再交叉驗證一次；裝過就跳過重裝這件事
+# 本身也不額外驗證服務現在是不是真的活著——playbook 自己的 wait_for 已經
+# 把關過，不交給外部輪詢重複確認（跟 harbor.sh/caddy.sh 的獨立健康檢查
+# 不同調，是刻意的選擇，不是遺漏）。

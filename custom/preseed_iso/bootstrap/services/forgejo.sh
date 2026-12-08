@@ -30,5 +30,14 @@ forgejo_db_image=$(yq '.forgejo_db_image' /srv/ansible/var/images.yaml)
 pull_and_save_via_harbor "$forgejo_image" /srv/podman-svc/images/forgejo.tar
 pull_and_save_via_harbor "$forgejo_db_image" /srv/podman-svc/images/forgejo-db.tar
 
-echo "==> 開始在本機安裝 Forgejo（ansible-navigator run forgejo-install.yml）..." >&2
-run_navigator "$FORGEJO_PLAYBOOK" --extra-vars "forgejo_hostname=$FORGEJO_HOSTNAME"
+if [ -f "$FORGEJO_PLAYBOOK" ]; then
+  echo "==> 開始在本機安裝 Forgejo（ansible-navigator run forgejo-install.yml）..." >&2
+  run_navigator "$FORGEJO_PLAYBOOK" --extra-vars "forgejo_hostname=$FORGEJO_HOSTNAME"
+else
+  # $FORGEJO_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——不
+  # 存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+  # 跟 harbor.sh 的 harbor_install() 同一個理由；裝過就跳過重裝這件事
+  # 本身不額外驗證 Forgejo 現在是不是真的活著——它自己那個 wait_for
+  # 已經把關過，不交給外部輪詢重複確認。
+  echo "==> $FORGEJO_PLAYBOOK 已經不存在（上次已經成功裝過 Forgejo），跳過重裝..." >&2
+fi

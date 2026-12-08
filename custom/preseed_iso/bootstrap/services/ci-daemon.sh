@@ -26,9 +26,18 @@ source /srv/ansible/config.sh
 # 見 openbao-install.yml/var/openbao.yaml 開頭的說明），跟 openbao.sh 自己
 # 傳這個值的理由一致。
 
-echo "==> 開始安裝 ci-daemon（ansible-navigator run ci-daemon-install.yml）..." >&2
-run_navigator "$CI_DAEMON_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"
+if [ -f "$CI_DAEMON_PLAYBOOK" ]; then
+  echo "==> 開始安裝 ci-daemon（ansible-navigator run ci-daemon-install.yml）..." >&2
+  run_navigator "$CI_DAEMON_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"
+else
+  # $CI_DAEMON_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——
+  # 不存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+  # 跟 harbor.sh 的 harbor_install() 同一個理由。
+  echo "==> $CI_DAEMON_PLAYBOOK 已經不存在（上次已經成功裝過 ci-daemon），跳過重裝..." >&2
+fi
 
 # 沒有另外的獨立健康檢查——ci-daemon-install.yml 自己那個 wait_for 已經
 # delegate_to: ansible_runner_host 量測過 buildkitd 的 TCP 狀態，跟
-# rustfs.sh 同一個理由，這裡不用再交叉驗證一次。
+# rustfs.sh 同一個理由，這裡不用再交叉驗證一次；裝過就跳過重裝這件事
+# 本身也不額外驗證服務現在是不是真的活著，交給 playbook 自己的 wait_for
+# 把關。

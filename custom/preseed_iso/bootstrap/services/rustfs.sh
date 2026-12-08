@@ -16,10 +16,18 @@ source /srv/ansible/config.sh
 # （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
-echo "==> 開始安裝 RustFS（ansible-navigator run rustfs-install.yml）..." >&2
-run_navigator "$RUSTFS_PLAYBOOK" --extra-vars "rustfs_hostname=$RUSTFS_HOSTNAME"
+if [ -f "$RUSTFS_PLAYBOOK" ]; then
+  echo "==> 開始安裝 RustFS（ansible-navigator run rustfs-install.yml）..." >&2
+  run_navigator "$RUSTFS_PLAYBOOK" --extra-vars "rustfs_hostname=$RUSTFS_HOSTNAME"
+else
+  # $RUSTFS_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——不
+  # 存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
+  # 跟 harbor.sh 的 harbor_install() 同一個理由。
+  echo "==> $RUSTFS_PLAYBOOK 已經不存在（上次已經成功裝過 RustFS），跳過重裝..." >&2
+fi
 
 # 沒有另外的獨立健康檢查（不像 caddy.sh 的 caddy_healthcheck()）——
 # rustfs-install.yml 自己那個 wait_for 已經 delegate_to: ansible_runner_host
 # 量測過兩個埠的 TCP 狀態，RustFS 現在也沒有像 caddy-proxy 那樣經過 TLS/
-# SNI 的額外失敗模式需要再交叉驗證一次。
+# SNI 的額外失敗模式需要再交叉驗證一次；裝過就跳過重裝這件事本身也不
+# 額外驗證服務現在是不是真的活著，交給 playbook 自己的 wait_for 把關。
