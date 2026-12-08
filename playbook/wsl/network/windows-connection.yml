@@ -2,10 +2,12 @@
 # 從 network.yml 拉出來的獨立檔案——SSH 金鑰的產生/部署、連線穩定性
 # 確認，原本跟 ip rule 修復、k3s 掛載/防火牆設定擠在同一個 ansible-playbook
 # 流程裡，現在拆開單獨跑。task network:wsl 會先跑這支，確認「Windows 這端
-# 的 SSH 連線真的建立起來了」，再跑 hyper-v-activation.yml，最後才跑
-# network.yml——順序本身就是目的：後面兩支都要能連得上 Windows 才能做事，
-# 先在這裡把連線這件事單獨驗證過，比三件事混在一起、連線一旦有問題卻要從
-# 一堆 Hyper-V/防火牆的錯誤訊息裡回頭猜是不是連線問題好除錯。
+# 的 SSH 連線真的建立起來了」，才跑 network.yml——順序本身就是目的：
+# 後面那支要能連得上 Windows 才能做事，先在這裡把連線這件事單獨驗證過，
+# 比兩件事混在一起、連線一旦有問題卻要從一堆防火牆的錯誤訊息裡回頭猜是不
+# 是連線問題好除錯。（原本還有第三支 hyper-v-activation.yml 夾在中間，
+# 已經刪掉——它只為了幫一個現在已經移除的 Windows 固定 IP 機制啟用完整
+# Hyper-V，見 network.yml 自己的說明。）
 #
 # 自成一個檔案（跟 playbook/windows/add-peer.yml 同一個模式）：開頭自己的
 # hosts: localhost play 重新產生/讀取 SSH 金鑰 + 載入 .env（inventory/

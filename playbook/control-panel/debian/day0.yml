@@ -103,7 +103,7 @@
         mode: "0700"
       tags: [prepare]
 
-    - name: '渲染 srv/init/firewall-day0.sh——只套用安全預設值（is_basic_host=false、is_dev=false，也就是「沒有任何 day-1 服務特別開洞、SSH 只認 WireGuard」這組最嚴格的基準線），不是哪台真正的 VM 最終會用的那組規則。Stage 2 知道這台 VM 真正的 is_basic_host/is_dev 之後，會用同一份 firewall-day0.sh.j2 重新渲染一次完整內容，透過 Packer 的 file provisioner 覆寫這個檔案、再 systemctl restart firewall-day0.service 套用——這個 unit 故意沒有舊版 preseed.cfg.j2 那套 ConditionPathExists/.done 一次性標記（見下面該 unit 定義自己的說明），所以可以重複執行，Stage 2 覆寫之後重啟一次就會變成最終正確的規則，day-0 建置期間跑的這一次只是先讓 ufw 有個基準線保護，不是最終答案。range_qemu_slirp_gateway 一定要帶（不是 is_dev 才要）：day0 自己的建置也是透過 QEMU/Packer 用 SLIRP 開機跑的，這份「安全基準值」如果沒有這條規則，套用之後會連 Packer 自己輪詢 done 檔案用的 SSH 連線都一併擋死——真的在實機上撞過這個 bug（build 卡住、永遠不會自動 poweroff），見 firewall-day0.sh.j2 自己的說明'
+    - name: '渲染 srv/init/firewall-day0.sh——只套用安全預設值（is_basic_host=false、is_dev=false，也就是「沒有任何 day-1 服務特別開洞、SSH 只認 WireGuard」這組最嚴格的基準線），不是哪台真正的 VM 最終會用的那組規則。Stage 2 知道這台 VM 真正的 is_basic_host/is_dev 之後，會用同一份 firewall-day0.sh.j2 重新渲染一次完整內容，透過 Packer 的 file provisioner 覆寫這個檔案、再 systemctl restart firewall-day0.service 套用——這個 unit 故意沒有舊版 preseed.cfg.j2 那套 ConditionPathExists/.done 一次性標記（見下面該 unit 定義自己的說明），所以可以重複執行，Stage 2 覆寫之後重啟一次就會變成最終正確的規則，day-0 建置期間跑的這一次只是先讓 ufw 有個基準線保護，不是最終答案。range_qemu_gateway 一定要帶（不是 is_dev 才要）：day0 自己的建置也是透過 QEMU/Packer 用 SLIRP 開機跑的，這份「安全基準值」如果沒有這條規則，套用之後會連 Packer 自己輪詢 done 檔案用的 SSH 連線都一併擋死——真的在實機上撞過這個 bug（build 卡住、永遠不會自動 poweroff），見 firewall-day0.sh.j2 自己的說明。這個變數名稱故意不再叫 range_qemu_slirp_gateway（原名）：day0 自己這次建置是真的用 SLIRP（Packer 的 qemu builder，不受這次改動影響），但同一個變數、同一個數值（10.0.2.2）也會被 debian.yml 拿去保護 task range:deploy 部署出來的那台 VM——那邊已經從 SLIRP 換成 passt 了（見 playbook/range/deploy.yml），同一個位址、兩種不同後端在產生它，變數名稱不該只暗示其中一種'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/firewall-day0.sh.j2"
         dest: "{{ day0_preseed_srv_output_dir }}/init/firewall-day0.sh"
@@ -111,7 +111,7 @@
       vars:
         is_basic_host: false
         is_dev: false
-        range_qemu_slirp_gateway: "10.0.2.2"
+        range_qemu_gateway: "10.0.2.2"
       tags: [prepare]
 
     - name: '清掉不屬於 day0 的檔案——finalizer.sh（整支的工作是 rm -rf /srv/init，留著的話萬一哪天被誤執行，會連 firewall-day0.sh 自己也一起砍掉，見上面 unit 定義的說明）、firewall-day1.sh.j2（day-1 內容，要等 Stage 2 知道 day-1 服務真正的埠/身分才會被渲染、送到 VM 上，day0 連這份檔案都不該帶，違反 day-0/day-1 的邊界）。firewall-day0.sh.j2 原始樣板刻意不在這份清單裡——留著沒有任何實際壞處（不會被任何東西執行，也不會被誤判成生效中的設定，不像 Caddy 的 sites.d/ 那種會被程式掃描目錄的情境），不需要為了單純的磁碟整潔多一步'

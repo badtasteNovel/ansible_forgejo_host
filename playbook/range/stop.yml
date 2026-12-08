@@ -30,16 +30,25 @@
     repo_root: "{{ playbook_dir }}/../.."
     run_dir: "{{ repo_root }}/custom/range/generated/run/{{ vm_name }}"
     pidfile: "{{ run_dir }}/qemu.pid"
-    # 跟 playbook/range/deploy.yml 裡那個同名變數完全一樣——這一行刻意
-    # 全部維持同一個縮排，不要用額外空格去對齊 "(ss"：YAML 的 folded
-    # scalar（>-）只有連續行縮排完全一致才會把換行折成空白，縮排多一格
-    # 的續行會被當成 more-indented line、保留原本的換行符，曾經踩過這個
-    # 雷（渲染出來的字串中間夾了一個真正的換行，讓 `| grep ...` 變成
-    # 單獨一行、開頭是裸的 `|`，被 /bin/sh 判定語法錯誤）。
+    # passt 自己的 UNIX socket／pidfile——見 playbook/range/deploy.yml
+    # 同名變數的說明。
+    passt_socket_path: "{{ run_dir }}/passt.sock"
+    passt_pidfile: "{{ run_dir }}/passt.pid"
+    # 跟 playbook/range/deploy.yml 裡那個同名變數完全一樣（包含額外用
+    # pgrep -f 'qemu-system-x86_64 -name range-' 抓 QEMU 孤兒的那段，
+    # 因為改用 passt 之後 QEMU 自己不再綁定這幾個固定 port——見
+    # deploy.yml 裡的完整說明）——這一行刻意全部維持同一個縮排，不要用
+    # 額外空格去對齊 "(ss"：YAML 的 folded scalar（>-）只有連續行縮排
+    # 完全一致才會把換行折成空白，縮排多一格的續行會被當成
+    # more-indented line、保留原本的換行符，曾經踩過這個雷（渲染出來的
+    # 字串中間夾了一個真正的換行，讓 `| grep ...` 變成單獨一行、開頭是
+    # 裸的 `|`，被 /bin/sh 判定語法錯誤）。
     find_stale_pids_cmd: >-
-      (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/';
+      { (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/';
       ss -H -ulnp 2>/dev/null | awk '$4 ~ /:51820$/ || $4 ~ /:51821$/')
-      | grep -oP 'pid=\K[0-9]+' | sort -u
+      | grep -oP 'pid=\K[0-9]+';
+      pgrep -f 'qemu-system-x86_64 -name range-'; }
+      | sort -u
   tasks:
     - name: '確認帶了 vm_name（task range:stop 會用 --extra-vars 傳，這裡沒有就直接中止）'
       ansible.builtin.assert:
@@ -80,10 +89,14 @@
         label: "pid {{ item }}"
       ignore_errors: true
 
-    - name: '刪掉 pidfile（如果有——新開的 QEMU 會自己重新寫一份，不留著舊的誤導人）'
+    - name: '刪掉 pidfile／passt 的 pidfile＋socket（如果有——新開的 QEMU/passt 會自己重新寫一份，不留著舊的誤導人）'
       ansible.builtin.file:
-        path: "{{ pidfile }}"
+        path: "{{ item }}"
         state: absent
+      loop:
+        - "{{ pidfile }}"
+        - "{{ passt_pidfile }}"
+        - "{{ passt_socket_path }}"
 
     - name: '已停掉的提示'
       ansible.builtin.debug:

@@ -68,7 +68,7 @@
     vm_user: charlie
     vm_data_mount_path: "/data"
     vm_ssh_port: 52222
-    range_qemu_slirp_gateway: "10.0.2.2" # 只給 is_dev 用：QEMU user-mode networking（SLIRP，task range:deploy 用這個模式開機）的預設 gateway/NAT 位址——VM 看到的任何從 host 轉發進來的連線（SSH、WireGuard 的 UDP handshake），來源位址一律會被改寫成這個固定值，不是真正的 LAN 來源位址，所以 is_dev 原本「額外放行 lan_subnet」的規則對這個模式沒用，要額外放行這個位址才行（見 firewall-day0.sh.j2、下面的 authorized_keys from=）
+    range_qemu_gateway: "10.0.2.2" # 只給 is_dev 用：task range:deploy 開機時，QEMU 這一側的使用者空間網路後端（原本是 QEMU 內建的 -netdev user/SLIRP，實機撞到 WireGuard handshake 用 127.0.0.1 當 Endpoint 一直失敗——VM 核心把「從外部網卡 ens3 收到、來源卻是 127.0.0.0/8」的封包當 martian packet 直接丟棄，跟 UFW 規則無關——後來換成 passt，見 playbook/range/deploy.yml 自己的完整說明）固定的 gateway 位址，兩種後端刻意都用同一個值。VM 看到的任何從 host 轉發進來的連線（SSH、WireGuard 的 UDP handshake），來源位址一律會被改寫成這個固定值，不是真正的 LAN 來源位址，所以 is_dev 原本「額外放行 lan_subnet」的規則對這個模式沒用，要額外放行這個位址才行（見 firewall-day0.sh.j2、下面的 authorized_keys from=）
 
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys"
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
@@ -595,7 +595,7 @@
           - "-var"
           - "vm_hostname={{ vm_name }}"
           - "-var"
-          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet + ',' + range_qemu_slirp_gateway if is_dev else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
+          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet + ',' + range_qemu_gateway if is_dev else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
           - "-var"
           - "ansible_runner_authorized_keys_content=from=\"127.0.0.1,10.90.0.0/24\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ansible_runner_public_key_raw.content | b64decode).strip() }}"
           - "-var"
@@ -734,5 +734,5 @@
       ansible.builtin.debug:
         msg:
           - "is_dev=true，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容）。"
-          - "接下來跑 task range:deploy——會直接在 WSL2 本機用 QEMU 開機（SLIRP user-mode networking + hostfwd 轉發 SSH/WireGuard 埠），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
+          - "接下來跑 task range:deploy——會直接在 WSL2 本機用 QEMU 開機（passt 當使用者空間網路後端 + port-forward 轉發 SSH/WireGuard 埠，見 playbook/range/deploy.yml 的說明），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
       when: is_dev

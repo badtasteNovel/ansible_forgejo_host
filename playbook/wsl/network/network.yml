@@ -15,7 +15,7 @@
 # NTLM 需要的 MD4、本機帳號空密碼被網路登入政策擋），改用這個專案本來就
 # 在用的 SSH 金鑰模式——金鑰的產生/部署邏輯已經拉到同資料夾的
 # windows-connection.yml（task network:wsl 會先跑那支，確認連線真的通了，
-# 再跑 hyper-v-activation.yml，最後才跑這支），這裡只假設連線已經建立好。
+# 才跑這支），這裡只假設連線已經建立好。
 #
 # ---------- ip rule（WSL2 連 Windows 本機）----------
 #
@@ -385,148 +385,29 @@
     # 已經實測驗證過會導致斷網），留著一個只能看、不能動的檢查沒有實際
     # 幫助。詳細背景跟還沒解決的狀態記在 repo 根目錄的 TODO.md。
 
-# ---------- Windows 端固定一個額外 IP，給靶場 WireGuard 的 Endpoint 用 ----------
+# ---------- （已移除）Windows 端固定一個額外 IP，給靶場 WireGuard 的 Endpoint 用 ----------
 #
-# 背景：task range:add-peer 幫原生 Windows 寫的 WireGuard .conf，Endpoint
-# 原本填 127.0.0.1:51820（QEMU hostfwd 轉發的 port）——實機撞過：mirrored
-# networking 模式下，TCP 經由 localhost forwarding 從 Windows 連回 WSL2
-# 沒問題（SSH 52222 一直都通），但 UDP 走同一條 127.0.0.1 的 loopback
-# forwarding 路徑在目前的 Windows 版本上有已知限制/bug，WireGuard 的
-# handshake 從 Windows 端一直連不上（握手不斷重試、永遠不完成），但從
-# WSL2 自己連同一個 127.0.0.1:51820 完全正常——這組合（TCP 通、UDP 不通，
-# 問題只在「從 Windows 連 WSL2」這個方向）排除了金鑰/防火牆規則的可能性
-# （兩者都已經個別驗證過是對的），指向這個 mirrored loopback forwarding
-# 本身對 UDP 不可靠。
+# 這個 play（連同同資料夾的 hyper-v-activation.yml）曾經存在，理由是
+# 「Windows 原生 WireGuard 連 127.0.0.1:51820 handshake 失敗，所以另外
+# 幫 Windows 建一張 Internal VMSwitch、配一個固定 IP（10.254.254.1）當
+# Endpoint，繞開問題」。後來用 tcpdump 在 VM 的 ens3 上實測，找到真正的
+# 根因：QEMU 原本的 user-mode networking（SLIRP）把來源是 127.0.0.1 的
+# 連線原封不動轉進 guest，guest 核心把「從外部網卡收到、來源卻是
+# 127.0.0.0/8」的封包當 martian packet 直接丟棄——跟 mirrored 模式的 UDP
+# loopback forwarding 可靠不可靠無關，也跟 Windows 這一側的任何設定無關，
+# UFW 規則開再寬都救不了。這個 VMSwitch 方案本身也從來沒有真的驗證成功
+# 過：實測 Windows 跟 WSL2 mirrored 模式下的 eth3 最終會拿到完全相同的
+# 位址，Windows 核心把這個位址當成自己、根本不會把封包送出去（route
+# print 看到的是 On-link 導向自己），是另一層失敗，不是這個方案本來想
+# 解的那個問題。
 #
-# 修法：不要讓 Windows 連 127.0.0.1，改連 Windows 自己建立的一張獨立
-# 「內部虛擬交換器（Internal Virtual Switch）」上的固定 IP——
-# New-VMSwitch -SwitchType Internal 建立的 vEthernet 介面是一張真正的
-# NDIS 虛擬網卡（不是 TCP/IP 堆疊內部的 loopback pseudo-interface，那個
-# 已經實測失敗過，見下面「已驗證失敗」那段），mirrored 模式才會把它當成
-# 一張真正的網卡同步進 WSL2。選 Internal（不是 External/Private）：
-# 這張交換器只需要 Windows 主機自己連自己，不需要連實體網卡（Internal
-# 類型本身就不綁實體網卡），也不需要讓其他 VM 互連（那是 Private 的
-# 場景）。取自己的名字（WSL-Internal），不借用系統內建的 Default
-# Switch——Default Switch 的 IP 設定會被 HNS（Host Network Service）
-# 在特定情況下重置，自己建的交換器完全由這支 playbook 自己管理、不會被
-# 系統其他機制動到。這個機制需要完整的 Hyper-V 虛擬交換器管理服務
-# （New-VMSwitch 屬於 Hyper-V 的 PowerShell 模組），不是 WSL2 自己那個
-# 精簡版的 Virtual Machine Platform 就有的東西，所以要先跑同資料夾的
-# hyper-v-activation.yml 確認完整 Hyper-V 已經啟用（如果剛啟用，需要重開
-# 機後才能繼續，見那支檔案的說明）。
-#
-# -SkipAsSource $true：沒有這個旗標，Windows 在某些對外發送、沒有明確
-# 指定來源 IP 的連線（例如對區網的廣播）有機會誤選這個新位址當來源，
-# 造成區網路由異常——這個旗標只影響「這台機器主動發起、沒指定來源」的
-# 流量，不影響任何明確綁定這個位址的服務（包括 WSL2 這邊收到的連線），
-# 不會讓這個位址變得不能用，純粹避免它被誤用。
-#
-# 用 /32（單一主機路由），不是配一個完整子網——只是要多一個穩定、
-# 不受 DHCP 影響的位址，不需要真的規劃一個子網。選的這個位址
-# （10.254.254.1）刻意跟這個專案已經在用的所有子網（WireGuard 的
-# 10.105.0.0/24、k3s 的 10.100.0.0/24、Cilium 的 30000-32767 NodePort、
-# QEMU SLIRP 的 10.0.2.0/24）都不重疊；不管 WSL2 的 dnsTunneling 設定
-# 是 true 還是 false，都不會跟這個位址衝突，不需要為此另外寫檢查。
-#
-# New-VMSwitch/New-NetIPAddress 本身都是會持久化的設定（寫進 Hyper-V/
-# 網卡設定，不是像 ip rule 那種每次 wsl --shutdown 就會還原的東西），
-# 但這裡還是額外裝一個開機時重跑一次的 Scheduled Task——跟上面
-# ip_rule_fix/root_mount_shared 同一個谨慎心態：萬一哪次 Windows Update
-# 重置了網路設定，開機時能自動補回來，不用重新手動跑一次這支 playbook
-# 才會發現。
-#
-# 已驗證失敗：第一版（New-NetIPAddress 直接綁在既有實體網卡/vEthernet
-# (Default Switch) 上）、第二版（綁在 Windows 內建的 Loopback
-# Pseudo-Interface 1）都已經實機測過會失敗——第二版實測 Windows 端確實
-# 多了這個 IP，但 WSL2 的 `ip addr show lo` 完全沒有同步到，證實 TCP/IP
-# 堆疊內部的 loopback pseudo-interface 不是 mirrored 模式會同步的對象，
-# 才改成這個「自己建一張真正 NDIS 網卡」的版本。
-#
-# 真的撞過的額外一個坑：第一次把腳本從第二版改成這個版本時，
-# Get-NetIPAddress -IPAddress $fixedIp 這個 idempotent 檢查只比對 IP 本身、
-# 不分介面——這台機器上 $fixedIp 還留在第二版綁的 Loopback
-# Pseudo-Interface 1 上（改版沒有清掉），檢查看到「這個 IP 已經存在」就
-# 直接 exit 0，從頭到尾沒機會綁到 vEthernet (WSL-Internal) 上，表面上
-# task network:wsl 全部顯示成功，但 WireGuard 根本連不上——因為 IP 實際上
-# 還在舊介面上，不是新建的這張網卡。已經修成明確比對 InterfaceAlias，
-# 不會再悄悄跳過真正需要做的綁定。這台機器上殘留的那個舊綁定本身是一次性
-# 的歷史狀態，不是這支腳本該長期防呆的東西——手動清一次就好，不要在腳本
-# 裡長期背一段「找出綁在別的介面上的這個 IP 就清掉」的邏輯（那段等於是用
-# 程式碼彌補上一次改版沒清乾淨的殘留，不是這支腳本本身該負責的事）：
-#   Remove-NetIPAddress -IPAddress 10.254.254.1 -InterfaceAlias 'Loopback Pseudo-Interface 1' -Confirm:$false
-#
-# 未驗證：這個新版本（Internal VMSwitch 的 vEthernet 介面）在 mirrored
-# 模式下是不是真的會被同步進 WSL2——上面這個 idempotent 檢查的 bug 擋住了
-# 第一次測試（IP 從頭到尾沒被綁到新介面上，連鏈路都沒真的跑起來），修好
-# 之後還沒有實機跑完整條鏈（建交換器+IP → WSL2 看到同一個位址 → QEMU
-# hostfwd 聽到 → WireGuard 握手成功）驗證過，跟這個專案一路的誠實標準
-# 一致，第一次真的跑之前自己先核對。
-
-- name: 'Windows 端建立獨立 Internal VMSwitch，固定一個額外 IP（靶場 WireGuard Endpoint 用，繞開 mirrored 模式對 UDP loopback forwarding 的已知限制）'
-  hosts: windows
-  gather_facts: false
-  vars:
-    range_wireguard_endpoint_ip: "10.254.254.1" # 跟 custom/scripts/tasks/go-task/range.yaml 的 add-peer task 傳進 vm_endpoint_ip 的那個值必須一致，兩邊各自硬寫同一個字面值，沒有共用變數的機制（同一個專案慣例，見其他地方 harbor_tgz_name 之類的說明）
-    range_fixed_ip_vmswitch_name: 'WSL-Internal' # 自己建的 Internal VMSwitch，不借用系統內建的 Default Switch，見上面的說明
-    fixed_ip_script_path: 'C:\ProgramData\ansible-range-fixed-ip.ps1'
-    fixed_ip_task_name: 'AnsibleRangeFixedIp'
-  tasks:
-    - name: '寫入固定 IP 的套用腳本（固定路徑，立即執行跟開機自動執行都呼叫這支，邏輯只寫一次）'
-      ansible.windows.win_copy:
-        dest: "{{ fixed_ip_script_path }}"
-        # 腳本內容全部刻意用純 ASCII（包括 Write-Error 的訊息）——
-        # win_copy 寫入的 content 沒有 BOM，PowerShell 在沒有 BOM 時會用
-        # 系統的 ANSI codepage（不是 UTF-8）解析 .ps1，中文字的多位元組
-        # 序列會被錯誤切斷，實測直接把後面的引號/大括號吃掉，整支腳本
-        # parse 失敗（"missing terminator"/"missing closing '}'"）。
-        content: |
-          $fixedIp = '{{ range_wireguard_endpoint_ip }}'
-          $switchName = '{{ range_fixed_ip_vmswitch_name }}'
-          $ifaceAlias = "vEthernet ($switchName)"
-
-          $switch = Get-VMSwitch -Name $switchName -ErrorAction SilentlyContinue
-          if ($switch) {
-            Write-Output "SWITCH_ALREADY_EXISTS"
-          } else {
-            New-VMSwitch -Name $switchName -SwitchType Internal | Out-Null
-            Write-Output "SWITCH_CREATED_NOW"
-          }
-
-          $iface = Get-NetAdapter -Name $ifaceAlias -ErrorAction SilentlyContinue
-          if (-not $iface) {
-            Write-Error "Interface '$ifaceAlias' not found right after creating/confirming VMSwitch '$switchName' -- Hyper-V may not be fully enabled yet (see hyper-v-activation.yml)"
-            exit 1
-          }
-
-          # Get-NetIPAddress -IPAddress 只比對 IP 本身，不分介面——必須
-          # 明確比對 InterfaceAlias，不能只看這個 IP 存不存在（舊版本的
-          # bug 就是這裡：看到 IP 已經存在就直接 exit 0，從頭到尾沒機會
-          # 綁到這次真正要的介面上）。
-          $existing = Get-NetIPAddress -IPAddress $fixedIp -InterfaceAlias $ifaceAlias -ErrorAction SilentlyContinue
-          if ($existing) {
-            Write-Output "IP_ALREADY_EXISTS"
-          } else {
-            New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $ifaceAlias -SkipAsSource $true | Out-Null
-            Write-Output "IP_CREATED_NOW"
-          }
-
-    - name: '立刻執行一次固定 IP 套用腳本'
-      ansible.windows.win_shell: "powershell.exe -ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
-      register: fixed_ip_result
-      changed_when: "'CREATED_NOW' in fixed_ip_result.stdout"
-
-    - name: '印出固定 IP 套用結果'
-      ansible.builtin.debug:
-        msg: "{{ fixed_ip_result.stdout_lines }}"
-
-    - name: '註冊開機自動重跑這支腳本的 Scheduled Task（交換器/網卡被手動移除重建、或 Windows Update 重置網路設定時能自動補回來）'
-      community.windows.win_scheduled_task:
-        name: "{{ fixed_ip_task_name }}"
-        actions:
-          - path: powershell.exe
-            arguments: "-ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
-        triggers:
-          - type: boot
-        username: SYSTEM
-        state: present
-        enabled: true
+# 真正的修法在 QEMU 這一側：task range:deploy 把網路後端從 SLIRP 換成
+# passt（man passt 的「Handling of traffic with local destination and
+# source addresses」小節明載：host 自己 127.0.0.1 來源的連線，passt 預設
+# 會改寫成 gateway 位址再轉給 guest，guest 完全看不到 127.0.0.1，不會
+# 撞上 martian packet），完整說明見 playbook/range/deploy.yml。VM 側
+# 問題解決之後，Windows 原生 WireGuard 直接連 127.0.0.1:51820 就可以了，
+# 不需要任何額外的固定 IP/VMSwitch——custom/scripts/tasks/go-task/
+# range.yaml 的 vm_endpoint_ip 已經改回 127.0.0.1，hyper-v-activation.yml
+# 整支檔案也已經刪除（它唯一的存在理由就是讓這個已移除的 play 能用
+# New-VMSwitch，WSL2 本身從來不需要完整 Hyper-V）。

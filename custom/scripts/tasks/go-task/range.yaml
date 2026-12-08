@@ -151,19 +151,25 @@ tasks:
         # SSH 連線，同一個 network namespace，不會踩到下面這個問題；也
         # 不需要先跑 playbook/wsl/connect.yml 接通任何隧道。
         #
-        # vm_endpoint_ip 不能也用 127.0.0.1——這個值是寫進原生 Windows
-        # 那份 WireGuard .conf 的 Endpoint，要讓 Windows「自己」連過來，
-        # 跨出了 WSL2 這個 namespace。實機撞過：mirrored networking 模式
-        # 下，TCP 的 127.0.0.1 loopback forwarding（SSH 52222）沒問題，
-        # 但 UDP（WireGuard 51820）從 Windows 連 127.0.0.1 一直握手失敗
-        # ——金鑰、ufw 規則都個別驗證過是對的，問題在這條 UDP loopback
-        # forwarding 路徑本身。改成 playbook/wsl/network/network.yml 額外幫
-        # Windows 固定的那個位址（10.254.254.1，掛在 Windows 內建的
-        # Loopback Pseudo-Interface 1 上，task network:wsl 建的，見該
-        # 檔案的說明）——這個位址透過 mirrored networking 一樣會同步
-        # 進 WSL2，QEMU 的 hostfwd 本來就綁 0.0.0.0，Windows 連自己這個
-        # 位址完全不會經過有問題的 127.0.0.1 loopback forwarding，繞開
-        # 問題。
+        # vm_endpoint_ip 這個值是寫進原生 Windows 那份 WireGuard .conf 的
+        # Endpoint，要讓 Windows「自己」連過來，跨出了 WSL2 這個
+        # namespace——跟上面 driving_ssh_target 那個同一個 namespace 內
+        # 發起的連線不是同一件事。曾經改成 10.254.254.1（額外幫 Windows
+        # 建一張 Internal VMSwitch、固定一個位址），因為當時認定
+        # 127.0.0.1 對 WireGuard 的 UDP handshake 有 mirrored networking
+        # 本身的已知限制；後來用 tcpdump 在 VM 的 ens3 上實測，找到真正
+        # 根因其實在 QEMU 這一側：原本的 user-mode networking（SLIRP）
+        # 把來源是 127.0.0.1 的連線原封不動轉進 guest，guest 核心把這種
+        # 從外部網卡收到、來源卻是 127.0.0.0/8 的封包當 martian packet
+        # 直接丟棄，跟 mirrored networking/UFW 規則都無關。已經改用 passt
+        # 從根源修掉（見 playbook/range/deploy.yml），所以這裡改回
+        # 127.0.0.1——跟 WSL2 自己連 QEMU 的 hostfwd port 是同一個位址，
+        # mirrored networking 下兩邊都通。那個 10.254.254.1 的 VMSwitch
+        # 機制（playbook/wsl/network/network.yml 的第三個 play、
+        # hyper-v-activation.yml）已經整個刪掉——驗證時發現它自己也沒有
+        # 真的成功過（Windows 跟 WSL2 mirrored 的 eth3 拿到完全相同的
+        # 位址，Windows 核心把它當自己，封包根本沒送出去），不是真正的
+        # 解法，問題本來就該在 QEMU 這一側修。
         if ! task windows:test; then
           echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
           exit 1
@@ -188,7 +194,7 @@ tasks:
 
         ansible-playbook playbook/windows/add-peer.yml \
           -i inventory/windows.ini \
-          --extra-vars "vm_endpoint_ip=10.254.254.1" \
+          --extra-vars "vm_endpoint_ip=127.0.0.1" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "windows_peer_address=${windows_peer_address}" \
           --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \

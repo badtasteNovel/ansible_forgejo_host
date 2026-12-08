@@ -1,6 +1,6 @@
 ---
 name: range-connect
-description: 當使用者要求連到本機靶場 VM（range VM）、或要求在那台 VM 上執行指令時使用這個 skill，例如「幫我連到 range VM」、「連一下靶場，查看 xxx」、「在 range VM 上跑 systemctl status xxx」。這台 VM 是拋棄式測試環境，用 `task range:build` + `task range:deploy` 在 WSL2 本機直接用 QEMU 開機（不是 Hyper-V/Vagrant），連線位址固定是 127.0.0.1:52222（QEMU hostfwd 轉發，不是 LAN DHCP IP，呼叫這個 skill 不需要、也不應該向使用者要 IP）。
+description: 當使用者要求連到本機靶場 VM（range VM）、或要求在那台 VM 上執行指令時使用這個 skill，例如「幫我連到 range VM」、「連一下靶場，查看 xxx」、「在 range VM 上跑 systemctl status xxx」。這台 VM 是拋棄式測試環境，用 `task range:build` + `task range:deploy` 在 WSL2 本機直接用 QEMU 開機（不是 Hyper-V/Vagrant），連線位址固定是 127.0.0.1:52222（QEMU 經 passt 轉發，不是 LAN DHCP IP，呼叫這個 skill 不需要、也不應該向使用者要 IP）。
 ---
 
 # 連到本機靶場 VM（range VM）
@@ -10,8 +10,9 @@ description: 當使用者要求連到本機靶場 VM（range VM）、或要求�
 正式的 `debian-vm` 走 WireGuard，位址固定是 `10.105.0.1`（`task ssh` 用的就是
 這個）。**range VM 是完全不同的東西**——直接在 WSL2 本機用 QEMU 開機（見
 `custom/range/` 跟 `custom/scripts/tasks/go-task/range.yaml` 自己的說明），
-透過 QEMU 的 user-mode networking（SLIRP）+ `hostfwd` 把 VM 的 SSH 轉發到本機
-的 `127.0.0.1:52222`——這個位址是固定的，不會因為重新 `task range:deploy`
+透過 QEMU 的使用者空間網路後端（passt，`-t`/`-u` port-forward；原本是 QEMU
+內建的 SLIRP + `hostfwd`，換過的理由見 `playbook/range/deploy.yml`）把 VM 的
+SSH 轉發到本機的 `127.0.0.1:52222`——這個位址是固定的，不會因為重新 `task range:deploy`
 而改變（跟以前 Hyper-V External Switch 配出來的、每次可能不一樣的 LAN DHCP
 IP不同，不需要再向使用者詢問或猜測 IP）。
 
