@@ -165,13 +165,24 @@
         windows_peer_stale_lines: "{{ wg_cluster_allowed_ips.stdout_lines | select('search', windows_peer_address ~ '/32$') | list }}"
 
     - name: '移除舊的 Windows peer（如果有找到）——不能讓舊、新兩組同時宣稱同一個位址'
+      # .split()（不帶參數，不是 .split('\t')）：wg show ... allowed-ips
+      # 每行是用真正的 TAB 字元分隔公鑰跟 allowed-ips，但這個 task 用
+      # ansible.builtin.command: > 這種 YAML 折疊式區塊純量——這種純量
+      # 不處理反斜線跳脫，所以寫在這裡的 '\t' 到了 Jinja 手上就是字面上
+      # 的兩個字元（反斜線 + t），不是一個真正的 TAB；Jinja 自己的字串
+      # 常值語法也不會把它轉成跳脫字元，結果 .split('\t') 永遠找不到東西
+      # 可以切，整行（公鑰+TAB+IP）原封不動被當成公鑰傳給 wg set，變成
+      # 多塞一個 IP 參數，被 wg 拒絕成 "Invalid argument"（實機撞過，
+      # 不是假設）。改成不帶參數的 .split()：Python/Jinja 預設會按任意一
+      # 段空白字元（空格、TAB、換行都算）切，不需要在範本裡寫出真正的
+      # TAB 字元，從根本避開這個 YAML 純量跳脫規則的坑。
       ansible.builtin.command: >
         ssh -o UserKnownHostsFile={{ driving_known_hosts_path }}
         -o StrictHostKeyChecking=accept-new
         -p {{ vm_ssh_port }}
         -i {{ identity_path }}
         {{ vm_user }}@{{ driving_ssh_target }}
-        sudo wg set wg-cluster peer {{ windows_peer_stale_lines[0].split('\t')[0] }} remove
+        sudo wg set wg-cluster peer {{ windows_peer_stale_lines[0].split()[0] }} remove
       when: windows_peer_stale_lines | length > 0
       changed_when: true
 

@@ -442,10 +442,25 @@
 # 堆疊內部的 loopback pseudo-interface 不是 mirrored 模式會同步的對象，
 # 才改成這個「自己建一張真正 NDIS 網卡」的版本。
 #
+# 真的撞過的額外一個坑：第一次把腳本從第二版改成這個版本時，
+# Get-NetIPAddress -IPAddress $fixedIp 這個 idempotent 檢查只比對 IP 本身、
+# 不分介面——這台機器上 $fixedIp 還留在第二版綁的 Loopback
+# Pseudo-Interface 1 上（改版沒有清掉），檢查看到「這個 IP 已經存在」就
+# 直接 exit 0，從頭到尾沒機會綁到 vEthernet (WSL-Internal) 上，表面上
+# task network:wsl 全部顯示成功，但 WireGuard 根本連不上——因為 IP 實際上
+# 還在舊介面上，不是新建的這張網卡。已經修成明確比對 InterfaceAlias，
+# 不會再悄悄跳過真正需要做的綁定。這台機器上殘留的那個舊綁定本身是一次性
+# 的歷史狀態，不是這支腳本該長期防呆的東西——手動清一次就好，不要在腳本
+# 裡長期背一段「找出綁在別的介面上的這個 IP 就清掉」的邏輯（那段等於是用
+# 程式碼彌補上一次改版沒清乾淨的殘留，不是這支腳本本身該負責的事）：
+#   Remove-NetIPAddress -IPAddress 10.254.254.1 -InterfaceAlias 'Loopback Pseudo-Interface 1' -Confirm:$false
+#
 # 未驗證：這個新版本（Internal VMSwitch 的 vEthernet 介面）在 mirrored
-# 模式下是不是真的會被同步進 WSL2——還沒有實機跑完整條鏈（建交換器+IP →
-# WSL2 看到同一個位址 → QEMU hostfwd 聽到 → WireGuard 握手成功）驗證過，
-# 跟這個專案一路的誠實標準一致，第一次真的跑之前自己先核對。
+# 模式下是不是真的會被同步進 WSL2——上面這個 idempotent 檢查的 bug 擋住了
+# 第一次測試（IP 從頭到尾沒被綁到新介面上，連鏈路都沒真的跑起來），修好
+# 之後還沒有實機跑完整條鏈（建交換器+IP → WSL2 看到同一個位址 → QEMU
+# hostfwd 聽到 → WireGuard 握手成功）驗證過，跟這個專案一路的誠實標準
+# 一致，第一次真的跑之前自己先核對。
 
 - name: 'Windows 端建立獨立 Internal VMSwitch，固定一個額外 IP（靶場 WireGuard Endpoint 用，繞開 mirrored 模式對 UDP loopback forwarding 的已知限制）'
   hosts: windows
@@ -477,20 +492,23 @@
             Write-Output "SWITCH_CREATED_NOW"
           }
 
-          $existing = Get-NetIPAddress -IPAddress $fixedIp -ErrorAction SilentlyContinue
-          if ($existing) {
-            Write-Output "IP_ALREADY_EXISTS"
-            exit 0
-          }
-
           $iface = Get-NetAdapter -Name $ifaceAlias -ErrorAction SilentlyContinue
           if (-not $iface) {
             Write-Error "Interface '$ifaceAlias' not found right after creating/confirming VMSwitch '$switchName' -- Hyper-V may not be fully enabled yet (see hyper-v-activation.yml)"
             exit 1
           }
 
-          New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $ifaceAlias -SkipAsSource $true | Out-Null
-          Write-Output "IP_CREATED_NOW"
+          # Get-NetIPAddress -IPAddress 只比對 IP 本身，不分介面——必須
+          # 明確比對 InterfaceAlias，不能只看這個 IP 存不存在（舊版本的
+          # bug 就是這裡：看到 IP 已經存在就直接 exit 0，從頭到尾沒機會
+          # 綁到這次真正要的介面上）。
+          $existing = Get-NetIPAddress -IPAddress $fixedIp -InterfaceAlias $ifaceAlias -ErrorAction SilentlyContinue
+          if ($existing) {
+            Write-Output "IP_ALREADY_EXISTS"
+          } else {
+            New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $ifaceAlias -SkipAsSource $true | Out-Null
+            Write-Output "IP_CREATED_NOW"
+          }
 
     - name: '立刻執行一次固定 IP 套用腳本'
       ansible.windows.win_shell: "powershell.exe -ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
