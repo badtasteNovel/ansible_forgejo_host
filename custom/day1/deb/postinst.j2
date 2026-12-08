@@ -65,24 +65,22 @@ chmod 710 /srv/podman-svc
 chown ansible-runner:podman-svc /srv/podman-svc/images
 chmod 750 /srv/podman-svc/images
 
-### /srv/scripts/——跟 /srv 本身一樣，day1.deb payload 解壓出來預設是
+### /srv/scripts/、/srv/scripts/await/——day1.deb payload 解壓出來預設是
 ### root:root 0700（debian.yml 那個整包 /srv/ 複製任務的說明有提到，
-### mode: 0700 是故意保留 owner 的執行位元，不是漏了收斂權限）。這代表
-### openbao/rustfs 這些 rootless 服務使用者（透過
-### sudo -u <user> /srv/scripts/.../xxx.sh 呼叫 encode.sh、
-### forgejo-volume-sync.sh 這類腳本）連「踏進」/srv/scripts 這個目錄
-### 都做不到，更不用說執行底下的腳本——實機撞到的真實症狀：sudo 本身的
-### 授權（ansible-runner ALL=(%podman-svc)、rustfs ALL=(forgejo) 這幾條）
-### 都沒問題，但 sudo 切換成目標使用者之後，execve() 這一步被純粹的
-### 檔案權限擋下來，回報 "Permission denied"，跟 sudoers 設定完全無關。
-### chgrp 給 podman-svc（這些服務使用者共同的群組）+ 目錄 chmod g+x
-### （可以踏進去，不給 g+r，不能列出目錄內容）、檔案 chmod g+rx（可以
-### 讀＋執行，不給 g+w）——跟上面 /srv/podman-svc 那組 chgrp/chmod 同一個
-### 模式。-R 遞迴套用到 encode/decode/jobs/await/podman 這幾個子資料夾，
-### 一次處理，不用每個子資料夾各自寫一行。
-chgrp -R podman-svc /srv/scripts
-find /srv/scripts -type d -exec chmod 710 {} +
-find /srv/scripts -type f -exec chmod 750 {} +
+### mode: 0700 是故意保留 owner 的執行位元，不是漏了收斂權限）。
+### /srv/scripts 本身只開 g+x（純粹讓其他使用者能穿越這一層走到
+### await/，不給 g+r，不會列出/曝露 /srv/scripts 底下其他資料夾的內容）。
+### await/ 是被動輪詢用的腳本，內容本身就是給任何服務使用者看的，沒有
+### 敏感度顧慮，整個開放成 podman-svc 可讀＋可執行：目錄 g+x、檔案
+### g+rx（不給 g+w）——跟上面 /srv/podman-svc 那組 chgrp/chmod 同一個
+### 模式。/srv/scripts 底下其他資料夾（encode/decode/jobs/podman）維持
+### 原樣不動。
+chgrp podman-svc /srv/scripts
+chmod 710 /srv/scripts
+
+chgrp -R podman-svc /srv/scripts/await
+find /srv/scripts/await -type d -exec chmod 710 {} +
+find /srv/scripts/await -type f -exec chmod 750 {} +
 
 ### home/{{ vm_user }}/bootstrap、home/{{ vm_user }}/scripts——dpkg 已經
 ### 把檔案放到位，這裡補擁有者（.deb 裡的檔案預設是 root:root）。
