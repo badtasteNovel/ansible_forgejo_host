@@ -146,12 +146,23 @@ tasks:
         # vm_name、呼叫同一支 playbook/windows/add-peer.yml——逐字相同的
         # 檔案，它完全不知道 is_dev 是什麼，見該檔案開頭的說明），差別
         # 只在：掃的是 custom/range/generated/iso/（不是
-        # custom/generated/iso/）；driving_ssh_target/vm_endpoint_ip 兩個
-        # 都固定傳 127.0.0.1——VM 現在沒有自己的 LAN IP，是透過 QEMU
-        # hostfwd 轉發（見 task range:deploy），在 mirrored networking
-        # 模式下 WSL2 跟原生 Windows 的 127.0.0.1 本來就是互通的，不需要
-        # 再現場問 IP；也不需要先跑 playbook/wsl/connect.yml 接通任何
-        # 隧道，直接把 127.0.0.1 當 driving_ssh_target 傳給 add-peer.yml。
+        # custom/generated/iso/）；driving_ssh_target 固定傳
+        # 127.0.0.1——這段是 WSL2 自己對 VM（透過 QEMU hostfwd）發起的
+        # SSH 連線，同一個 network namespace，不會踩到下面這個問題；也
+        # 不需要先跑 playbook/wsl/connect.yml 接通任何隧道。
+        #
+        # vm_endpoint_ip 不能也用 127.0.0.1——這個值是寫進原生 Windows
+        # 那份 WireGuard .conf 的 Endpoint，要讓 Windows「自己」連過來，
+        # 跨出了 WSL2 這個 namespace。實機撞過：mirrored networking 模式
+        # 下，TCP 的 127.0.0.1 loopback forwarding（SSH 52222）沒問題，
+        # 但 UDP（WireGuard 51820）從 Windows 連 127.0.0.1 一直握手失敗
+        # ——金鑰、ufw 規則都個別驗證過是對的，問題在這條 UDP loopback
+        # forwarding 路徑本身。改成 playbook/wsl/network.yml 額外幫
+        # Windows 固定的那個位址（10.255.255.1，task network:wsl 建的，
+        # 見該檔案的說明）——這個位址透過 mirrored networking 一樣會同步
+        # 進 WSL2，QEMU 的 hostfwd 本來就綁 0.0.0.0，Windows 連自己這個
+        # 位址完全不會經過有問題的 127.0.0.1 loopback forwarding，繞開
+        # 問題。
         if ! task windows:test; then
           echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network.yml，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
           exit 1
@@ -176,7 +187,7 @@ tasks:
 
         ansible-playbook playbook/windows/add-peer.yml \
           -i inventory/windows.ini \
-          --extra-vars "vm_endpoint_ip=127.0.0.1" \
+          --extra-vars "vm_endpoint_ip=10.255.255.1" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "windows_peer_address=${windows_peer_address}" \
           --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \

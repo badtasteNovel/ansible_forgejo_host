@@ -458,3 +458,82 @@
     # 已知的安全解法（改這個值本身就會讓 Windows/WSL2 的連接埠對應脫鉤，
     # 已經實測驗證過會導致斷網），留著一個只能看、不能動的檢查沒有實際
     # 幫助。詳細背景跟還沒解決的狀態記在 repo 根目錄的 TODO.md。
+
+# ---------- Windows 端固定一個額外 IP，給靶場 WireGuard 的 Endpoint 用 ----------
+#
+# 背景：task range:add-peer 幫原生 Windows 寫的 WireGuard .conf，Endpoint
+# 原本填 127.0.0.1:51820（QEMU hostfwd 轉發的 port）——實機撞過：mirrored
+# networking 模式下，TCP 經由 localhost forwarding 從 Windows 連回 WSL2
+# 沒問題（SSH 52222 一直都通），但 UDP 走同一條 127.0.0.1 的 loopback
+# forwarding 路徑在目前的 Windows 版本上有已知限制/bug，WireGuard 的
+# handshake 從 Windows 端一直連不上（握手不斷重試、永遠不完成），但從
+# WSL2 自己連同一個 127.0.0.1:51820 完全正常——這組合（TCP 通、UDP 不通，
+# 問題只在「從 Windows 連 WSL2」這個方向）排除了金鑰/防火牆規則的可能性
+# （兩者都已經個別驗證過是對的），指向這個 mirrored loopback forwarding
+# 本身對 UDP 不可靠。
+#
+# 修法：不要讓 Windows 連 127.0.0.1，改連 Windows 自己某張現有網卡上
+# 額外加的一個固定 IP（不是建一張新的 loopback adapter——那條路需要
+# devcon/Hyper-V 模組/Chocolatey 之類額外依賴，這個專案一路避免這種
+# 額外相依性）。mirrored 模式會把 Windows 全部網卡（不只 loopback）
+# 一併同步進 WSL2，所以 QEMU 的 hostfwd（綁 0.0.0.0，見 task
+# range:deploy）本來就會一併監聽到這個新位址；Windows 連自己這張現有
+# 網卡上的一個位址，完全不會經過那條有問題的 127.0.0.1 loopback
+# forwarding 路徑，繞開問題，不是修好問題本身（原因還沒有100%查清楚，
+# 但不值得為了查清楚卡住整個流程，跟這個專案一路的做法一致）。
+#
+# 用 /32（單一主機路由），不是配一個完整子網——只是要多一個穩定、
+# 不受 DHCP 影響的位址，不需要真的規劃一個子網。選的這個位址
+# （10.255.255.1）刻意跟這個專案已經在用的所有子網（WireGuard 的
+# 10.105.0.0/24、k3s 的 10.100.0.0/24、Cilium 的 30000-32767 NodePort、
+# QEMU SLIRP 的 10.0.2.0/24）都不重疊。
+#
+# New-NetIPAddress 本身是會持久化的設定（寫進網卡設定，不是像 ip rule
+# 那種每次 wsl --shutdown 就會還原的東西），但這裡還是額外裝一個開機
+# 時重跑一次的 Scheduled Task——跟上面 ip_rule_fix/root_mount_shared
+# 同一個谨慎心態：網卡本身如果被使用者手動移除重建、或 Windows Update
+# 重置了網路設定，開機時能自動補回來，不用重新手動跑一次這支 playbook
+# 才會發現。
+
+- name: 'Windows 端固定一個額外 IP（靶場 WireGuard Endpoint 用，繞開 mirrored 模式對 UDP loopback forwarding 的已知限制）'
+  hosts: windows
+  gather_facts: false
+  vars:
+    range_wireguard_endpoint_ip: "10.255.255.1" # 跟 custom/scripts/tasks/go-task/range.yaml 的 add-peer task 傳進 vm_endpoint_ip 的那個值必須一致，兩邊各自硬寫同一個字面值，沒有共用變數的機制（同一個專案慣例，見其他地方 harbor_tgz_name 之類的說明）
+    fixed_ip_script_path: 'C:\ProgramData\ansible-range-fixed-ip.ps1'
+    fixed_ip_task_name: 'AnsibleRangeFixedIp'
+  tasks:
+    - name: '寫入固定 IP 的套用腳本（固定路徑，立即執行跟開機自動執行都呼叫這支，邏輯只寫一次）'
+      ansible.windows.win_copy:
+        dest: "{{ fixed_ip_script_path }}"
+        content: |
+          $fixedIp = '{{ range_wireguard_endpoint_ip }}'
+          $existing = Get-NetIPAddress -IPAddress $fixedIp -ErrorAction SilentlyContinue
+          if ($existing) {
+            Write-Output "ALREADY_EXISTS"
+          } else {
+            $iface = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).InterfaceAlias
+            New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $iface | Out-Null
+            Write-Output "CREATED_NOW"
+          }
+
+    - name: '立刻執行一次固定 IP 套用腳本'
+      ansible.windows.win_shell: "powershell.exe -ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
+      register: fixed_ip_result
+      changed_when: "'CREATED_NOW' in fixed_ip_result.stdout"
+
+    - name: '印出固定 IP 套用結果'
+      ansible.builtin.debug:
+        msg: "{{ fixed_ip_result.stdout_lines }}"
+
+    - name: '註冊開機自動重跑這支腳本的 Scheduled Task（網卡被手動移除重建、或 Windows Update 重置網路設定時能自動補回來）'
+      community.windows.win_scheduled_task:
+        name: "{{ fixed_ip_task_name }}"
+        actions:
+          - path: powershell.exe
+            arguments: "-ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
+        triggers:
+          - type: boot
+        username: SYSTEM
+        state: present
+        enabled: true
