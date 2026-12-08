@@ -60,9 +60,10 @@ ufw allow from {{ wireguard_basic_peer_subnet }} to any port {{ caddy_proxy_inte
 ufw allow from {{ lan_subnet }} to any port {{ caddy_proxy_internal_http_port }} proto tcp
 
 # ci-daemon（buildkitd）專用的埠——刻意只放行 {{ wireguard_cluster_peer_subnet }}
-# （wg-cluster，10.105.0.0/24）這一個來源，不像 caddy-proxy 其他服務
-# 那樣額外對 wg-basic/LAN 開放：這個埠的信任模型就是「10.105.0.0/24
-# 本身即信任邊界」，見 var/ci-daemon.yaml 開頭的完整說明，沒有應用層的
+# （wg-cluster，正式環境 10.106.0.0/24、靶場 10.105.0.0/24）這一個來源，
+# 不像 caddy-proxy 其他服務那樣額外對 wg-basic/LAN 開放：這個埠的信任
+# 模型就是「wg-cluster 這個子網本身即信任邊界」，見 var/ci-daemon.yaml
+# 開頭的完整說明，沒有應用層的
 # token 驗證，這一條 ufw 規則本身就是唯一的存取控制。不需要對應的 nat
 # REDIRECT——{{ caddy_proxy_ci_daemon_port }} 本身已經是 >1024 的高位
 # 埠，caddy-proxy 的 podman -p 直接發布這個號碼。

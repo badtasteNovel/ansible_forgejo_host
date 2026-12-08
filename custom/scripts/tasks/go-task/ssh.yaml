@@ -13,7 +13,7 @@ version: '3'
 
 tasks:
   default:
-    desc: "SSH 進正式的 debian-vm（走 WireGuard，10.105.0.1:52222，charlie 身分）"
+    desc: "SSH 進正式的 debian-vm（走 WireGuard，10.106.0.1:52222，charlie 身分）"
     silent: true
     cmds:
       - |
@@ -29,7 +29,7 @@ tasks:
           -o UserKnownHostsFile="$known_hosts" \
           -p 52222 \
           -i "$identity" \
-          charlie@10.105.0.1
+          charlie@10.106.0.1
 
   range:
     desc: "SSH 進本機靶場 VM（QEMU hostfwd 轉發到 127.0.0.1:52222，見 task range:deploy；charlie 身分，用靶場自己獨立那把金鑰）"

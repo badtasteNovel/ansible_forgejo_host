@@ -93,9 +93,11 @@ tasks:
         # 原生 Windows 這次要動態加入的那組 peer，配給它的 WireGuard 內部
         # 位址現場問——不寫死在 playbook 裡，因為同一台 VM 可能先前已經用
         # 其他位址加過其他機器，使用者自己知道目前用到哪裡、想配哪個比較
-        # 清楚。預設帶 10.105.0.3（VM 自己是 .1、WSL2 固定是 .2，見
-        # wireguard_keys/wsl_peer.yml），直接 Enter 用預設值就好。
-        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value '10.105.0.3')
+        # 清楚。預設帶 10.106.0.3（VM 自己是 .1、WSL2 固定是 .2，見
+        # wireguard_keys/wsl_peer.yml）——正式環境的網段是 10.106.0.0/24，
+        # 跟靶場的 10.105.0.0/24 不一樣（見 var/global/wireguard.yaml 的
+        # is_dev 分支說明），直接 Enter 用預設值就好。
+        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value '10.106.0.3')
         if [ -z "$windows_peer_address" ]; then
           echo "錯誤：WireGuard 內部位址不能是空的" >&2
           exit 1
@@ -121,16 +123,19 @@ tasks:
         # 這裡才真正呼叫「幫 Windows 動態註冊」的那支 playbook——跟
         # task range:add-peer 呼叫的是逐字相同的檔案（playbook/windows/
         # add-peer.yml 本身完全不知道 is_dev 是什麼），差異只在這裡傳的
-        # keys_dir/driving_ssh_target/driving_known_hosts_path 三個值：
-        # 正式環境走剛剛接通的隧道（10.105.0.1），用 connect.yml 剛寫好的
-        # 那份持久化 known_hosts。不需要 --ask-become-pass——這支 playbook
-        # 完全不碰本機的 become，SSH 到 VM 上用的是 charlie 自己的
-        # NOPASSWD sudo，跟本機權限無關。
+        # keys_dir/driving_ssh_target/driving_known_hosts_path/
+        # wireguard_cluster_vm_address 四個值：正式環境走剛剛接通的隧道
+        # （10.106.0.1，跟靶場的 10.105.0.1 不一樣，見
+        # var/global/wireguard.yaml 的 is_dev 分支說明），用 connect.yml
+        # 剛寫好的那份持久化 known_hosts。不需要 --ask-become-pass——這支
+        # playbook 完全不碰本機的 become，SSH 到 VM 上用的是 charlie 自己
+        # 的 NOPASSWD sudo，跟本機權限無關。
         ansible-playbook playbook/windows/add-peer.yml \
           -i inventory/windows.ini \
           --extra-vars "vm_endpoint_ip=${vm_ip}" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "windows_peer_address=${windows_peer_address}" \
           --extra-vars "keys_dir=$(pwd)/custom/generated/keys" \
-          --extra-vars "driving_ssh_target=10.105.0.1" \
-          --extra-vars "driving_known_hosts_path=$(pwd)/custom/generated/keys/known-hosts/known_hosts"
+          --extra-vars "driving_ssh_target=10.106.0.1" \
+          --extra-vars "driving_known_hosts_path=$(pwd)/custom/generated/keys/known-hosts/known_hosts" \
+          --extra-vars "wireguard_cluster_vm_address=10.106.0.1"

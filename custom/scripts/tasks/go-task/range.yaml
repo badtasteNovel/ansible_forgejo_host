@@ -80,7 +80,7 @@ tasks:
         echo "靶場用的最終磁碟已經產好（custom/range/generated/iso/${vm_name}/${vm_name}-system.qcow2），已經裝好 day-0+day-1 全部內容。" >&2
         echo "接下來跑 task range:deploy，會直接在 WSL2 本機用 QEMU 開機。" >&2
 
-  deploy:
+  up:
     desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，實際流程見 playbook/range/deploy.yml（原本整段寫在這裡的 bash，改寫成那支 playbook，理由見它自己的開頭說明——這裡只留最外層的使用者前置檢查）"
     silent: true
     cmds:
@@ -207,7 +207,8 @@ tasks:
           --extra-vars "windows_peer_address=${windows_peer_address}" \
           --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \
           --extra-vars "driving_ssh_target=127.0.0.1" \
-          --extra-vars "driving_known_hosts_path=/dev/null"
+          --extra-vars "driving_known_hosts_path=/dev/null" \
+          --extra-vars "wireguard_cluster_vm_address=10.105.0.1"
 
   clean:
     desc: "停掉本機還在跑的 QEMU 靶場 process、刪除靶場專用的 build 產物（custom/range/generated/ 底下的 run/iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的磁碟/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"

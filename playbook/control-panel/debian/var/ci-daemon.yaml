@@ -11,13 +11,14 @@
 # harbor/caddy-proxy/forgejo/rustfs 待遇一致。
 #
 # 信任模型刻意選了最簡單的一種，不是疏漏：k3s cluster 之後會變成
-# wg-cluster（10.105.0.0/24）的 WireGuard peer（跟現在 Windows/WSL2 加入
-# 的方式一樣，見 playbook/windows/add-peer.yml），buildctl 連這個服務的
-# 流量一定來自這個子網——所以直接拿 10.105.0.0/24 本身當信任邊界，靠
-# firewall.sh.j2 的 ufw 規則擋，不另外設計 bearer token/rotate 這種應用層
-# 的身份機制（討論過 token+自助 rotate+救援腳本的完整設計，使用者後來
-# 否決了——多一個獨立於 podman/k3s 之外的常駐 process 去管 token 狀態，
-# 維護成本不值得，10.105.0.0/24 這個邊界已經足夠嚴格）。
+# wg-cluster（正式環境 10.106.0.0/24、靶場 10.105.0.0/24，見
+# var/global/wireguard.yaml 的 is_dev 分支說明）的 WireGuard peer（跟
+# 現在 Windows/WSL2 加入的方式一樣，見 playbook/windows/add-peer.yml），
+# buildctl 連這個服務的流量一定來自這個子網——所以直接拿這個子網本身
+# 當信任邊界，靠 firewall.sh.j2 的 ufw 規則擋，不另外設計 bearer
+# token/rotate 這種應用層的身份機制（討論過 token+自助 rotate+救援腳本
+# 的完整設計，使用者後來否決了——多一個獨立於 podman/k3s 之外的常駐
+# process 去管 token 狀態，維護成本不值得，這個子網邊界已經足夠嚴格）。
 ci_daemon_user: ci-daemon # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo/rustfs 彼此隔離
 # buildkitd 自己的 gRPC 埠，只發布在這台 VM 的 127.0.0.1（見
 # ci-daemon-install.yml），只有 caddy-proxy 容器透過 slirp4netns 的

@@ -258,8 +258,9 @@ func main() {
 	// cluster 自己的服務，一律走 wg-cluster。10.104.0.0/24（wg-basic）
 	// 目前只保留給 Harbor 用；is_basic_host=true 的 VM 上如果這裡也傳
 	// prefer-basic，forgejo.internal 會被誤寫成指到 wg-basic 的
-	// 10.104.0.1，而不是 wg-cluster 的 10.105.0.1（實機撞過，修掉前這支
-	// 腳本不分呼叫者一律「有 wg-basic 就優先用」）。
+	// 10.104.0.1，而不是 wg-cluster 自己的位址（正式環境 10.106.0.1、
+	// 靶場 10.105.0.1，見 var/global/wireguard.yaml 的 is_dev 分支說明；
+	// 實機撞過，修掉前這支腳本不分呼叫者一律「有 wg-basic 就優先用」）。
 	forgejoDnsApplyCmd := exec.Command(dnsApplyScript, ans.ForgejoHostname)
 	forgejoDnsApplyCmd.Stdout = os.Stderr
 	forgejoDnsApplyCmd.Stderr = os.Stderr

@@ -266,15 +266,19 @@ d-i preseed/late_command string \
   chmod 700 /target/srv/podman; \
   chmod 700 /target/srv/podman/keys; \
   chown -R root:root /target/srv/podman; \
-### sysctl/chrony——跟 preseed.cfg.j2 一樣的靜態設定，wireguard_cluster_
-### peer_subnet 是整個專案固定的常數（10.105.0.0/24），不是哪台 VM 才
-### 決定的值，可以安全烘進 day0。
+### sysctl/chrony——跟 preseed.cfg.j2 一樣的靜態設定。chrony 的 allow 規則
+### 不能只放 wireguard_cluster_peer_subnet 這個依 is_dev 決定的單一值——
+### day0 這份映像是 production/range 共用、無身分的，自己 render 時只會
+### 套用其中一個 is_dev，但之後會被 clone 去變成兩種 VM，所以這裡改用
+### wireguard_cluster_peer_subnet_production/_dev 兩個固定常數，兩個子網
+### 段都明確放行，不受這次 render 當下的 is_dev 影響。
   echo 'fs.inotify.max_user_watches = 1048576' > /target/etc/sysctl.d/99-inotify.conf; \
   echo 'fs.inotify.max_user_instances = 8192' >> /target/etc/sysctl.d/99-inotify.conf; \
   sed -i '/^\(pool\|server\|makestep\) /s/^/# /' /target/etc/chrony/chrony.conf; \
   echo 'server time.stdtime.gov.tw iburst' >> /target/etc/chrony/chrony.conf; \
   echo 'pool pool.ntp.org iburst' >> /target/etc/chrony/chrony.conf; \
-  echo 'allow {{ wireguard_cluster_peer_subnet }}' >> /target/etc/chrony/chrony.conf; \
+  echo 'allow {{ wireguard_cluster_peer_subnet_production }}' >> /target/etc/chrony/chrony.conf; \
+  echo 'allow {{ wireguard_cluster_peer_subnet_dev }}' >> /target/etc/chrony/chrony.conf; \
   echo 'makestep 1 -1' >> /target/etc/chrony/chrony.conf; \
   in-target systemctl disable systemd-timesyncd; \
   in-target systemctl enable chrony; \
@@ -369,7 +373,7 @@ d-i preseed/late_command string \
 ### 之後才移回這裡歸隊。
   mkdir -p /target/etc/wireguard/cluster /target/etc/wireguard/basic; \
   echo '[Unit]' > /target/etc/systemd/system/wg-cluster.service; \
-  echo 'Description=WireGuard (cluster, 10.105.0.0/24 -- management access + future k3s cluster traffic)' >> /target/etc/systemd/system/wg-cluster.service; \
+  echo 'Description=WireGuard (cluster -- management access + future k3s cluster traffic)' >> /target/etc/systemd/system/wg-cluster.service; \
   echo 'After=network.target' >> /target/etc/systemd/system/wg-cluster.service; \
   echo '[Service]' >> /target/etc/systemd/system/wg-cluster.service; \
   echo 'Type=oneshot' >> /target/etc/systemd/system/wg-cluster.service; \

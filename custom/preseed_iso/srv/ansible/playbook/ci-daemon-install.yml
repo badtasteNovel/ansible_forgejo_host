@@ -18,7 +18,9 @@
 # caddy-proxy（sites.d/ci-daemon.caddy.j2，debian.yml 在 build time 就
 # 渲染好，不是這支 playbook 的事，見該樣板開頭的說明）+ firewall.sh.j2——後者把
 # {{ caddy_proxy_ci_daemon_port }} 這個埠的來源鎖死在
-# {{ wireguard_cluster_peer_subnet }}（10.105.0.0/24，wg-cluster 這個網段）
+# {{ wireguard_cluster_peer_subnet }}（wg-cluster 這個網段，正式環境
+# 10.106.0.0/24、靶場 10.105.0.0/24——見 var/global/wireguard.yaml 的
+# is_dev 分支說明）
 # 本身，之後 k3s cluster 加入 wg-cluster 當 peer（跟現在 Windows/WSL2 同一套
 # add-peer.yml 流程）就自動滿足這個邊界，不需要應用層再多一道驗證。完整
 # 討論見 var/ci-daemon.yaml 開頭的說明。

@@ -9,8 +9,12 @@
 # 只有 WSL2 自己這一組——它是第一個要接通隧道的，沒有它就沒有起點，之後
 # 的機器才能透過它動態加入。
 #
-# 固定用 "wsl" 當目錄名稱（不再是 peer1/peer2 這種匿名編號），固定配
-# 10.105.0.2（VM 自己是 .1）——只有這一組，不需要用編號推算位址。
+# 固定用 "wsl" 當目錄名稱（不再是 peer1/peer2 這種匿名編號），固定配給
+# WSL2 自己（VM 自己是 .1）——只有這一組，不需要用編號推算位址。production
+# 跟 range 現在是不同網段（見 var/global/wireguard.yaml 的 is_dev 分支說
+# 明），所以這裡配給 WSL2 的位址也要跟著分流：production 10.106.0.2、
+# range 10.105.0.2。呼叫前要先 set 好 is_dev（跟 wireguard_peers_dir 一樣，
+# debian.yml 呼叫時本來就在範圍內）。
 #
 # 全部靠 creates:/force: false 做 idempotent，重複跑 build:debian 不會
 # 重新產生、不會換掉現有的 WSL2 身分（換掉的話，本機已經在用的 wg0.conf
@@ -24,9 +28,9 @@
     state: directory
     mode: "0700"
 
-- name: '寫入固定配給 WSL2 的位址（10.105.0.2）'
+- name: '寫入固定配給 WSL2 的位址（production 10.106.0.2 / range 10.105.0.2）'
   ansible.builtin.copy:
-    content: "10.105.0.2"
+    content: "{{ '10.105.0.2' if is_dev else '10.106.0.2' }}"
     dest: "{{ wireguard_peers_dir }}/wsl/address"
     mode: "0600"
     force: false

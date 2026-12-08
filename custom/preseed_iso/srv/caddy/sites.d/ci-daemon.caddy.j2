@@ -14,7 +14,8 @@
 #
 # 不走 hostname 分流（不像 443 上那幾個服務用 Host header 決定轉去哪個
 # 後端）——這個 site 綁在自己獨立的埠（{{ caddy_proxy_ci_daemon_port }}），
-# 整台 VM 只有 wg-cluster（10.105.0.0/24）能連到這個埠（見
+# 整台 VM 只有 wg-cluster（正式環境 10.106.0.0/24、靶場 10.105.0.0/24）
+# 能連到這個埠（見
 # firewall.sh.j2），同一個埠上不會有其他服務混進來，不需要再用 hostname
 # 區分，也因此不會跟 catch-all.caddy/force-https.caddy 那組「沒有
 # hostname 的位址互相搶 default TLS 自動化政策」的衝突扯上關係——那個衝突

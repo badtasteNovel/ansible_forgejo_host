@@ -33,7 +33,7 @@
     keys_dir: "{{ playbook_dir }}/../../custom/generated/keys" # 只給正式環境用，不是 is_dev 分流的——見本檔開頭說明
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
-    wireguard_cluster_vm_address: "10.105.0.1"
+    wireguard_cluster_vm_address: "10.106.0.1" # production 固定值——range 現在用不同網段（10.105.0.0/24），見 var/global/wireguard.yaml 的 is_dev 分支說明
     wireguard_cluster_listen_port: 51820
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
     known_hosts_path: "{{ keys_dir }}/known-hosts/known_hosts"
@@ -168,6 +168,6 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "WSL2 自己的 WireGuard 隧道已經接通（10.105.0.2，VM 的 {{ wireguard_cluster_vm_address }}）。"
+          - "WSL2 自己的 WireGuard 隧道已經接通（{{ (wsl_peer_address_raw.content | b64decode).strip() }}，VM 的 {{ wireguard_cluster_vm_address }}）。"
           - "之後 SSH 到 VM 要改連 {{ wireguard_cluster_vm_address }}，不是它的 LAN IP——VM 的 sshd 已經只監聽 WireGuard 這個位址。"
           - "接下來會呼叫 playbook/windows/add-peer.yml，幫原生 Windows 動態加入另一組獨立的 peer。"

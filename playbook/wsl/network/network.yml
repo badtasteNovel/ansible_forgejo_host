@@ -82,12 +82,10 @@
 #
 # 完全照抄 lg-laravel 的 firewall:agent：VXLAN（cilium 的 node-to-node
 # overlay，UDP 8472）、cilium health check（TCP 4240）要同時放行物理 LAN
-# （192.168.0.0/24）跟 wgx 的 WireGuard 子網（10.100.0.0/24）兩個來源——
+# （192.168.0.0/24）跟 wgx 的 WireGuard 子網（10.105.0.0/24）兩個來源——
 # 流量可能直接走物理網卡，也可能解包自 wgx 隧道，兩種都要開；WireGuard
 # wgx 自己的監聽埠（UDP 51820）只開放物理 LAN，因為 handshake 封包本來
-# 就是從實體網路打進來的。這些子網是 lg-laravel 自己的（10.100.0.0/24
-# 是它的 wgx 子網，跟這個專案自己的 WireGuard 子網 10.105.0.0/24 是完全
-# 不同的兩個隧道，共用同一台 WSL2 當 peer 而已）。
+# 就是從實體網路打進來的。
 #
 # ---------- root-mount-shared ----------
 #

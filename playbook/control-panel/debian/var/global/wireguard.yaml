@@ -4,7 +4,13 @@
 # 管理面存取（SSH）、以後要接的 k3s cluster 流量都走這條，VM 自己固定是
 # .1——這是這個專案的慣例（每個 cluster 自己的 control-panel 永遠是自己
 # 這個 /24 網段的 .1，不同 cluster 的這個網段互相隔離、不互通，不會衝突，
-# 跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）。basic 是另一套
+# 跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）。但 production 跟
+# 本機靶場（range）是這條慣例唯一的例外：兩者故意用不同網段（見下面
+# wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 的 is_dev
+# 分支），不是因為網段本身會衝突，而是因為 range 是唯一跟 production
+# 共用同一個控制端（WSL2）工具鏈/known_hosts/wg0.conf 的環境，兩邊用
+# 同一個位址時，WSL2 自己的 known_hosts/wg0.conf 狀態會在兩者之間互相
+# 污染（實機撞過）。basic 是另一套
 # 完全獨立的 WireGuard 網段，給「不屬於任何單一 cluster、但多個 cluster
 # 都要共用」的基礎設施用（目前只有 Harbor——一個 Harbor 要給多個 k3s
 # cluster 當 pull-through cache，如果 Harbor 只能透過 cluster 自己的
@@ -18,8 +24,10 @@
 # 現場產生/加入 peer（見該目錄下腳本自己的說明）——兩套機制並存，彼此
 # 不取代。
 
-wireguard_cluster_vm_address: "10.105.0.1"
-wireguard_cluster_peer_subnet: "10.105.0.0/24" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來
+wireguard_cluster_vm_address: "{{ '10.105.0.1' if is_dev else '10.106.0.1' }}" # production 跟本機靶場現在刻意用不同網段（production 10.106.0.0/24、range 10.105.0.0/24）——不是因為兩者在線路上真的會衝突（WireGuard 的內部位址本來就是虛擬私有子網，不同 VM 彼此隔離），而是因為 range 是唯一一個跟 production 共用同一個控制端（WSL2）工具鏈/known_hosts/wg0.conf 的特例，實測撞過：WSL2 的 wg0 隧道一旦指向過 range，known_hosts 裡 `[10.105.0.1]:52222` 這行留的是 range 的 host key，之後 task add-peer 連 production 會直接被 SSH 判定「REMOTE HOST IDENTIFICATION HAS CHANGED」。這個檔案會原封不動 render 進 day1_payload_dir（見 debian.yml 把這個檔案從 copy 改成 template 的那個 task），is_dev 在 VM 端的 *-install.yml 裡不存在，所以這個分支只能在 debian.yml/day0.yml 自己的 render 階段解析完、寫成已經決定好的字面值出去，不能留著原始 Jinja 運算式讓 VM 端重新解析一次
+wireguard_cluster_peer_subnet: "{{ '10.105.0.0/24' if is_dev else '10.106.0.0/24' }}" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來
+wireguard_cluster_peer_subnet_production: "10.106.0.0/24" # 只給 day0 自己用（day0-preseed.cfg.j2 的 late_command 寫 chrony.conf 的 allow 規則）——day0 是 prod/range 共用的無身分映像，render 自己這一份時只會套用其中一個 is_dev 值，但 chrony 要能同時服務將來 clone 出去的兩種 VM，所以這裡明確列出兩個子網段都放行，不能只靠上面那個依 is_dev 決定的單一值。改了上面 wireguard_cluster_peer_subnet 的字面值，這兩個也要跟著改
+wireguard_cluster_peer_subnet_dev: "10.105.0.0/24"
 wireguard_cluster_listen_port: 51820
 wireguard_basic_vm_address: "10.104.0.1"
 wireguard_basic_peer_subnet: "10.104.0.0/24"

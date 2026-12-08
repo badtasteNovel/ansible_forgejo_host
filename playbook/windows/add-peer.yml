@@ -15,23 +15,30 @@
 # 放進 Windows 原生環境的 <家目錄>\.wireguard\<vm_name>.conf——你自己手動在
 # WireGuard for Windows 裡匯入這個檔案、按下啟用，原生 Windows 這邊就接通了。
 #
-# driving_ssh_target/driving_known_hosts_path 這兩個值由呼叫端決定，原因：
+# driving_ssh_target/driving_known_hosts_path/wireguard_cluster_vm_address
+# 這三個值由呼叫端決定，原因：
 # - task add-peer（正式環境）：sshd 只監聽 WireGuard 位址（見 preseed.cfg.j2
 #   的 ssh.socket 覆寫），所以呼叫前要先跑 playbook/wsl/connect.yml 接通 WSL2
-#   自己的隧道，driving_ssh_target 傳 10.105.0.1（WireGuard 位址），
-#   driving_known_hosts_path 傳 connect.yml 寫好的那份持久化 known_hosts。
-# - task range:add-peer（本機 Vagrant/Hyper-V 靶場）：sshd 本來就開放
+#   自己的隧道，driving_ssh_target 傳 10.106.0.1（production 的 WireGuard
+#   位址），driving_known_hosts_path 傳 connect.yml 寫好的那份持久化
+#   known_hosts，wireguard_cluster_vm_address 也傳 10.106.0.1。
+# - task range:add-peer（本機 QEMU 靶場）：sshd 本來就開放
 #   lan_subnet（is_dev=true，見 preseed.cfg.j2），不需要接通任何隧道，
 #   driving_ssh_target 直接傳 vm_endpoint_ip（LAN IP），driving_known_hosts_path
 #   傳 /dev/null（靶場 VM 是拋棄式的，host key 常換，現場 accept-new，不持久化
-#   ——跟 task ssh:range 的作法一致）。
-# 這支 playbook 本身完全不關心「為什麼」會拿到這兩個值，純粹照給定的值連過去。
+#   ——跟 task ssh:range 的作法一致），wireguard_cluster_vm_address 傳
+#   10.105.0.1（range 的 WireGuard 位址）。
+# production 跟 range 現在用不同網段（見 var/global/wireguard.yaml 的
+# is_dev 分支說明），這支檔案本身刻意不知道 is_dev 是什麼，所以
+# wireguard_cluster_vm_address 不能像以前一樣寫死在這裡，改成跟
+# driving_ssh_target 一樣由呼叫端決定。
+# 這支 playbook 本身完全不關心「為什麼」會拿到這些值，純粹照給定的值連過去。
 #
 # 跟 driving_ssh_target 不是同一個值的是 vm_endpoint_ip——這是 VM 真正的
 # LAN DHCP IP，無論正式環境還是靶場都要傳，給 Windows 自己的 .conf 當
 # Endpoint 用（Windows 之後是真的要連這個位址做 WireGuard handshake，不是
 # driving_ssh_target 那個「這次 playbook 執行時拿來跑 wg set 的管道」）。
-# 正式環境這兩個值不一樣（driving_ssh_target 是 10.105.0.1，vm_endpoint_ip
+# 正式環境這兩個值不一樣（driving_ssh_target 是 10.106.0.1，vm_endpoint_ip
 # 是 LAN IP）；靶場這兩個值剛好相同（都是 vm_endpoint_ip），純屬巧合，不是
 # 這兩個變數本來就該是同一件事。
 #
@@ -64,7 +71,6 @@
     vm_ssh_port: 52222
     identity_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519" # SSH 進 VM 動態註冊 Windows 要用，跟原生 Windows 之後複製過去用的是同一把
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
-    wireguard_cluster_vm_address: "10.105.0.1" # VM 在 WireGuard 內部網段自己的位址，固定常數，跟 is_dev 無關
     wireguard_cluster_listen_port: 51820
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
 
@@ -78,7 +84,7 @@
         windows_peer_address: "{{ windows_peer_address }}"
         keys_dir: "{{ keys_dir }}"
 
-    - name: '確認有指定必要的參數（keys_dir/driving_ssh_target/driving_known_hosts_path 由呼叫端——task add-peer 或 task range:add-peer——決定，見本檔開頭的說明）'
+    - name: '確認有指定必要的參數（keys_dir/driving_ssh_target/driving_known_hosts_path/wireguard_cluster_vm_address 由呼叫端——task add-peer 或 task range:add-peer——決定，見本檔開頭的說明）'
       ansible.builtin.assert:
         that:
           - vm_endpoint_ip is defined
@@ -93,7 +99,9 @@
           - driving_ssh_target | length > 0
           - driving_known_hosts_path is defined
           - driving_known_hosts_path | length > 0
-        fail_msg: "請用 --extra-vars 指定 vm_endpoint_ip、vm_name、windows_peer_address、keys_dir、driving_ssh_target、driving_known_hosts_path，或直接跑 task add-peer/task range:add-peer 讓它自動帶好這些值"
+          - wireguard_cluster_vm_address is defined
+          - wireguard_cluster_vm_address | length > 0
+        fail_msg: "請用 --extra-vars 指定 vm_endpoint_ip、vm_name、windows_peer_address、keys_dir、driving_ssh_target、driving_known_hosts_path、wireguard_cluster_vm_address，或直接跑 task add-peer/task range:add-peer 讓它自動帶好這些值"
 
     - name: '確認 VM 自己的 WireGuard 金鑰已經存在（VM 的身分只歸 control-panel/debian/debian.yml 管，這裡不幫忙產生）'
       ansible.builtin.stat:
