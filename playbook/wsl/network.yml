@@ -475,12 +475,33 @@
 # 修法：不要讓 Windows 連 127.0.0.1，改連 Windows 自己某張現有網卡上
 # 額外加的一個固定 IP（不是建一張新的 loopback adapter——那條路需要
 # devcon/Hyper-V 模組/Chocolatey 之類額外依賴，這個專案一路避免這種
-# 額外相依性）。mirrored 模式會把 Windows 全部網卡（不只 loopback）
-# 一併同步進 WSL2，所以 QEMU 的 hostfwd（綁 0.0.0.0，見 task
-# range:deploy）本來就會一併監聽到這個新位址；Windows 連自己這張現有
-# 網卡上的一個位址，完全不會經過那條有問題的 127.0.0.1 loopback
-# forwarding 路徑，繞開問題，不是修好問題本身（原因還沒有100%查清楚，
-# 但不值得為了查清楚卡住整個流程，跟這個專案一路的做法一致）。
+# 額外相依性；KM-TEST Loopback Adapter 本身不需要 Hyper-V，但自動化建立
+# 一樣得靠 devcon/pnputil，腳本一樣髒，沒有比較好）。mirrored 模式會把
+# Windows 全部網卡（不只 loopback）一併同步進 WSL2，所以 QEMU 的
+# hostfwd（綁 0.0.0.0，見 task range:deploy）本來就會一併監聽到這個新
+# 位址；Windows 連自己這張現有網卡上的一個位址，完全不會經過那條有問題
+# 的 127.0.0.1 loopback forwarding 路徑，繞開問題，不是修好問題本身
+# （原因還沒有100%查清楚，但不值得為了查清楚卡住整個流程，跟這個專案
+# 一路的做法一致）。
+#
+# 這個額外 IP 綁在哪張介面上，原本（第一版）用「現場查目前的預設路由
+# 走哪張卡」動態決定——使用者指出這樣選到的可能是實體網卡（WiFi/有線），
+# 一旦斷線/切換網路，這張卡整個進入 Media Disconnected，掛在上面的 IP
+# 會跟著失效。真的查了這台機器的 Get-NetAdapter/Get-NetRoute 才發現問題
+# 比想的還明顯：目前預設路由走的根本不是實體網卡本身，是
+# vEthernet (External Switch)（這個專案早期 Hyper-V range 設計留下來、
+# 橋接到實體網卡的虛擬交換器）——一樣會跟著實體連線狀態走，不是穩定的
+# 選擇。改成明確指定 vEthernet (Default Switch)：這張是 Hyper-V 平台
+# （WSL2 的 Virtual Machine Platform 功能本身就依賴這一層）自動建立、
+# 跟實體網卡連線狀態完全無關的內部交換器，只要 WSL2 能用，這張就存在
+# ——不再「現場查」，直接指名這張，查不到就讓這個 task 直接失敗、印出
+# 清楚的錯誤，不要悶著頭挑一張可能不穩定的介面。
+#
+# -SkipAsSource $true：沒有這個旗標，Windows 在某些對外發送、沒有明確
+# 指定來源 IP 的連線（例如對區網的廣播）有機會誤選這個新位址當來源，
+# 造成區網路由異常——這個旗標只影響「這台機器主動發起、沒指定來源」的
+# 流量，不影響任何明確綁定這個位址的服務（包括 WSL2 這邊收到的連線），
+# 不會讓這個位址變得不能用，純粹避免它被誤用。
 #
 # 用 /32（單一主機路由），不是配一個完整子網——只是要多一個穩定、
 # 不受 DHCP 影響的位址，不需要真的規劃一個子網。選的這個位址
@@ -494,12 +515,19 @@
 # 同一個谨慎心態：網卡本身如果被使用者手動移除重建、或 Windows Update
 # 重置了網路設定，開機時能自動補回來，不用重新手動跑一次這支 playbook
 # 才會發現。
+#
+# 未驗證：vEthernet (Default Switch) 底下綁的這個額外 IP，在 mirrored
+# 模式下是不是真的會被同步進 WSL2——目前只確認這張介面本身存在、不受
+# 實體連線狀態影響，還沒有實機跑完整條鏈（建 IP → WSL2 看到同一個位址
+# → QEMU hostfwd 聽到 → WireGuard 握手成功）驗證過，跟這個專案一路的
+# 誠實標準一致，第一次真的跑之前自己先核對。
 
 - name: 'Windows 端固定一個額外 IP（靶場 WireGuard Endpoint 用，繞開 mirrored 模式對 UDP loopback forwarding 的已知限制）'
   hosts: windows
   gather_facts: false
   vars:
     range_wireguard_endpoint_ip: "10.255.255.1" # 跟 custom/scripts/tasks/go-task/range.yaml 的 add-peer task 傳進 vm_endpoint_ip 的那個值必須一致，兩邊各自硬寫同一個字面值，沒有共用變數的機制（同一個專案慣例，見其他地方 harbor_tgz_name 之類的說明）
+    range_fixed_ip_interface_alias: 'vEthernet (Default Switch)' # Hyper-V 平台自動建立、跟實體網卡連線狀態無關的內部交換器，見上面的說明——明確指名，不要現場查預設路由挑一張可能不穩定的介面
     fixed_ip_script_path: 'C:\ProgramData\ansible-range-fixed-ip.ps1'
     fixed_ip_task_name: 'AnsibleRangeFixedIp'
   tasks:
@@ -508,14 +536,22 @@
         dest: "{{ fixed_ip_script_path }}"
         content: |
           $fixedIp = '{{ range_wireguard_endpoint_ip }}'
+          $ifaceAlias = '{{ range_fixed_ip_interface_alias }}'
+
           $existing = Get-NetIPAddress -IPAddress $fixedIp -ErrorAction SilentlyContinue
           if ($existing) {
             Write-Output "ALREADY_EXISTS"
-          } else {
-            $iface = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).InterfaceAlias
-            New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $iface | Out-Null
-            Write-Output "CREATED_NOW"
+            exit 0
           }
+
+          $iface = Get-NetAdapter -Name $ifaceAlias -ErrorAction SilentlyContinue
+          if (-not $iface) {
+            Write-Error "找不到介面 '$ifaceAlias'（Hyper-V 的 Default Switch——WSL2 需要的 Virtual Machine Platform 功能沒有啟用，或這張介面被改名/移除了）"
+            exit 1
+          }
+
+          New-NetIPAddress -IPAddress $fixedIp -PrefixLength 32 -InterfaceAlias $ifaceAlias -SkipAsSource $true | Out-Null
+          Write-Output "CREATED_NOW"
 
     - name: '立刻執行一次固定 IP 套用腳本'
       ansible.windows.win_shell: "powershell.exe -ExecutionPolicy Bypass -File {{ fixed_ip_script_path }}"
