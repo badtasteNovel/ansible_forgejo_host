@@ -54,7 +54,7 @@ variable "memory_mb" {
 
 variable "disk_size_mb" {
   type    = number
-  default = 70656 # day0-preseed.cfg.j2 現在用自訂 expert_recipe 切出 /boot(1GB)+root(12GB)+swap(2GB)+home(22GB)+srv(30GB)＝67GB，這裡要跟著調大到至少這個總和——留了 2GB 餘裕給 LVM/分割表本身的 overhead。home 從原本的 5GB 放大到 22GB 是實機撞過真的 bug：8 個 day-1 服務共用的 podman storage 總量逼近/超過原本的固定配額，見 day0-preseed.cfg.j2 那段 home 分割區自己的完整說明。Harbor/RustFS/data 這些才是 Stage 2 clone 之後才會有的額外磁碟，不在這個總和裡
+  default = 97280 # day0-preseed.cfg.j2 現在用自訂 expert_recipe 切出 /boot(1GB)+root(30GB)+swap(2GB)+home(30GB)+srv(30GB)＝93GB，這裡要跟著調大到至少這個總和——留了 2GB 餘裕給 LVM/分割表本身的 overhead。root 從 12GB 放大到 30GB 是幫以後要裝的 k3s 預留空間（k3s/containerd 的資料目錄落在 root 底下，不是 home）；home 從 5GB 放大到 30GB 是實機撞過真的 bug：day-1 服務共用的 podman storage 總量逼近/超過原本的固定配額，見 day0-preseed.cfg.j2 那段 root/home 分割區自己的完整說明。Harbor/RustFS/data 這些才是 Stage 2 clone 之後才會有的額外磁碟，不在這個總和裡
 }
 
 source "qemu" "debian_day0" {

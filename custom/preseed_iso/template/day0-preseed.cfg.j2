@@ -140,24 +140,33 @@ d-i partman-lvm/confirm_nooverwrite boolean true
 ### /boot 維持獨立的實體 primary partition（不進 LVM）——bootloader
 ### 本來就不建議裝在 LVM 邏輯磁區上。
 ###
-### /home 從 5GB 放大到 22GB、filesystem 從 ext4 換成 xfs——實機撞過：
-### 8 個 day-1 服務（harbor/caddy-proxy/forgejo/rustfs/ci-daemon/
-### openbao/prometheus/perses）的 rootless podman image/layer 全部
-### 共用同一顆原本只有 5GB 的 /home，結果 perses 的 podman pull 直接
-### no space left on device——不是哪個服務異常暴增，是 8 個服務的
-### podman storage 總量本來就已經逼近、甚至超過這個固定配額（harbor
-### 自己就要將近 2GB，官方 image 群本身就大）。放大到 22GB 只解決「總量
-### 不夠」這一半；另一半（怎麼公平分配、避免某一個服務以後失控吃光
-### 全部）靠 XFS Project Quota 解決——每個服務使用者各自有自己的
-### quota 上限（見 postinst.j2 的說明，那裡才知道這 8 個帳號叫什麼
-### 名字），這是改用 XFS 的唯一理由：ext4 的 project quota 工具鏈
-### 比較不直覺（需要 tune2fs -O project,quota 另外開），XFS 原生支援
-### 得乾淨很多。這裡只負責「切出一顆 XFS 的 /home，而且掛載時就開
-### project quota（prjquota）」，quota 的實際門檻數字留給 postinst.j2
-### ——那個時間點才知道 8 個服務帳號的名字（day0 建置時這些帳號都還
-### 不存在，是 Stage 2 才建的）。
+### root 從 12GB 放大到 30GB——不是現在就需要（目前只用 2.8GB），是
+### 幫以後要裝的 k3s 預留空間。k3s 自己的資料目錄（/var/lib/rancher/
+### k3s，containerd 的 image/container 存儲都在這裡）落在 root 分割區
+### 底下，不是任何服務使用者的 home，跟下面 /home 那段的 XFS Project
+### Quota 完全無關。這裡選擇直接放大 root 本身（不是在 VG 裡留一塊
+### 「還沒分配」的空間，之後再 lvextend）——這台 VM 的磁碟空間成本
+### 低、現在就決定好，不用等真的要裝 k3s 那天再回頭處理這件事。
 ###
-### 系統碟（/boot+/+swap+/home）小計 37GB、/srv 30GB，總共 67GB——下面
+### /home 從 5GB 放大到 30GB、filesystem 從 ext4 換成 xfs——實機撞過：
+### day-1 服務（harbor/caddy-proxy/forgejo/rustfs/ci-daemon/openbao/
+### prometheus/perses，加上還沒裝但已經先預留帳號的 otel-collector/
+### dex）的 rootless podman image/layer 全部共用同一顆原本只有 5GB 的
+### /home，結果 perses 的 podman pull 直接 no space left on device
+### ——不是哪個服務異常暴增，是這些服務的 podman storage 總量本來就
+### 已經逼近、甚至超過這個固定配額（harbor 自己就要將近 2GB，官方
+### image 群本身就大）。放大只解決「總量不夠」這一半；另一半（怎麼
+### 公平分配、避免某一個服務以後失控吃光全部）靠 XFS Project Quota
+### 解決——每個服務使用者、連同 charlie（維運帳號，沒有 podman 服務但
+### 常態要用空間）各自有自己的 quota 上限（見 postinst.j2 的說明，那裡
+### 才知道這些帳號叫什麼名字），這是改用 XFS 的唯一理由：ext4 的
+### project quota 工具鏈比較不直覺（需要 tune2fs -O project,quota 另外
+### 開），XFS 原生支援得乾淨很多。這裡只負責「切出一顆 XFS 的 /home，
+### 而且掛載時就開 project quota（prjquota）」，quota 的實際門檻數字
+### 留給 postinst.j2——那個時間點才知道這些帳號的名字（day0 建置時這些
+### 帳號都還不存在，是 Stage 2 才建的）。
+###
+### 系統碟（/boot+/+swap+/home）小計 63GB、/srv 30GB，總共 93GB——下面
 ### debian.pkr.hcl 的 disk_size_mb 要跟著調大到至少這個總和，兩邊要
 ### 對得上。
 d-i partman-auto/expert_recipe string \
@@ -168,7 +177,7 @@ d-i partman-auto/expert_recipe string \
       use_filesystem{ } filesystem{ ext4 } \
       mountpoint{ /boot } \
     . \
-    12288 12288 12288 ext4 \
+    30720 30720 30720 ext4 \
       $lvmok{ } method{ lvm } \
       vg_name{ debian-day0-vg } lv_name{ root } \
       method{ format } format{ } \
@@ -180,7 +189,7 @@ d-i partman-auto/expert_recipe string \
       vg_name{ debian-day0-vg } lv_name{ swap_1 } \
       method{ swap } format{ } \
     . \
-    22528 22528 22528 xfs \
+    30720 30720 30720 xfs \
       $lvmok{ } method{ lvm } \
       vg_name{ debian-day0-vg } lv_name{ home } \
       method{ format } format{ } \

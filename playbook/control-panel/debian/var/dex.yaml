@@ -1,0 +1,9 @@
+---
+# dex 相關常數——跟 debian.yml 自己的 vars_files: 串起來。這個服務本身還
+# 沒有對應的 dex-install.yml（尚未實作，只是先把 rootless 使用者這個常數
+# 定下來），目前唯一的消費者是 debian.yml 的 vm_home_quotas——使用者要求
+# otel-collector/dex 的 /home 配額要先預留好（跟 openbao/ci-daemon/perses
+# 同一個量級，1GB），免得等真的寫安裝 playbook 時才回頭補這份清單。之後
+# 補 dex-install.yml 時，這個檔案理所當然會依照其他服務（harbor.yaml/
+# openbao.yaml 等）的慣例長出 home/data_dir/port 之類的常數。
+dex_user: dex # rootless 專屬系統使用者，跟其他服務使用者彼此隔離，先佔位、尚未有對應的安裝 playbook

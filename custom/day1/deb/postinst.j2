@@ -31,7 +31,12 @@ esac
 ### setup-rootless-users.sh 同一套邏輯（現有最大 subuid/subgid +1 動態
 ### 算），差別是 podman-svc 這個群組已經在 day-0 建好了（見
 ### day0-preseed.cfg.j2），這裡只需要 usermod -aG，不用 groupadd。
-for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }} {{ ci_daemon_user }} {{ openbao_user }} {{ prometheus_user }} {{ perses_user }}; do
+### otel-collector/dex 這兩個還沒有對應的安裝 playbook（見
+### var/otel-collector.yaml、var/dex.yaml），但帳號/home 目錄還是先在這裡
+### 建好——下面的 XFS Project Quota 迴圈是照 /home/<user> 路徑設定，沒有
+### home 目錄就沒有東西可以設定 quota，所以這兩個服務的帳號不能等到真的
+### 寫安裝 playbook 時才補。
+for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_user }} {{ ci_daemon_user }} {{ openbao_user }} {{ prometheus_user }} {{ perses_user }} {{ otel_collector_user }} {{ dex_user }}; do
   useradd --system --shell /usr/sbin/nologin --create-home --password '*' "$u"
   usermod -aG podman-svc "$u"
   NEXT=$(awk -F: 'BEGIN{m=100000}{e=$2+$3; if(e>m)m=e}END{print m}' /etc/subuid)
