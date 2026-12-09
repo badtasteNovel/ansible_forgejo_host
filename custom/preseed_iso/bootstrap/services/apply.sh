@@ -90,7 +90,7 @@ ensure_ee_image
 # 強制功能，沒有條件分支會跳過，但集中建好的理由跟 harbor 一樣：
 # ansible-navigator 驗證的是掛載清單裡*全部*的路徑，不分散到各自 .sh
 # 自己顧自己的比較不會漏。
-mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao /home/prometheus /home/perses
+mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao /home/prometheus /home/perses /home/otel-collector
 
 # 先宣告成空字串，純粹是給人看的文件（標示「這支腳本最後會用到這個變數」），
 # 不影響行為——harbor_setup 執行完之後會直接覆寫成真正的值，沒有加這行
@@ -145,12 +145,19 @@ harbor_finalize
 # 互相依賴的順序，跟 rustfs.sh/forgejo.sh 當初接進來的理由一樣。
 "$SCRIPT_DIR/ci-daemon.sh"
 
+# otel-collector.sh 排在 rustfs.sh/ci-daemon.sh 之後、prometheus.sh 之前
+# ——otel-collector-install.yml 要向 RustFS 的 admin API 建 metrics-reader
+# 這個使用者，RustFS 得先存在；排在 prometheus.sh 之前純粹是讓 Prometheus
+# 啟動時 scrape 的兩個 target（otel-collector/rustfs-bucket-exporter）
+# 已經先存在，不是必要條件（見 otel-collector.sh 開頭的完整說明）。
+"$SCRIPT_DIR/otel-collector.sh"
+
 # prometheus.sh/perses.sh 排在最後——這兩個不依賴 Harbor/caddy-proxy/
-# OpenBao/Forgejo/RustFS/ci-daemon 任何東西（純粹監視這台 VM 自己的主機
-# 資源），一樣是把新服務接在既有流程最後面，不打擾既有那幾步互相依賴的
-# 順序。兩者之間有順序：perses.sh 要排在 prometheus.sh 之後——Perses 的
-# datasource 連的是 Prometheus 發布在 127.0.0.1 的那個埠，Prometheus 得
-# 先存在（見 perses-install.yml 開頭的說明）。
+# OpenBao/Forgejo/RustFS/ci-daemon/otel-collector 任何東西（純粹監視這台
+# VM 自己的主機資源），一樣是把新服務接在既有流程最後面，不打擾既有那
+# 幾步互相依賴的順序。兩者之間有順序：perses.sh 要排在 prometheus.sh 之後
+# ——Perses 的 datasource 連的是 Prometheus 發布在 127.0.0.1 的那個埠，
+# Prometheus 得先存在（見 perses-install.yml 開頭的說明）。
 "$SCRIPT_DIR/prometheus.sh"
 "$SCRIPT_DIR/perses.sh"
 
@@ -173,3 +180,4 @@ echo "  RustFS：https://${RUSTFS_HOSTNAME}"
 echo "  ci-daemon（buildkitd）：tcp://${wireguard_cluster_address}:${CADDY_PROXY_CI_DAEMON_PORT}（buildctl 另外要帶 --tlscacert 指到 caddy-proxy 的本地 CA；只有 wg-cluster 的 peer 能連，見 firewall.sh.j2）"
 echo "  OpenBao：127.0.0.1:${OPENBAO_API_PORT}（不對外曝露，只能在 VM 本機用 sudo /srv/scripts/decode/openbao.sh 查任何密碼）"
 echo "  Perses（主機資源 dashboard）：https://${PERSES_HOSTNAME}（免登入，存取控制交給網路層；Prometheus 本身只給 Perses 讀，沒有接 caddy-proxy）"
+echo "  otel-collector/rustfs-bucket-exporter：127.0.0.1 only（接 RustFS 的 OTLP metrics，重新曝露成 Prometheus 格式，沒有接 caddy-proxy——純粹是 Prometheus 自己的 scrape target，不是給人看的服務）"

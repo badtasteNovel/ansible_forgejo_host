@@ -217,6 +217,9 @@ ansible-navigator:
       - src: /home/perses
         dest: /home/perses
         options: rw
+      - src: /home/otel-collector
+        dest: /home/otel-collector
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
       # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/
@@ -355,6 +358,19 @@ ansible-navigator:
         options: rw
       - src: /srv/perses
         dest: /srv/perses
+        options: rw
+      # /srv/otel-collector——otel-collector-install.yml 裡「寫
+      # config.yaml」「寫 rustfs-bucket-exporter.env」這幾個 task 都沒有
+      # delegate_to，直接在這個 EE 容器裡執行，要掛進來才能讓這些寫入
+      # 真的落在主機上的真實路徑，跟上面 /srv/prometheus/srv/perses 同一個
+      # 模式（CLAUDE.md 裡「新增 /srv/<service> 路徑」checklist 的第 2 步）
+      # ——這個路徑底下還有 bucket-exporter/ 這個真正有內容（main.go 等
+      # 原始碼檔案）的子目錄，不是空的，podman build 那個 task 本身是
+      # delegate_to: ansible_runner_host（真正在 host 上執行，不需要這個
+      # 掛載才能讀到），這條掛載純粹是給上面那兩個沒有 delegate_to 的
+      # 寫入 task 用。
+      - src: /srv/otel-collector
+        dest: /srv/otel-collector
         options: rw
       # 原本這裡還有 /var/lib/harbor（vm_harbor_mount_path，Harbor 的持久
       # 資料卷，FHS 慣例路徑，不是放在 /srv 底下的東西）——現在整條拿掉了。

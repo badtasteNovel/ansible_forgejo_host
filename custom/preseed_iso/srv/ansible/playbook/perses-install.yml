@@ -26,11 +26,14 @@
 #
 # Perses 容器網路：要連 Prometheus 發布在主機 127.0.0.1 的那個埠，但
 # perses 跟 prometheus 是兩個完全獨立的 rootless 使用者，彼此的 podman
-# 預設網路互不相通（完整理由見 caddy-proxy-install.yml 開頭「曾經短暫改版、
-# 後來證實走不通」那段）——解法直接複用 caddy-proxy 自己已經驗證過的同一招：
-# Network=slirp4netns:allow_host_loopback=true,cidr={{ perses_loopback_cidr }}，
-# 連這個 cidr 算出來的 gateway 位址（{{ perses_loopback_gateway }}）就等於
-# 連主機的 loopback。
+# 預設網路互不相通（完整理由見 caddy-proxy-install.yml 開頭的完整說明）
+# ——解法是 pasta 的 -T（--tcp-ns，精準轉送單一埠，見
+# caddy-proxy-install.yml/var/caddy-proxy.yaml 開頭這一輪統一換掉的完整
+# 說明）：Network=pasta:-T,{{ prometheus_port }}，容器內部打
+# 127.0.0.1:{{ prometheus_port }} 就會被轉送到 Prometheus 真正發布的那個
+# 埠，不再需要像 slirp4netns:allow_host_loopback 那樣開一個能摸到整段
+# host loopback 的閘道位址——perses_loopback_cidr/perses_loopback_gateway
+# 這兩個常數已經整個刪掉。
 #
 # config.yaml 沒有寫 security: 區塊——Perses 官方預設（不寫這個區塊）就是
 # 免登入模式，跟 var/perses.yaml 開頭說明的「存取控制交給網路層」一致，
@@ -62,7 +65,7 @@
     - /srv/ansible/var/perses.yaml
     - /srv/ansible/var/images.yaml # perses_image
     - /srv/ansible/var/prometheus.yaml # prometheus_port
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway/caddy_proxy_internal_port
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────
@@ -106,7 +109,7 @@
           metadata:
             name: standalone
 
-    - name: '寫 provisioning/datasource.yaml（連 Prometheus，跟 Harbor 的 datasource 同一個 HTTPProxy 手法——瀏覽器自己連不到 {{ perses_loopback_gateway }} 這種容器內部位址，要靠 Perses server 端幫忙轉發）'
+    - name: '寫 provisioning/datasource.yaml（連 Prometheus，跟 Harbor 的 datasource 同一個 HTTPProxy 手法——瀏覽器自己連不到 127.0.0.1 這種容器內部位址，要靠 Perses server 端幫忙轉發）'
       ansible.builtin.copy:
         dest: "{{ perses_provisioning_dir }}/datasource.yaml"
         owner: "{{ perses_user }}"
@@ -127,7 +130,7 @@
                 proxy:
                   kind: HTTPProxy
                   spec:
-                    url: "http://{{ perses_loopback_gateway }}:{{ prometheus_port }}"
+                    url: "http://127.0.0.1:{{ prometheus_port }}"
                     allowedEndpoints:
                       - endpointPattern: "/api/v1/labels"
                         method: "POST"
@@ -449,7 +452,7 @@
         group: "{{ perses_user }}"
         mode: "0750"
 
-    - name: '裝 Quadlet .container 檔案（~perses/.config/containers/systemd/perses.container）——Network= 直接塞完整的 slirp4netns 字串，跟 caddy-proxy-install.yml 同一招'
+    - name: '裝 Quadlet .container 檔案（~perses/.config/containers/systemd/perses.container）——Network= 直接塞完整的 pasta 字串，跟 caddy-proxy-install.yml 同一招'
       ansible.builtin.copy:
         dest: "/home/{{ perses_user }}/.config/containers/systemd/perses.container"
         owner: "{{ perses_user }}"
@@ -464,7 +467,7 @@
           [Container]
           ContainerName=perses
           Image={{ perses_image }}
-          Network=slirp4netns:allow_host_loopback=true,cidr={{ perses_loopback_cidr }}
+          Network=pasta:-T,{{ prometheus_port }}
           PublishPort=127.0.0.1:{{ perses_port }}:8080
           Volume={{ perses_home }}/config.yaml:/etc/perses/config.yaml:z,ro
           Volume={{ perses_data_dir }}:/perses/data:z,rw,U
@@ -503,6 +506,27 @@
         msg:
           - "Perses 已就緒：https://{{ perses_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
           - "目前只有一個 dashboard：主機資源（CPU/記憶體/磁碟/負載/網路）"
+
+    # caddy-proxy 這個時間點早就在跑了（裝在它之後，不像 harbor-install.yml
+    # 當年那樣可以靠「第一次啟動」順便載入），Caddyfile 的 import
+    # sites.d/*.caddy 只在啟動時讀一次，沒有 live reload（admin API 已經
+    # 關掉，見 caddy-proxy-install.yml 自己的說明）——上面渲染進
+    # sites.d/ 的 perses.caddy 不重啟 caddy-proxy 就永遠不會被吃到，
+    # curl perses_hostname 會被 catch-all.caddy 擋下來，回報找不到這個
+    # server name。跟 forgejo-install.yml 同一個模式（同一個理由、同一段
+    # 寫法），補上這一步才會真的生效。
+    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的 perses.caddy（caddy-proxy 這個時間點早就在跑了，不像 harbor-install.yml 當年那樣可以靠「第一次啟動」順便載入）'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+        systemctl --user restart caddy-proxy.service
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ caddy_proxy_user }}"
+      changed_when: true
 
     - name: '刪掉 perses-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
       ansible.builtin.file:

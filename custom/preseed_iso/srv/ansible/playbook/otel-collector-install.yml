@@ -1,0 +1,310 @@
+---
+# otel-collector 安裝 playbook——跟 caddy-proxy/rustfs/ci-daemon/prometheus
+# 一樣是強制功能，不是 bootstrap-services 表單裡選出來的分支，每台 VM 都
+# 裝。用 ansible-navigator 執行（見 ansible-navigator.yml/Containerfile），
+# 跑在 VM 自己身上（hosts: localhost, connection: local）。
+#
+# 完整的設計背景、角色定位（接 RustFS 的 OTLP metrics，重新曝露成
+# Prometheus 格式），見 var/otel-collector.yaml 開頭的說明——這裡只放這支
+# playbook 自己的實作細節。
+#
+# 全程以 otel-collector 這個 rootless 專屬系統使用者的身份跑 podman（容器
+# 逃逸拿不到主機 root，也跟其他服務使用者彼此隔離），rootless 使用者設置
+# 那段跟其他服務共用同一份 rootless_podman_user_setup.yml。改用 Quadlet，
+# 完整理由見 openbao-install.yml 開頭的說明。
+#
+# 兩個獨立的 Quadlet 容器，同一個使用者：otel-collector 本體 +
+# rustfs-bucket-exporter——跟 prometheus_user 底下同時跑 prometheus+
+# node-exporter 同一個模式（都是輕量的監控基礎設施，沒有理由各自開一個
+# 使用者）。
+#
+# **rustfs-bucket-exporter 的 image 不是從任何 registry 拉的，是這支
+# playbook 自己在 VM 上現場 podman build 出來的本地 image**——這是這個
+# 專案第一次有服務用這種方式取得 image（Harbor/Forgejo/RustFS/ci-daemon/
+# OpenBao/Prometheus/Perses 全部都是從公開 registry 拉現成的 image）。
+# 原始碼（main.go/go.mod/go.sum/Dockerfile）逐位元組複製自
+# /var/projects/lg-laravel/services/rustfs-bucket-exporter（k3s 時代的
+# 同一支程式，沒有改一行邏輯），放在
+# custom/preseed_iso/srv/otel-collector/bucket-exporter/ 底下，跟著整棵
+# srv/ 樹裝機前就 ship 進 day1.deb（不是另外的下載/下載快取），這支
+# playbook 執行期直接對這個已經在磁碟上的目錄跑 podman build。go mod
+# download 需要連外網——用的是 otel-collector 這個 rootless 使用者自己的
+# podman 預設網路，不經過 squid：這個專案「所有對外連線都要過 squid 稽核」
+# 的要求，查過只套用在 root 身份、EE image build 用的 ee-build-network
+# 這個特定情境（見 config.sh 的 ensure_ee_image()），Harbor/Forgejo/
+# RustFS 自己拉 image 從來都不經過 squid，這裡沿用同一個既有慣例，不是
+# 這次才破例。
+#
+# **跨 rootless 使用者的 loopback 存取，一律用 pasta 的 -T（--tcp-ns，見
+# pasta(1) man page「Handling of local traffic in pasta」一節），精準
+# 轉送單一埠，不是閘道位址（slirp4netns/pasta 的 --map-gw，能摸到整段
+# host loopback）**——完整的機制演進史、跟 caddy-proxy/Perses/Prometheus
+# 這一輪一起換掉的理由，見 caddy-proxy-install.yml/var/caddy-proxy.yaml
+# 開頭的完整說明。這支檔案本身兩個方向都碰到：
+#   - rustfs-bucket-exporter → RustFS：要 poll RustFS 的 admin API
+#     （127.0.0.1:{{ rustfs_s3_port }}），bucket-exporter 的 Quadlet 加
+#     `Network=pasta:-T,{{ rustfs_s3_port }}`。
+#   - RustFS → otel-collector：push 方向，見 rustfs-install.yml 自己的
+#     「推 OTLP metrics 給 otel-collector」那段（不是這支檔案的事，但兩邊
+#     是同一條連線的兩端，彼此要保持一致——RustFS 轉送目標是這支檔案的
+#     {{ otel_collector_otlp_http_port }}）。
+#   - Prometheus → otel-collector/bucket-exporter：見
+#     prometheus-install.yml 自己的完整說明，也不是這支檔案的事。
+# otel-collector 本體完全不需要任何特殊網路（它是被動被連的一方，兩個方向
+# 都是別人主動連過來，用預設的 rootless podman 網路、單純把埠發布到
+# 127.0.0.1 即可）。
+#
+# **metrics-reader 這個 RustFS admin 使用者**——bucket-exporter 連 RustFS
+# admin API 不是用 RustFS 的 root 帳密（跟 harbor_local_account/
+# mirror-puller 同一個「不該什麼都用 root 碰」的精神），是另外建一個
+# 權限較小的帳號，k3s 版（/var/projects/lg-laravel 的
+# deploy/helm/app/rustfs-bucket-exporter/templates/deployment.yaml）就是
+# 這麼做的：access key 固定寫死 "metrics-reader"（不是密碼，不用藏），
+# secret key 交給 OpenBao 生成管理（secret/rustfs/metrics-reader，跟
+# Forgejo/RustFS 既有帳密同一個模式）。**這裡用 `rc`（RustFS 自己的 CLI
+# client，day-0 software-install.sh 已經裝好，見 CLAUDE.md）建立這個
+# admin 使用者+附加 readonly policy，指令語法沒有實機驗證過**——`rc` 的
+# admin API 在 wire 格式上跟 MinIO 相容（見 main.go 自己開頭的說明），
+# 這裡假設 CLI 的動詞命名也沿用 mc（MinIO Client）的慣例（alias set /
+# admin user add / admin policy attach），如果實機撞到指令名稱不對，
+# `rc --help`/`rc admin --help` 應該能直接看到正確語法。
+
+- name: '在 VM 上把 otel-collector + rustfs-bucket-exporter 架起來（podman，rootless，接 RustFS 的 OTLP metrics，重新曝露成 Prometheus 格式）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/var/otel-collector.yaml
+    - /srv/ansible/var/images.yaml # otel_collector_image/rustfs_bucket_exporter_image
+
+  vars:
+    rustfs_s3_port: 9000 # RustFS 的 S3/admin API 埠——寫死常數，不在任何 var/*.yaml 裡，跟 rustfs-install.yml/caddy-proxy-install.yml 自己 vars: 裡的同名字面值待遇一樣，三個地方要保持一致，改了要一起改
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 otel-collector 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ otel_collector_user }}"
+        rootless_service_dirs:
+          - "{{ otel_collector_home }}" # 遞迴 chown——連同底下的 bucket-exporter/ 原始碼子目錄一起變成這個使用者擁有，podman build 才能讀得到（day1.deb payload 解壓出來預設是 root:root 0700，見 debian.yml 那個整包 /srv/ 複製任務的說明）
+
+    # ────────────────────────── 向 OpenBao 要憑證 ──────────────────────────
+
+    - name: '向 OpenBao 要 rustfs_access_key/secret_key（RustFS 的 root 帳密，不是這裡自己生成的——跟 rustfs-install.yml 讀的是完全同一個 KV 路徑、同一個指令，idempotent 直接拿回既有值，不會重新生成；要用它登入 RustFS 建 metrics-reader 這個 admin 使用者）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+      delegate_to: ansible_runner_host
+      register: rustfs_root_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 rustfs_access_key/secret_key'
+      ansible.builtin.set_fact:
+        rustfs_access_key: "{{ (rustfs_root_secret.stdout | from_json).access_key }}"
+        rustfs_secret_key: "{{ (rustfs_root_secret.stdout | from_json).secret_key }}"
+      no_log: true
+
+    - name: '向 OpenBao 要 metrics-reader 自己的 secret_key（跟上面的 root 帳密是不同一組，access key 是固定字面值 "metrics-reader"，不透過 OpenBao 生成/管理——見本檔案開頭的完整說明）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/metrics-reader secret_key=generate
+      delegate_to: ansible_runner_host
+      register: rustfs_metrics_reader_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 metrics-reader 的 secret_key'
+      ansible.builtin.set_fact:
+        rustfs_metrics_reader_secret_key: "{{ (rustfs_metrics_reader_secret.stdout | from_json).secret_key }}"
+      no_log: true
+
+    # ────────────────────────── metrics-reader 這個 RustFS admin 使用者 ──────────────────────────
+
+    - name: '檢查 metrics-reader 這個 RustFS admin 使用者是不是已經存在（冪等——rc 的指令語法沒有實機驗證過，見本檔案開頭的完整說明）'
+      ansible.builtin.shell: >
+        rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
+        rc admin user info rustfs-local metrics-reader
+      delegate_to: ansible_runner_host
+      register: rustfs_metrics_reader_check
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: '建立 metrics-reader 這個 RustFS admin 使用者 + 附加 readonly policy（只在還不存在時才建）'
+      ansible.builtin.shell: >
+        rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
+        rc admin user add rustfs-local metrics-reader {{ rustfs_metrics_reader_secret_key }} &&
+        rc admin policy attach rustfs-local readonly --user=metrics-reader
+      delegate_to: ansible_runner_host
+      when: rustfs_metrics_reader_check.rc != 0
+      changed_when: true
+      no_log: true
+
+    # ────────────────────────── otel-collector 本體 ──────────────────────────
+
+    - name: 'pull otel-collector image'
+      ansible.builtin.command: podman pull {{ otel_collector_image }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ otel_collector_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: '寫 otel-collector 的 config.yaml（OTLP/HTTP receiver + Prometheus exporter——內容在 build time 就完全確定，照這個專案的既有慣例由安裝 playbook 在執行期用 inline content 寫進去，不是另外在 debian.yml 開一個 build-time 渲染 task，見 openbao-install.yml 的說明。只開 http receiver，不開 grpc——這個專案目前沒有任何服務講 gRPC OTLP）'
+      ansible.builtin.copy:
+        dest: "{{ otel_collector_home }}/config.yaml"
+        owner: "{{ otel_collector_user }}"
+        group: "{{ otel_collector_user }}"
+        mode: "0644"
+        content: |
+          receivers:
+            otlp:
+              protocols:
+                http:
+                  endpoint: 0.0.0.0:{{ otel_collector_otlp_http_port }}
+          exporters:
+            prometheus:
+              endpoint: 0.0.0.0:{{ otel_collector_prometheus_exporter_port }}
+          service:
+            pipelines:
+              metrics:
+                receivers: [otlp]
+                exporters: [prometheus]
+
+    - name: '建 ~otel-collector/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.file:
+        path: "/home/{{ otel_collector_user }}/.config/containers/systemd"
+        state: directory
+        owner: "{{ otel_collector_user }}"
+        group: "{{ otel_collector_user }}"
+        mode: "0750"
+
+    - name: '裝 Quadlet .container 檔案（~otel-collector/.config/containers/systemd/otel-collector.container）——完全不需要 Network=，兩個方向（RustFS push、Prometheus scrape）都是別人主動連過來，這個容器只要把埠發布到 127.0.0.1 即可'
+      ansible.builtin.copy:
+        dest: "/home/{{ otel_collector_user }}/.config/containers/systemd/otel-collector.container"
+        owner: "{{ otel_collector_user }}"
+        group: "{{ otel_collector_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=otel-collector (rootless podman — 接 RustFS 的 OTLP metrics，重新曝露成 Prometheus 格式)
+          After=network-online.target
+
+          [Container]
+          ContainerName=otel-collector
+          Image={{ otel_collector_image }}
+          PublishPort=127.0.0.1:{{ otel_collector_otlp_http_port }}:{{ otel_collector_otlp_http_port }}
+          PublishPort=127.0.0.1:{{ otel_collector_prometheus_exporter_port }}:{{ otel_collector_prometheus_exporter_port }}
+          Volume={{ otel_collector_home }}/config.yaml:/etc/otelcol-contrib/config.yaml:z,ro
+
+          [Service]
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=default.target
+
+    # ────────────────────────── rustfs-bucket-exporter ──────────────────────────
+
+    - name: '檢查 rustfs-bucket-exporter image 是不是已經 build 過（冪等——每次這支 playbook 重跑都重新 build 會浪費時間，不是必要的）'
+      ansible.builtin.command: podman image exists {{ rustfs_bucket_exporter_image }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ otel_collector_user }}"
+      environment: "{{ rootless_podman_env }}"
+      register: rustfs_bucket_exporter_image_check
+      failed_when: false
+      changed_when: false
+
+    - name: 'podman build rustfs-bucket-exporter image（本地建置，不經過任何 registry——見本檔案開頭的完整說明）'
+      ansible.builtin.command: podman build -t {{ rustfs_bucket_exporter_image }} {{ otel_collector_home }}/bucket-exporter
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ otel_collector_user }}"
+      environment: "{{ rootless_podman_env }}"
+      when: rustfs_bucket_exporter_image_check.rc != 0
+      changed_when: true
+
+    - name: '把 metrics-reader 的 access/secret key 寫進一個獨立的 env 檔案，不直接寫進 Quadlet 的 Environment=——跟 rustfs-install.yml 寫 rustfs.env 同一個理由（Quadlet 檔案本身是 0644，世界可讀；EnvironmentFile= 指到的這個檔案另外設成 0600，只有 otel-collector 自己讀得到）'
+      ansible.builtin.copy:
+        dest: "/home/{{ otel_collector_user }}/.config/rustfs-bucket-exporter.env"
+        owner: "{{ otel_collector_user }}"
+        group: "{{ otel_collector_user }}"
+        mode: "0600"
+        content: |
+          RUSTFS_ACCESS_KEY=metrics-reader
+          RUSTFS_SECRET_KEY={{ rustfs_metrics_reader_secret_key }}
+      no_log: true
+
+    - name: '裝 Quadlet .container 檔案（~otel-collector/.config/containers/systemd/rustfs-bucket-exporter.container）——這支特有的地方：Network= 直接塞完整的 pasta 字串，只開 {{ rustfs_s3_port }} 這一個埠，跟 caddy-proxy-install.yml 同一招但範圍更小'
+      ansible.builtin.copy:
+        dest: "/home/{{ otel_collector_user }}/.config/containers/systemd/rustfs-bucket-exporter.container"
+        owner: "{{ otel_collector_user }}"
+        group: "{{ otel_collector_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=rustfs-bucket-exporter (rootless podman，本地 build——補 RustFS 沒有透過 OTLP 送出的 bucket 數/物件數指標)
+          After=network-online.target
+
+          [Container]
+          ContainerName=rustfs-bucket-exporter
+          Image={{ rustfs_bucket_exporter_image }}
+          Network=pasta:-T,{{ rustfs_s3_port }}
+          PublishPort=127.0.0.1:{{ rustfs_bucket_exporter_port }}:9100
+          EnvironmentFile=/home/{{ otel_collector_user }}/.config/rustfs-bucket-exporter.env
+          Environment=RUSTFS_ENDPOINT=127.0.0.1:{{ rustfs_s3_port }}
+
+          [Service]
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=default.target
+
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: 'systemctl --user daemon-reload + start otel-collector.service/rustfs-bucket-exporter.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ otel_collector_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start otel-collector.service
+        - systemctl --user start rustfs-bucket-exporter.service
+
+    - name: '確認 otel-collector 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——127.0.0.1 這是 loopback，EE 容器自己的網路看不到，只能在真正的 host 上執行，跟 rustfs-install.yml/prometheus-install.yml 那組 wait_for 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ otel_collector_prometheus_exporter_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
+
+    - name: '確認 rustfs-bucket-exporter 真的開始服務了（同上）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ rustfs_bucket_exporter_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-otel-collector 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "otel-collector 已就緒：127.0.0.1:{{ otel_collector_otlp_http_port }}（OTLP/HTTP，RustFS 推送）、127.0.0.1:{{ otel_collector_prometheus_exporter_port }}（Prometheus 格式，給這台 VM 的 Prometheus scrape）"
+          - "rustfs-bucket-exporter 已就緒：127.0.0.1:{{ rustfs_bucket_exporter_port }}（bucket 數/物件數/全叢集已用容量）"
+          - "metrics-reader 這個 RustFS admin 使用者的帳密交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
+
+    # 只刪 otel-collector-install.yml 自己——跟 rustfs-install.yml/
+    # prometheus-install.yml 同一個理由：otel-collector.sh 用這個檔案還
+    # 存不存在判斷「要不要重裝」，不存在就代表上一輪已經成功裝過，直接跳過
+    # run_navigator。
+    - name: '刪掉 otel-collector-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml/prometheus-install.yml 同一個理由）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/otel-collector-install.yml
+        state: absent

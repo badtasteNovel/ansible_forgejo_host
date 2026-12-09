@@ -14,17 +14,15 @@
 #
 # 兩個獨立的 Quadlet 容器，同一個使用者：Prometheus 本體 + node-exporter。
 # 沒有用 podman-compose——這個專案目前只有 Harbor/Forgejo 這種需要 secrets/
-# 自訂 networks 之類進階語法的多容器服務才用 compose；這裡純粹是「兩個容器、
-# 同一個預設 bridge 就能互相用容器名稱解析」，Quadlet 原生就夠，不需要多引入
-# compose 這層。沒有明確寫 Network=——用 rootless podman 的預設行為（這幾個
-# 帳號都已經在 preseed.cfg.j2 分配過 subuid/subgid 範圍，走的是 netavark +
-# aardvark-dns 的具名 bridge，不是 slirp4netns），同一個使用者底下的容器
-# 天生就能互相用 ContainerName= 當 DNS 名稱連線——這跟 forgejo/forgejo-db
-# 用 compose service name 互連是同一個底層機制（aardvark-dns），只是這裡
-# 不經過 compose 這一層語法。**這一招還沒有實機驗證過**：如果這台機器的
-# rootless podman 实際上退回 slirp4netns（例如 subuid 配置有什麼意外），
-# node-exporter:9100 這個名稱就連不到，需要改成 node-exporter 也發布到
-# 127.0.0.1 再讓 Prometheus 直接打 127.0.0.1:9100。
+# 自訂 networks 之類進階語法的多容器服務才用 compose，這裡不需要多引入
+# compose 這層。
+#
+# **容器間怎麼互連，原本（兩個容器都沒有明確寫 Network=，靠 rootless
+# podman 的預設行為、netavark+aardvark-dns 的具名 bridge，容器名稱當
+# DNS）跟現在（下面「跨使用者摸到 otel-collector/bucket-exporter」這段
+# 之後）不一樣，見下面的完整說明**——Prometheus 自己的 Network= 改成
+# pasta 之後，不再掛在那個預設 bridge 上，node-exporter 也跟著改成
+# PublishPort 到 127.0.0.1、用同一招 -T 轉送摸過去，不再靠容器名稱解析。
 #
 # node-exporter 唯讀掛 /proc、/sys（官方文件建議的最小權限容器化部署方式，
 # 不需要 --pid=host/--privileged），用 --path.procfs/--path.sysfs 告訴它
@@ -43,6 +41,27 @@
 #
 # 沒有接 caddy-proxy——Prometheus 本身不是要給人看的 UI（那是 Perses 的
 # 工作），只對 127.0.0.1 服務，沒有 hostname、沒有 site 設定要渲染。
+#
+# Prometheus 容器網路：現在要跨使用者摸到 otel-collector
+# （{{ otel_collector_prometheus_exporter_port }}）跟 rustfs-bucket-
+# exporter（{{ rustfs_bucket_exporter_port }}）各自發布在 127.0.0.1 的
+# /metrics 端點。用跟 caddy-proxy/Perses 這一輪統一換掉的同一招：pasta
+# 的 -T（--tcp-ns，精準轉送單一埠，完整理由見 caddy-proxy-install.yml/
+# var/caddy-proxy.yaml 開頭的說明）。
+#
+# **這個改動連帶影響了 Prometheus 怎麼連 node-exporter**：pasta 是完全
+# 獨立的網路命名空間設定，跟上面說的「同一個使用者預設 bridge、靠
+# netavark+aardvark-dns 用容器名稱互連」是兩種互斥的網路後端，一個容器
+# 只能選一種——Prometheus 的 Network= 一旦改成 pasta，就不再掛在那個
+# 預設 bridge 上，`node-exporter:{{ node_exporter_port }}` 這個名稱會
+# 連不到（這正是上面那段「這一招還沒有實機驗證過...需要改成 node-exporter
+# 也發布到 127.0.0.1」的備案，現在直接變成真正要做的事，不是假設性的
+# fallback 了）。改法：node-exporter 也 PublishPort 到
+# 127.0.0.1:{{ node_exporter_port }}，Prometheus 自己的 scrape config
+# 從 `node-exporter:{{ node_exporter_port }}` 改成
+# `127.0.0.1:{{ node_exporter_port }}`，跟 otel-collector/bucket-exporter
+# 一視同仁，都走同一個 pasta -T 轉送摸過去——不再需要 netavark bridge
+# 的容器名稱解析這條路。
 
 - name: '在 VM 上把 Prometheus 架起來（podman，rootless，這台 VM 自己的主機資源監控）'
   hosts: localhost
@@ -56,6 +75,7 @@
     # 檔案。
     - /srv/ansible/var/prometheus.yaml
     - /srv/ansible/var/images.yaml # prometheus_image/node_exporter_image
+    - /srv/ansible/var/otel-collector.yaml # otel_collector_prometheus_exporter_port/rustfs_bucket_exporter_port——跨使用者 pasta -T 轉送要用，見上面的完整說明
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────
@@ -82,7 +102,7 @@
         - "{{ prometheus_image }}"
         - "{{ node_exporter_image }}"
 
-    - name: '寫 prometheus.yml（scrape config：自己 + node-exporter）'
+    - name: '寫 prometheus.yml（scrape config：自己 + node-exporter + otel-collector + rustfs-bucket-exporter——後三個都是透過 Prometheus 自己的 pasta -T 轉送摸到的 127.0.0.1 端點，見上面的完整說明）'
       ansible.builtin.copy:
         dest: "{{ prometheus_home }}/prometheus.yml"
         owner: "{{ prometheus_user }}"
@@ -97,7 +117,13 @@
                 - targets: ["localhost:{{ prometheus_port }}"]
             - job_name: node
               static_configs:
-                - targets: ["node-exporter:{{ node_exporter_port }}"]
+                - targets: ["127.0.0.1:{{ node_exporter_port }}"]
+            - job_name: otel-collector
+              static_configs:
+                - targets: ["127.0.0.1:{{ otel_collector_prometheus_exporter_port }}"]
+            - job_name: rustfs-bucket-exporter
+              static_configs:
+                - targets: ["127.0.0.1:{{ rustfs_bucket_exporter_port }}"]
 
     - name: '建 ~prometheus/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
       ansible.builtin.file:
@@ -122,6 +148,7 @@
           [Container]
           ContainerName=prometheus
           Image={{ prometheus_image }}
+          Network=pasta:-T,{{ node_exporter_port }},-T,{{ otel_collector_prometheus_exporter_port }},-T,{{ rustfs_bucket_exporter_port }}
           PublishPort=127.0.0.1:{{ prometheus_port }}:{{ prometheus_port }}
           Volume={{ prometheus_home }}/prometheus.yml:/etc/prometheus/prometheus.yml:z,ro
           Volume={{ prometheus_data_dir }}:/prometheus:z,rw,U
@@ -134,7 +161,7 @@
           [Install]
           WantedBy=default.target
 
-    - name: '裝 Quadlet .container 檔案（~prometheus/.config/containers/systemd/node-exporter.container）'
+    - name: '裝 Quadlet .container 檔案（~prometheus/.config/containers/systemd/node-exporter.container）——現在發布到 127.0.0.1（原本不對外發布，只靠同使用者 netavark bridge 的容器名稱解析被 Prometheus 摸到；Prometheus 改用 pasta 之後那條路沒了，見上面的完整說明），Prometheus 透過自己的 -T 轉送摸過去'
       ansible.builtin.copy:
         dest: "/home/{{ prometheus_user }}/.config/containers/systemd/node-exporter.container"
         owner: "{{ prometheus_user }}"
@@ -148,6 +175,7 @@
           [Container]
           ContainerName=node-exporter
           Image={{ node_exporter_image }}
+          PublishPort=127.0.0.1:{{ node_exporter_port }}:{{ node_exporter_port }}
           Volume=/proc:/host/proc:ro
           Volume=/sys:/host/sys:ro
           Exec=--path.procfs=/host/proc --path.sysfs=/host/sys --web.listen-address=0.0.0.0:{{ node_exporter_port }}
@@ -184,7 +212,7 @@
       ansible.builtin.debug:
         msg:
           - "Prometheus 已就緒：127.0.0.1:{{ prometheus_port }}（只給 Perses 自己讀，沒有接 caddy-proxy）"
-          - "node-exporter 已就緒，只有同一個 rootless 使用者底下的 Prometheus 容器摸得到"
+          - "node-exporter 已就緒：127.0.0.1:{{ node_exporter_port }}（Prometheus 透過自己的 pasta -T 轉送摸到，不對外曝露）"
 
     - name: '刪掉 prometheus-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
       ansible.builtin.file:

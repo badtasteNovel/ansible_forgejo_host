@@ -106,7 +106,6 @@
     - /srv/ansible/var/forgejo.yaml
     - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
     - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
     # forgejo_data_volume/forgejo_db_data_volume——這兩個 podman named
     # volume 的名字，拆成獨立檔案的理由見該檔案自己開頭的說明：這個不是
     # 機密、不是裝機時才渲染出來的，是跟著整棵 srv/ 樹原封不動搬進 ISO 的

@@ -13,8 +13,8 @@
 #
 # 信任模型：沒有 bearer token、沒有 /rotate、沒有任何獨立於 podman/k3s 之外
 # 的常駐 process 管身份——buildkitd 本身在 loopback 上講完全沒有 TLS/認證
-# 的 gRPC（只有 10.80.0.2 這個 caddy-proxy 自己的 slirp4netns gateway 摸得
-# 到，見下面「起服務」那段），真正對外的 TLS 終止跟存取控制都交給
+# 的 gRPC（只有 caddy-proxy 自己的 pasta -T 精準轉送摸得到，見下面
+# 「起服務」那段），真正對外的 TLS 終止跟存取控制都交給
 # caddy-proxy（sites.d/ci-daemon.caddy.j2，debian.yml 在 build time 就
 # 渲染好，不是這支 playbook 的事，見該樣板開頭的說明）+ firewall.sh.j2——後者把
 # {{ caddy_proxy_ci_daemon_port }} 這個埠的來源鎖死在
@@ -38,7 +38,7 @@
 #
 # 唯一一個埠：{{ ci_daemon_buildkit_port }}，buildkitd 自己的 gRPC
 # （沒有 TLS——這個埠只發布在 127.0.0.1，只有同一台主機上的 caddy-proxy
-# 容器透過 slirp4netns 的 loopback gateway 摸得到，見 caddy-proxy-install.yml
+# 容器透過自己的 pasta -T 精準轉送摸得到，見 caddy-proxy-install.yml
 # 自己對這個機制的完整說明；對外的 TLS 完全交給 caddy-proxy 的
 # sites.d/ci-daemon.caddy.j2 處理）。這個值跟這支 playbook 其他要用到的值
 # 一樣，單一源頭集中宣告在 var/ci-daemon.yaml，裝機前原封不動複製進
@@ -88,7 +88,7 @@
 # ——完整理由、跟手寫寫法的對照、還沒確認的細節都寫在 openbao-install.yml
 # 開頭的說明，四個單容器服務（openbao/caddy-proxy/rustfs/ci-daemon）這次
 # 一起換，這裡不重複整段，只記這支特有的地方：沒有用到 Network=（維持
-# 預設 bridge 網路，跟原本的行為一致，不像 caddy-proxy 需要 slirp4netns）。
+# 預設 bridge 網路，跟原本的行為一致，不像 caddy-proxy 需要 pasta）。
 #
 # **還沒在重建過的 VM 上驗證過這整段修正本身有效**——改版那次用的 range
 # VM（192.168.0.134/192.168.0.159）在驗證完更早的真正問題後都斷線/重建了，

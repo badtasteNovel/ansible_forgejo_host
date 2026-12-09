@@ -7,13 +7,13 @@
 # tls internal：跟 harbor.caddy/forgejo.caddy/rustfs.caddy 共用同一張 Caddy
 # 自己內建的本地 CA（見 Caddyfile 的 storage file_system 設定）。
 #
-# reverse_proxy 目標是 {{ caddy_proxy_loopback_gateway }}:{{ perses_port }}
-# ——跟 rustfs.caddy 同一個理由（見該檔案自己的完整說明）：caddy-proxy 用
-# slirp4netns:allow_host_loopback=true,cidr={{ caddy_proxy_loopback_cidr }}，
-# {{ caddy_proxy_loopback_gateway }} 是這個 cidr 算出來的固定 gateway 位址，
-# 連這個位址等於連主機的 loopback；{{ perses_port }} 是 perses-install.yml
-# 把容器發布到 127.0.0.1 的那個 host 端埠。
+# reverse_proxy 目標是 127.0.0.1:{{ perses_port }}——跟 rustfs.caddy 同一個
+# 理由（見該檔案自己的完整說明）：caddy-proxy 的 Network= 現在是
+# pasta:-T,...（精準轉送單一埠），容器內部打 127.0.0.1:{{ perses_port }}
+# 會被轉送到 host 真正發布這個埠的地方，不再需要閘道位址這個概念；
+# {{ perses_port }} 是 perses-install.yml 把容器發布到 127.0.0.1 的那個
+# host 端埠。
 {{ perses_hostname }}:{{ caddy_proxy_internal_port }} {
 	tls internal
-	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ perses_port }}
+	reverse_proxy 127.0.0.1:{{ perses_port }}
 }

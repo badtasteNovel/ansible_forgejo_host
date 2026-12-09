@@ -49,7 +49,6 @@
     - /srv/ansible/var/harbor.yaml
     - /srv/ansible/var/images.yaml # harbor_version
     - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
 
   vars:
     # 不再需要蓋掉 harbor_internal_http_port——var/harbor.yaml 現在直接把
@@ -252,7 +251,7 @@
         executable: /bin/bash
       changed_when: true
 
-    - name: '移除 prepare 產出 docker-compose.yml 裡的 log service（image 內部用 sudo 切使用者，rootless 下讀不到 /etc/shadow 會 crash-loop；log 改走 journald），並把 proxy service 對外發布的埠限制在 127.0.0.1（這組發布一方面給 delegate_to: ansible_runner_host 的 Harbor API 健康檢查用，另一方面也是 caddy-proxy 經 slirp4netns:allow_host_loopback 連得到的那個 loopback 埠，見 caddy-proxy-install.yml/harbor.caddy.j2 自己的說明——這裡曾經短暫只給健康檢查用、caddy-proxy 改走具名 podman network 直連 proxy 這個 service，那個方向後來證實在 rootless 多使用者隔離下走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有第三個具名網路」）'
+    - name: '移除 prepare 產出 docker-compose.yml 裡的 log service（image 內部用 sudo 切使用者，rootless 下讀不到 /etc/shadow 會 crash-loop；log 改走 journald），並把 proxy service 對外發布的埠限制在 127.0.0.1（這組發布一方面給 delegate_to: ansible_runner_host 的 Harbor API 健康檢查用，另一方面也是 caddy-proxy 經自己的 pasta -T 精準轉送連得到的那個 loopback 埠，見 caddy-proxy-install.yml/harbor.caddy.j2 自己的說明——這裡曾經短暫只給健康檢查用、caddy-proxy 改走具名 podman network 直連 proxy 這個 service，那個方向後來證實在 rootless 多使用者隔離下走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有第三個具名網路」）'
       ansible.builtin.command: >
         yq -i '
           del(.services.log)

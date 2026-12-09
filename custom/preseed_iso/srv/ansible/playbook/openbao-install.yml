@@ -89,7 +89,7 @@
 #   image 前面沒有專用 key 的旗標 → PodmanArgs=（逃生口，直接塞在 image 前面）
 #   -p                  → PublishPort=（格式跟 -p 一樣，含 host IP 那段）
 #   -v（含 :z,ro,U 這種 suffix）→ Volume=（格式跟 -v 完全一樣）
-#   --network（含 slirp4netns:allow_host_loopback=true,cidr=... 這種
+#   --network（含 pasta:-T,... 這種
 #     帶子選項的完整字串）→ Network=（文件原話：跟 podman run 的
 #     --network 選項是同一種格式，完整字串直接塞，不需要 PodmanArgs=）
 #   --security-opt seccomp=...  → SeccompProfile=（專用 key，這台機器實際

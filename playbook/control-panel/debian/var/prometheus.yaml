@@ -23,6 +23,6 @@
 prometheus_user: prometheus # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟其他服務使用者彼此隔離
 prometheus_home: /srv/prometheus # bundle 目錄，跟 harbor_home/caddy_proxy_home/openbao_home 同一個命名慣例
 prometheus_data_dir: "{{ prometheus_home }}/data" # Prometheus 自己的 TSDB 持久化目錄
-prometheus_port: 9090 # Prometheus 官方標準埠，-p 127.0.0.1:... 發布——Perses 透過自己那個 slirp4netns:allow_host_loopback 的 loopback gateway（見 var/perses.yaml 的 perses_loopback_gateway）摸到這個埠，跟 caddy-proxy 摸 Harbor/Forgejo/RustFS 同一招，待遇見 perses-install.yml 自己的說明
+prometheus_port: 9090 # Prometheus 官方標準埠，-p 127.0.0.1:... 發布——Perses 透過自己的 pasta -T（精準轉送單一埠，見 var/caddy-proxy.yaml/caddy-proxy-install.yml 開頭的完整說明）摸到這個埠，待遇見 perses-install.yml 自己的說明
 prometheus_retention: 15d # 沿用 k3s 版 kube-prometheus-stack values 的設定值，這台機器資料量遠比叢集小，沒有理由另挑一個數字
 node_exporter_port: 9100 # node-exporter 官方標準埠，不對外發布（不進 ansible-navigator.yml 的掛載清單、不綁 127.0.0.1）——只有同一個 rootless 使用者底下的 Prometheus 容器會透過預設 bridge 的容器名稱 DNS（node-exporter:9100）連得到，見 prometheus-install.yml 裡寫 prometheus.yml 那個 task 的說明

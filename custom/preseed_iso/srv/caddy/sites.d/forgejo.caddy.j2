@@ -11,23 +11,18 @@
 # 同一個 caddy-proxy 容器、同一個 /data，第一次處理任何一個 site 時就會
 # 生出這張 CA，之後每個新加的 site 直接沿用。
 #
-# reverse_proxy 目標是 10.80.0.2:{{ forgejo_internal_http_port }}——跟
-# harbor.caddy 同一個理由（見該檔案自己的完整說明）：caddy-proxy 用
-# slirp4netns:allow_host_loopback=true,cidr=10.80.0.0/24（見
-# caddy-proxy-install.yml 自己的說明），10.80.0.2 是這個 cidr 算出來的
-# 固定 gateway 位址，連這個位址等於連主機的 loopback；
-# {{ forgejo_internal_http_port }} 是 forgejo-install.yml 把 forgejo 這個
-# service 發布到 127.0.0.1 的那個 host 端埠（不是容器內部真正監聽的
-# 3000，容器對容器不直連，全部經過 host 的 loopback 這一層）。這裡曾經
-# 短暫改成容器對容器直連的具名 podman network（caddy-services-network，
-# 固定 IP 10.80.0.3），後來發現那個方向在 rootless 多使用者隔離下原理上
-# 就走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有
-# 第三個具名網路」。{{ caddy_proxy_loopback_gateway }} 這個值現在不是
-# 這份檔案自己寫死的字面值，是集中宣告在 var/caddy-proxy.yaml、原封不動
-# 複製進 /srv/ansible/var/caddy-proxy.yaml、由 forgejo-install.yml 的
-# vars_files 讀進來的常數，完整說明見該檔案跟 debian.yml「/srv/ansible/
-# var/」那段。
+# reverse_proxy 目標是 127.0.0.1:{{ forgejo_internal_http_port }}——跟
+# harbor.caddy 同一個理由（見該檔案自己的完整說明）：caddy-proxy 的
+# Network= 現在是 pasta:-T,...（精準轉送單一埠），容器內部打
+# 127.0.0.1:{{ forgejo_internal_http_port }} 會被轉送到 host 真正發布這個
+# 埠的地方，不再需要閘道位址這個概念；{{ forgejo_internal_http_port }}
+# 是 forgejo-install.yml 把 forgejo 這個 service 發布到 127.0.0.1 的那個
+# host 端埠（不是容器內部真正監聽的 3000，容器對容器不直連，全部經過
+# host 的 loopback 這一層）。這裡曾經短暫改成容器對容器直連的具名 podman
+# network，後來發現那個方向在 rootless 多使用者隔離下原理上就走不通，
+# 已經整個改回來，完整說明見 podman-network.sh「為什麼沒有第三個具名
+# 網路」。
 {{ forgejo_hostname }}:{{ caddy_proxy_internal_port }} {
 	tls internal
-	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ forgejo_internal_http_port }}
+	reverse_proxy 127.0.0.1:{{ forgejo_internal_http_port }}
 }

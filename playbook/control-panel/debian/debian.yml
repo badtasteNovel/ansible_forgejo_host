@@ -502,6 +502,7 @@
         - images.yaml
         - prometheus.yaml
         - perses.yaml
+        - otel-collector.yaml # 這份已經有對應的 otel-collector-install.yml 了，複製進 VM 端；dex.yaml 還沒有對應的安裝 playbook，暫時不複製（只有 control-panel/debian/debian.yml 自己的 vm_home_quotas 需要它，那是控制端求值，不需要跟著進 VM）
 
     - name: 渲染 var/global/wireguard.yaml 進 day1_payload_dir/srv/ansible/var/global/（不能跟上面那批一樣直接 copy：wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 現在是依 is_dev 決定的 Jinja 運算式，不是純字面值，is_dev 這個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端的 install playbook 從來不知道 is_dev 是什麼，如果直接把原始檔案的位元組複製過去，VM 上留著的會是還沒解析的那段 Jinja 運算式文字本身，caddy-proxy-install.yml/forgejo-install.yml 等拿這個值去用時會直接噴 is_dev is undefined。用 template 在這裡先把它解析成這次建置真正決定好的字面值再寫出去，就不會有這個問題
       ansible.builtin.template:

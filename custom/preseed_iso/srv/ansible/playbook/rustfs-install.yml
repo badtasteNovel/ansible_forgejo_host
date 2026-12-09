@@ -89,12 +89,12 @@
     # 說明），複製整份檔案進來純粹圖方便，留著沒用也無害。
     - /srv/ansible/var/rustfs.yaml
     - /srv/ansible/var/images.yaml # rustfs_image
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_loopback_gateway
     - /srv/ansible/var/forgejo.yaml # forgejo_user——forgejo-volume-sync.service 的 ExecStart 要用（這支 service 整個是在備份 Forgejo 的 volume，本來就得知道 Forgejo 那邊的身份）
+    - /srv/ansible/var/otel-collector.yaml # otel_collector_otlp_http_port——RustFS 推 OTLP metrics 給 otel-collector 要用，見下面「推 OTLP metrics 給 otel-collector」那段的完整說明
 
   vars:
     rustfs_s3_port: 9000 # S3 API，寫死常數——跟 caddy_proxy_internal_port 待遇一樣，查官方文件得到的標準埠，不是每台 VM 不一樣的東西
-    rustfs_console_port: 9001 # web 主控台；-p 127.0.0.1:... 發布這兩個埠，caddy-proxy 透過 slirp4netns:allow_host_loopback 連這個 loopback 摸到主控台（見 caddy-proxy-install.yml/rustfs.caddy.j2 自己的說明），手動 SSH port-forward 除錯也是用這個發布
+    rustfs_console_port: 9001 # web 主控台；-p 127.0.0.1:... 發布這兩個埠，caddy-proxy 透過自己的 pasta -T 精準轉送連這個 loopback 摸到主控台（見 caddy-proxy-install.yml/rustfs.caddy.j2 自己的說明），手動 SSH port-forward 除錯也是用這個發布
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 rustfs.caddy 的 site 設定要用這個值——跟 harbor-install.yml 自己的同名常數待遇一樣，見該檔案自己的說明
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——只拿來組最後印出來的那行 URL，給 client 端看的值，跟 harbor-install.yml 自己的同名常數待遇一樣
 
@@ -113,8 +113,10 @@
     # 見 control-panel/debian/debian.yml 的說明）——rustfs_hostname 現在是
     # 表單填的值，裝機當下不知道，只能等這支執行時才真正渲染，跟
     # harbor.caddy.j2/forgejo.caddy.j2 同一個模式。寫進 caddy-proxy 的
-    # sites.d 之後，caddy-proxy 容器下次（re）start 時就會透過 import 吃到
-    # 這個新 site；擁有者會在 caddy-proxy-install.yml 自己那步的
+    # sites.d 之後還不會生效——caddy-proxy 這個時間點早就在跑了，Caddy
+    # 不會自己重新讀取 sites.d，要等下面「收尾」那步明確重啟
+    # caddy-proxy.service 才會真的吃到這個新 site（同一個理由見那個
+    # task 自己的註解）；擁有者會在 caddy-proxy-install.yml 自己那步的
     # recurse: true chown 處理掉，這裡不用管。
 
     - name: '渲染 rustfs.caddy（rustfs_hostname 是 rustfs.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到）'
@@ -176,6 +178,27 @@
         group: "{{ rustfs_user }}"
         mode: "0750"
 
+    # ────────────────────────── 推 OTLP metrics 給 otel-collector ──────────────────────────
+    # RustFS 沒有原生的 Prometheus /metrics 端點，只能用 OTLP push（官方
+    # 環境變數見 docs.rustfs.com/en/reference/environment-variables，已經
+    # 確認存在、不是猜的：RUSTFS_OBS_ENDPOINT 是 root OTLP/HTTP base URL
+    # ——只給 host:port，不帶路徑，RustFS 自己內部會補上正確的 OTLP 路徑；
+    # RUSTFS_OBS_METRICS_EXPORT_ENABLED 預設就是 true，這裡還是明確寫出來，
+    # 跟 RUSTFS_CONSOLE_ENABLE 同一個理由——不依賴沒寫出來的預設值）。
+    #
+    # RustFS 要主動連出去 push，但這台 VM 刻意不讓 RustFS 自己的容器網路
+    # 摸到任何其他 loopback 埠（RustFS 不屬於監視系統，使用者明確要求它
+    # 保持獨立——不是 caddy-proxy 那種「身兼好幾個後端反代」的角色，多開
+    # 一條能亂摸的網路純粹是多一分曝露面）。解法是 pasta 的
+    # -T（--tcp-ns，見 pasta(1) man page「Handling of local traffic in
+    # pasta」一節），精準指定「RustFS 容器內部對
+    # 127.0.0.1:{{ otel_collector_otlp_http_port }} 的連線，轉送到 host
+    # 真正的同一個埠」——RustFS 完全不需要知道、也摸不到任何其他東西，
+    # 跟 caddy-proxy/Perses/Prometheus 這一輪統一換掉的機制一樣（見
+    # caddy-proxy-install.yml/var/caddy-proxy.yaml 開頭的完整說明），只是
+    # 這裡只有這一個埠需要開。沒有實機驗證過 RustFS 真的會照這個環境變數
+    # 推送、也沒有驗證過 pasta 的 -T 真的能把這個連線正確轉送過去。
+
     - name: '裝 Quadlet .container 檔案（~rustfs/.config/containers/systemd/rustfs.container）——改用 Quadlet，完整理由見 openbao-install.yml 開頭的說明；這支特有的地方：UserNS= 直接塞完整的 keep-id 字串，EnvironmentFile=/Environment= 對應原本的 --env-file/-e'
       ansible.builtin.copy:
         dest: "/home/{{ rustfs_user }}/.config/containers/systemd/rustfs.container"
@@ -192,6 +215,7 @@
           ContainerName=rustfs
           Image={{ rustfs_image }}
           UserNS=keep-id:uid=10001,gid=10001
+          Network=pasta:-T,{{ otel_collector_otlp_http_port }}
           PublishPort=127.0.0.1:{{ rustfs_s3_port }}:{{ rustfs_s3_port }}
           PublishPort=127.0.0.1:{{ rustfs_console_port }}:{{ rustfs_console_port }}
           Volume={{ vm_rustfs_storage_mount_path }}:/data:z,rw
@@ -200,6 +224,8 @@
           Environment=RUSTFS_ADDRESS=0.0.0.0:{{ rustfs_s3_port }}
           Environment=RUSTFS_CONSOLE_ADDRESS=0.0.0.0:{{ rustfs_console_port }}
           Environment=RUSTFS_CONSOLE_ENABLE=true
+          Environment=RUSTFS_OBS_ENDPOINT=http://127.0.0.1:{{ otel_collector_otlp_http_port }}
+          Environment=RUSTFS_OBS_METRICS_EXPORT_ENABLED=true
 
           [Service]
           Restart=on-failure
@@ -317,6 +343,29 @@
           - "S3 API 目前還只綁 127.0.0.1:{{ rustfs_s3_port }}，沒有接反代——S3 SDK/mc 之類的用戶端要連，現階段得自己開一個 SSH port-forward，這是刻意留給之後的範圍，不是漏掉"
           - "root 帳密交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
           - "資料存在 {{ vm_rustfs_storage_mount_path }}（bucket 資料夾裝機時就已經建好）"
+
+    # caddy-proxy 這個時間點早就在跑了（裝在它之後，不像 harbor-install.yml
+    # 當年那樣可以靠「第一次啟動」順便載入），Caddyfile 的 import
+    # sites.d/*.caddy 只在啟動時讀一次，沒有 live reload（admin API 已經
+    # 關掉，見 caddy-proxy-install.yml 自己的說明）——上面渲染進
+    # sites.d/ 的 rustfs.caddy 不重啟 caddy-proxy 就永遠不會被吃到，
+    # curl rustfs_hostname 會被 catch-all.caddy 擋下來，回報找不到這個
+    # server name。原本這裡只有一句樂觀的註解說「caddy-proxy 容器下次
+    # restart 時就會透過 import 吃到」，但從沒有任何後續步驟真的去重啟
+    # 它——跟 forgejo-install.yml 同一個模式（同一個理由、同一段寫法），
+    # 補上這一步才會真的生效。
+    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的 rustfs.caddy（caddy-proxy 這個時間點早就在跑了，不像 harbor-install.yml 當年那樣可以靠「第一次啟動」順便載入）'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+        systemctl --user restart caddy-proxy.service
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ caddy_proxy_user }}"
+      changed_when: true
 
     - name: '刪掉 rustfs-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；不需要再額外考慮要不要留一份 runtime_vars.yml 給之後的健康檢查腳本讀——var/rustfs.yaml/images.yaml/caddy-proxy.yaml 現在是 /srv/ansible/var/ 底下的永久共用基礎設施，從頭到尾不受這支 playbook 刪不刪自己影響，見 debian.yml「/srv/ansible/var/」那段的完整說明）'
       ansible.builtin.file:

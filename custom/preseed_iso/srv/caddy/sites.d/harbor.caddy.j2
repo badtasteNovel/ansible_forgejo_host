@@ -19,7 +19,7 @@
 # --network=host + crun 組合下一個真的卡死的 cgroup2 bug 而改的架構，見
 # caddy-proxy-install.yml 開頭的完整說明）。
 #
-# 沒有 bind 這一行：caddy-proxy 容器現在用 slirp4netns（自己獨立的
+# 沒有 bind 這一行：caddy-proxy 容器現在用 pasta（自己獨立的
 # network namespace），不是 --network=host，容器裡監聽哪個位址已經跟
 # 外部完全無關，外部唯一能連進來的路徑是 caddy-proxy.service 那兩個
 # -p（cluster 跟 basic 兩個 WireGuard interface 各一個，見
@@ -28,24 +28,21 @@
 # 只看 Host header 決定路由到哪個 site，不管封包是從哪個 interface 進來
 # 的），不是只能走其中一條。
 #
-# reverse_proxy 目標是 10.80.0.2:{{ harbor_internal_http_port }}——
-# caddy-proxy 用 slirp4netns:allow_host_loopback=true,cidr=10.80.0.0/24
-# （見 caddy-proxy-install.yml 自己的說明），10.80.0.2 是這個 cidr 算出來
-# 的固定 gateway 位址（子網位址 + 2，不是 slirp4netns 沒指定 cidr 時隱性
-# 用的 10.0.2.2），容器內部連這個位址等於連主機的 loopback；
-# {{ harbor_internal_http_port }} 是 harbor-install.yml 把 Harbor 的
-# proxy service 發布到 127.0.0.1 的那個 host 端埠（不是容器內部真正
-# 監聽的 8080，容器對容器不直連，全部經過 host 的 loopback 這一層）。
+# reverse_proxy 目標是 127.0.0.1:{{ harbor_internal_http_port }}——
+# caddy-proxy 的 Network= 現在是 pasta:-T,...（精準轉送單一埠，見
+# caddy-proxy-install.yml 自己的完整說明），容器內部打
+# 127.0.0.1:{{ harbor_internal_http_port }} 會被 pasta 轉送到 host 真正
+# 發布這個埠的地方——不再需要一個獨立的「閘道位址」概念（曾經是
+# slirp4netns 算出來的 10.80.0.2，caddy_proxy_loopback_gateway 這個常數
+# 已經整個刪掉）；{{ harbor_internal_http_port }} 是 harbor-install.yml
+# 把 Harbor 的 proxy service 發布到 127.0.0.1 的那個 host 端埠（不是
+# 容器內部真正監聽的 8080，容器對容器不直連，全部經過 host 的 loopback
+# 這一層）。
 #
-# 這裡曾經短暫改成容器對容器直連的 10.80.0.2:8080（一個具名 podman
-# network，剛好跟上面這個 gateway 位址撞號、但完全是兩回事），後來發現
-# 那個方向在 rootless 多使用者隔離下原理上就走不通，已經整個改回來，
-# 完整說明見 podman-network.sh「為什麼沒有第三個具名網路」跟
-# caddy-proxy-install.yml 自己的說明。{{ caddy_proxy_loopback_gateway }}
-# 這個值現在不是這份檔案自己寫死的字面值，是集中宣告在
-# var/caddy-proxy.yaml、原封不動複製進 /srv/ansible/var/caddy-proxy.yaml、
-# 由 harbor-install.yml 的 vars_files 讀進來的常數，完整說明見該檔案跟
-# debian.yml「/srv/ansible/var/」那段。
+# 這裡曾經短暫改成容器對容器直連的具名 podman network，後來發現那個方向
+# 在 rootless 多使用者隔離下原理上就走不通，已經整個改回來，完整說明見
+# podman-network.sh「為什麼沒有第三個具名網路」跟 caddy-proxy-install.yml
+# 自己的說明。
 #
 # reverse_proxy 不需要像 nginx 的 proxy_pass 那樣手動補
 # X-Forwarded-For/X-Forwarded-Proto/X-Forwarded-Host 這些 header——Caddy
@@ -54,5 +51,5 @@
 # 推送大 image layer 不需要額外設定，這個假設也還沒實機驗證過。
 {{ harbor_hostname }}:{{ caddy_proxy_internal_port }} {
 	tls internal
-	reverse_proxy {{ caddy_proxy_loopback_gateway }}:{{ harbor_internal_http_port }}
+	reverse_proxy 127.0.0.1:{{ harbor_internal_http_port }}
 }
