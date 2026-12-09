@@ -77,9 +77,7 @@
   vars_files:
     - /srv/ansible/var/otel-collector.yaml
     - /srv/ansible/var/images.yaml # otel_collector_image/rustfs_bucket_exporter_image
-
-  vars:
-    rustfs_s3_port: 9000 # RustFS 的 S3/admin API 埠——寫死常數，不在任何 var/*.yaml 裡，跟 rustfs-install.yml/caddy-proxy-install.yml 自己 vars: 裡的同名字面值待遇一樣，三個地方要保持一致，改了要一起改
+    - /srv/ansible/var/rustfs.yaml # rustfs_s3_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml/caddy-proxy-install.yml 各自維護一份同名字面值，三個地方要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，這裡改成 vars_files 讀
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────

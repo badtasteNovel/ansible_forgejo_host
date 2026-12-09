@@ -49,6 +49,7 @@
     - /srv/ansible/var/harbor.yaml
     - /srv/ansible/var/images.yaml # harbor_version
     - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_https_port/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 forgejo-install.yml/rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
 
   vars:
     # 不再需要蓋掉 harbor_internal_http_port——var/harbor.yaml 現在直接把
@@ -56,8 +57,6 @@
     # /srv/ansible/var/harbor.yaml 之後，這支 playbook 透過 vars_files
     # 讀到的就已經是正確的數字，不需要在這裡另外 override，見
     # var/harbor.yaml 那一行自己的說明。
-    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，這裡只拿來組最後印出來的那行 URL。這是給 client 端看的值
-    caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 harbor.caddy 的 site 設定要用這個值，不是 caddy_proxy_https_port——見 caddy-proxy-install.yml/firewall.sh.j2 自己的說明，443→8443 的轉換是 root 身份的 nat REDIRECT 做掉的
     # harbor_installer_cache 現在只給 rotate/harbor-update.yml 的下載流程用
     # （這支 install playbook 本身已經不會再下載任何東西了，見下面「offline
     # installer」那段的說明）——這裡仍然先把目錄建好、擁有者設對（見下面

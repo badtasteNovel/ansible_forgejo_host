@@ -91,13 +91,14 @@
     - /srv/ansible/var/images.yaml # rustfs_image
     - /srv/ansible/var/forgejo.yaml # forgejo_user——forgejo-volume-sync.service 的 ExecStart 要用（這支 service 整個是在備份 Forgejo 的 volume，本來就得知道 Forgejo 那邊的身份）
     - /srv/ansible/var/otel-collector.yaml # otel_collector_otlp_http_port——RustFS 推 OTLP metrics 給 otel-collector 要用，見下面「推 OTLP metrics 給 otel-collector」那段的完整說明
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port/caddy_proxy_https_port——原本在下面 vars: 用字面值寫死，使用者質疑「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上從 harbor-install.yml copy-paste 下來的慣例，而且這個慣例在 pasta -T 遷移那一輪把這份 vars_files 整個移除時漏補字面值，實機上直接噴過 'caddy_proxy_user' is undefined——var/caddy-proxy.yaml 本來就是這三個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
 
   vars:
-    rustfs_s3_port: 9000 # S3 API，寫死常數——跟 caddy_proxy_internal_port 待遇一樣，查官方文件得到的標準埠，不是每台 VM 不一樣的東西
-    rustfs_console_port: 9001 # web 主控台；-p 127.0.0.1:... 發布這兩個埠，caddy-proxy 透過自己的 pasta -T 精準轉送連這個 loopback 摸到主控台（見 caddy-proxy-install.yml/rustfs.caddy.j2 自己的說明），手動 SSH port-forward 除錯也是用這個發布
-    caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 rustfs.caddy 的 site 設定要用這個值——跟 harbor-install.yml 自己的同名常數待遇一樣，見該檔案自己的說明
-    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——只拿來組最後印出來的那行 URL，給 client 端看的值，跟 harbor-install.yml 自己的同名常數待遇一樣
-    caddy_proxy_user: caddy-proxy # 寫死常數，跟 forgejo-install.yml 裡的同名常數待遇一樣，不需要透過 vars_files 讀進來——重啟 caddy-proxy 讓它吃到剛渲染的 rustfs.caddy 要用（下面「收尾」那個 become_user 任務）。這個常數在 pasta -T 遷移那一輪把 /srv/ansible/var/caddy-proxy.yaml 從這支檔案的 vars_files 整個移除時漏補，實機上直接噴 'caddy_proxy_user' is undefined，之後才補上
+    # rustfs_s3_port/rustfs_console_port 現在從 var/rustfs.yaml（上面
+    # vars_files 已經載入）讀，不再是這裡的字面值——見該檔案裡這兩個常數
+    # 自己的說明：使用者要求跟 caddy_proxy_user 同一輪一起清掉重複，
+    # caddy-proxy-install.yml 的 Network=/rustfs-install.yml 的
+    # PublishPort 現在共用同一個來源，不用再靠註解提醒兩邊要一起改。
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────

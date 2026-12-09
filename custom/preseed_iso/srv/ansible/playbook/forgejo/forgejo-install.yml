@@ -106,6 +106,7 @@
     - /srv/ansible/var/forgejo.yaml
     - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
     - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑過「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
     # forgejo_data_volume/forgejo_db_data_volume——這兩個 podman named
     # volume 的名字，拆成獨立檔案的理由見該檔案自己開頭的說明：這個不是
     # 機密、不是裝機時才渲染出來的，是跟著整棵 srv/ 樹原封不動搬進 ISO 的
@@ -114,8 +115,6 @@
     - var/volumes.yaml
 
   vars:
-    caddy_proxy_user: caddy-proxy # 寫死常數，跟 harbor-install.yml 裡 caddy_proxy_https_port/caddy_proxy_internal_port 待遇一樣，不需要透過 vars_files 讀進來
-    caddy_proxy_internal_port: 8443
     # 刻意不叫 docker-compose.yml——這個專案從頭到尾沒有用過 docker（連
     # EE image 都是純 podman build/run），只是 compose 這個格式本身的
     # 規格書（Compose Specification）自己就叫 compose.yml/compose.yaml，

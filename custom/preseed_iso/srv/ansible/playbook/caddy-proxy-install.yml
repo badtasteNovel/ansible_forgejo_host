@@ -97,14 +97,15 @@
 # 這七個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
 # 是容器啟動時的網路設定，不是執行期才動態加的），所以下面 vars_files
 # 多掛了 harbor.yaml/forgejo.yaml/ci-daemon.yaml/openbao.yaml/
-# perses.yaml/dex.yaml 這六份——跟這支檔案原本的角色（只管「把 Caddy 這個
-# 容器本身架起來」，見上面「每個服務要給這個 Caddy 代理的東西」那段）有
-# 一點點耦合進來，但沒有更乾淨的替代做法：-T 這組轉送规则本質上就是
-# caddy-proxy 自己的容器屬性，沒有辦法像 site 設定那樣延後到各自服務的
-# install playbook 執行期才現場補。rustfs_console_port（9001）這一個
-# 例外——它是 rustfs-install.yml 自己 vars: 裡的字面值，不在任何
-# var/*.yaml 裡，這裡直接複寫同一個字面值（跟 caddy_proxy_internal_port
-# 那種「多個地方各自寫一份、改了要一起改」的既有慣例一致）。
+# perses.yaml/dex.yaml/rustfs.yaml 這七份——跟這支檔案原本的角色（只管
+# 「把 Caddy 這個容器本身架起來」，見上面「每個服務要給這個 Caddy 代理的
+# 東西」那段）有一點點耦合進來，但沒有更乾淨的替代做法：-T 這組轉送规则
+# 本質上就是 caddy-proxy 自己的容器屬性，沒有辦法像 site 設定那樣延後到
+# 各自服務的 install playbook 執行期才現場補。rustfs_console_port
+# 原本是 rustfs-install.yml 自己 vars: 裡的字面值、這裡再複寫一份同一個
+# 數字（靠註解提醒兩邊要一起改）——使用者質疑這種重複後，搬進
+# var/rustfs.yaml 當單一來源，這裡跟 rustfs-install.yml 現在都改成
+# vars_files 讀，不用再維護兩份一致的字面值。
 #
 # **dex.yaml 是後來加的第七個**——Dex（OIDC IdP，給之後的 Argo Workflows
 # UI 用，見 var/dex.yaml 開頭的完整說明）跟 Harbor/Forgejo/RustFS/Perses
@@ -164,14 +165,17 @@
     - /srv/ansible/var/openbao.yaml
     - /srv/ansible/var/perses.yaml
     - /srv/ansible/var/dex.yaml # dex_port
+    - /srv/ansible/var/rustfs.yaml # rustfs_console_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml 自己的字面值靠註解提醒要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，兩邊現在都用 vars_files 讀同一份
 
   vars:
-    caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh、harbor-install.yml 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 caddy_proxy_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行訊息。這是給 client 端看的值，caddy-proxy 容器自己不監聽這個埠
-    caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽/發布的埠——見下面「特權埠」那段說明，443→這個值的轉換是 firewall.sh.j2 用 root 身份的 nat REDIRECT 做掉的，跟 caddy_proxy_https_port 一樣是寫死常數，三個地方（debian.yml、這支、firewall.sh.j2）要保持一致，改了要一起改
-    caddy_proxy_internal_http_port: 8080 # force-https 用的明文 HTTP 埠——80→這個值的轉換也是 firewall.sh.j2 用 root 身份的 nat REDIRECT 做掉的，待遇跟 caddy_proxy_internal_port 一樣是寫死常數，不走 caddy_proxy_runtime_vars.yml 渲染；完整理由見 var/caddy-proxy.yaml 的 caddy_proxy_internal_http_port 說明——這個埠上 Caddy 只跑 sites.d/force-https.caddy 那個純 HTTP redirect site，不能共用 {{ caddy_proxy_internal_port }} 那個已經被設定成只收 TLS 的 socket
-    caddy_proxy_ci_daemon_port: 8444 # ci-daemon（buildkitd）專用的獨立埠，待遇跟上面兩個一樣是寫死常數——不走 443/80 那組 hostname 分流+NAT REDIRECT，是獨立 -p 發布的高位埠，firewall.sh.j2 只准 wg-cluster（正式環境 10.106.0.0/24、靶場 10.105.0.0/24）連，完整理由見 var/caddy-proxy.yaml 的 caddy_proxy_ci_daemon_port 說明
-    caddy_proxy_openbao_port: 8445 # OpenBao 專用的獨立埠，待遇跟 caddy_proxy_ci_daemon_port 一樣是寫死常數——不走 443/80 那組 hostname 分流+NAT REDIRECT，是獨立 -p 發布的高位埠，firewall.sh.j2 只准 wg-cluster（正式環境 10.106.0.0/24、靶場 10.105.0.0/24）連，完整理由見 var/caddy-proxy.yaml 的 caddy_proxy_openbao_port 說明
-    rustfs_console_port: 9001 # 這支檔案唯一一個不是從 vars_files 讀來的後端埠——rustfs-install.yml 自己的 vars: 裡就是這個字面值，從來沒有進過任何 var/*.yaml，這裡複寫同一個數字，改了要一起改
+    # caddy_proxy_https_port/internal_port/internal_http_port/ci_daemon_port/
+    # openbao_port 原本在這裡又複寫了一份字面值（跟上面 vars_files 載入的
+    # var/caddy-proxy.yaml 完全重複），使用者質疑「不是已經有 var/caddy-proxy.yaml
+    # 了，幹嘛還要寫死」才整段拿掉——這五個常數唯一的權威來源現在就是
+    # var/caddy-proxy.yaml 本身，這支檔案透過上面 vars_files 讀到的就已經是
+    # 正確的值，不需要在這裡再 override 一次。debian.yml/firewall-day1.sh.j2
+    # 都只透過 Jinja 變數引用、從沒有另外寫死過這幾個數字，這裡清掉之後，
+    # 全專案就真的只有 var/caddy-proxy.yaml 這一個地方需要改。
     caddy_proxy_sites_dir: "{{ caddy_proxy_home }}/sites.d"
     caddy_proxy_data_dir: "{{ caddy_proxy_home }}/data" # Caddy 自己的資料目錄（CA 私鑰、自動簽發的憑證、OCSP staple），見 Caddyfile 的 storage file_system 設定——一定要是持久、容器重啟後還在的路徑，不然每次重啟都會生出一張新的 CA，之前信任過的人全部要重新信任一次
     # caddy_proxy_image 不在這裡——全專案服務 image 現在統一宣告在

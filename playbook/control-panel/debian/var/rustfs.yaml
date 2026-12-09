@@ -37,6 +37,8 @@
 vm_rustfs_storage_mount_path: "/var/lib/rustfs" # 分割區一：RustFS 實際寫入的 bucket 資料本體
 vm_rustfs_endpoint_mount_path: "/var/backups/rustfs" # 分割區二：rclone 本機備份目的地（use_nas=false 時用這裡）
 rustfs_user: rustfs # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟 harbor/caddy-proxy/forgejo 彼此隔離
+rustfs_s3_port: 9000 # S3 API，查官方文件得到的標準埠，不是每台 VM 不一樣的東西。原本是 rustfs-install.yml 自己 vars: 裡的字面值，caddy-proxy-install.yml 完全不用這個埠（S3 API 沒接反代），所以搬進這份檔案只是單純歸位，沒有新的消費者
+rustfs_console_port: 9001 # web 主控台；caddy-proxy-install.yml 自己的 Network=（pasta -T）那一行、rustfs-install.yml 的 PublishPort 兩邊都要用到同一個號碼——原本各自維護一份字面值、靠註解提醒「改了要一起改」，使用者要求全部統一來源後搬進這裡，兩邊都改成 vars_files 讀
 # NAS 的連線資訊（SMB），rclone-backup.service 在 use_nas=true 時才會
 # 讀到——跟 rustfs_access_key 同一個做法，直接 lookup('env', ...) 讀，不透過
 # --extra-vars 傳（避免密碼攤在 ps aux/讀 /proc/<pid>/cmdline 就看得到的
