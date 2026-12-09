@@ -4,13 +4,13 @@
 # 等各自的 xxx-install.yml 在 VM 上現場渲染；ci-daemon 完全沒有「要等表單」
 # 的值（沒有 hostname 這種給人看的東西——k3s cluster 的 buildctl client
 # 連的是固定的 IP:port，不是 hostname），{{ caddy_proxy_ci_daemon_port }}/
-# {{ caddy_proxy_loopback_gateway }}/{{ ci_daemon_buildkit_port }} 全部
-# build time 就確定，所以直接由 control-panel/debian/debian.yml 在裝機前
-# 渲染成同名、無 .j2 的正式檔案，跟著 ISO 一起進去——VM 開機後看到的就已經
-# 是渲染完成的檔案，ci-daemon-install.yml 完全不用管這個檔案的存在（不像
-# rustfs-install.yml 還要自己渲染/刪除 rustfs.caddy.j2）。這三個值的單一
-# 源頭分別是 var/caddy-proxy.yaml（前兩個）跟 var/ci-daemon.yaml（第三個），
-# 不要繞過這份檔案直接改別處的字面值。
+# {{ ci_daemon_buildkit_port }} 全部 build time 就確定，所以直接由
+# control-panel/debian/debian.yml 在裝機前渲染成同名、無 .j2 的正式檔案，
+# 跟著 ISO 一起進去——VM 開機後看到的就已經是渲染完成的檔案，
+# ci-daemon-install.yml 完全不用管這個檔案的存在（不像 rustfs-install.yml
+# 還要自己渲染/刪除 rustfs.caddy.j2）。這兩個值的單一源頭分別是
+# var/caddy-proxy.yaml（第一個）跟 var/ci-daemon.yaml（第二個），不要繞過
+# 這份檔案直接改別處的字面值。
 #
 # 不走 hostname 分流（不像 443 上那幾個服務用 Host header 決定轉去哪個
 # 後端）——這個 site 綁在自己獨立的埠（{{ caddy_proxy_ci_daemon_port }}），

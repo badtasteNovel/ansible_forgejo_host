@@ -14,7 +14,7 @@ caddy_proxy_ci_daemon_port: 8444 # ci-daemon（buildkitd）專用的獨立埠，
 caddy_proxy_openbao_port: 8445 # k3s cluster 之後要能遠端讀 OpenBao 的 secret（例如 secret/harbor/local-robot 這組 Harbor push 憑證，argo-ci 的 buildctl/其他 pipeline 自己要用），不是只有這台 VM 本機能碰（本機的 encode.sh/decode.sh 一直都是直接打 127.0.0.1:{{ openbao_api_port }}，不受這個埠影響）。待遇跟 caddy_proxy_ci_daemon_port 幾乎一樣——獨立高位埠、不走 443/80 那組 hostname 分流+NAT REDIRECT、firewall.sh.j2 只准 wg-cluster（正式環境 10.106.0.0/24、靶場 10.105.0.0/24）連——但刻意比 ci-daemon 的埠還窄：ci-daemon 的信任邊界是「wg-cluster 子網本身」，OpenBao 這裡除了子網邊界之外，應用層還有一個 scoped token 當第二層（見 /srv/scripts/jobs/openbao/issue-k3s-token.sh），因為這個埠後面直接是整個 OpenBao API，身份邊界只靠網路層不夠——secret 比起單一服務的建置埠更不該只靠「連得到就等於有權限」這一層。sites.d/openbao.caddy（純靜態，沒有變數，跟 ci-daemon.caddy 同一個道理——沒有 hostname 這種表單才問得到的值）跟 caddy-proxy-install.yml 自己的 vars: 都要寫這個值，三個地方要保持一致，改了要一起改。
 
 # caddy-proxy 要摸到它反代的那幾個後端（Harbor/Forgejo/RustFS 主控台/
-# Perses/ci-daemon/OpenBao，各自發布在自己那個 rootless 使用者的
+# Perses/ci-daemon/OpenBao/Dex，各自發布在自己那個 rootless 使用者的
 # 127.0.0.1）——這一段的機制演進史：一開始用 --network=host（撞到 crun
 # rootless+host network 掛 cgroup2 的 bug）→ slirp4netns:allow_host_
 # loopback=true（開一個閘道位址，能摸到*整段* host loopback）→ 中間
@@ -30,13 +30,20 @@ caddy_proxy_openbao_port: 8445 # k3s cluster 之後要能遠端讀 OpenBao 的 s
 # 的連線，轉送到 host 真正的同一個埠」，一個服務只開自己真正需要的那幾個
 # 埠，不再是「開了閘道位址就等於整段 loopback 都摸得到」。caddy-proxy
 # 自己的 Network= 現在是
-# `pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }}`
+# `pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }},-T,{{ dex_port }}`
 # （見 caddy-proxy-install.yml 自己的完整說明），harbor/forgejo/rustfs/
-# perses/ci-daemon/openbao 各自的 *.caddy.j2 的 reverse_proxy 目標也跟著
-# 從 `{{ caddy_proxy_loopback_gateway }}:<port>` 全部改成
+# perses/ci-daemon/openbao/dex 各自的 *.caddy.j2 的 reverse_proxy 目標也
+# 跟著從 `{{ caddy_proxy_loopback_gateway }}:<port>` 全部改成
 # `127.0.0.1:<port>`——不再需要一個「閘道位址」的概念，容器內部打自己的
 # 127.0.0.1 就會被 pasta 精準轉送過去，caddy_proxy_loopback_cidr/
 # caddy_proxy_loopback_gateway 這兩個常數因此整個刪掉，不再需要。
 # firewall-day1.sh.j2 也不需要為這個改動加任何 ufw 規則——這些埠從頭到尾
 # 沒有綁 0.0.0.0，是 pasta 在容器自己的網路命名空間裡做的轉送，不是真的
 # 在任何對外網路介面上新開一個洞。
+#
+# dex_port 是後來加的第七個（Dex，OIDC IdP，見 var/dex.yaml 開頭的完整
+# 說明）——Dex 跟 Harbor/Forgejo/RustFS/Perses 同一類走 443/8443 既有的
+# hostname 分流，不是像 ci-daemon/openbao 那樣開獨立高位埠，所以上面
+# caddy_proxy_ci_daemon_port/caddy_proxy_openbao_port 那組「獨立高位埠」
+# 常數不需要再多一個 caddy_proxy_dex_port，只有這個 Network= 的 -T 清單
+# 跟 dex.caddy.j2 的 reverse_proxy 目標需要知道 dex_port 這個值。

@@ -2,9 +2,9 @@
 # 渲染成正式檔案，不留 .j2 給 VM 開機後才處理）：這個埠完全沒有「要等表單
 # 才知道」的值（沒有 hostname，見 var/caddy-proxy.yaml 的
 # caddy_proxy_openbao_port 說明），{{ caddy_proxy_openbao_port }}/
-# {{ caddy_proxy_loopback_gateway }}/{{ openbao_api_port }} 全部 build
-# time 就確定，所以直接由 control-panel/debian/debian.yml 在裝機前渲染，
-# 跟著 ISO 一起進去——openbao-install.yml 完全不用管這個檔案的存在。
+# {{ openbao_api_port }} 全部 build time 就確定，所以直接由
+# control-panel/debian/debian.yml 在裝機前渲染，跟著 ISO 一起進去——
+# openbao-install.yml 完全不用管這個檔案的存在。
 #
 # 不走 hostname 分流——這個 site 綁在自己獨立的埠
 # （{{ caddy_proxy_openbao_port }}），firewall.sh.j2 只准 wg-cluster

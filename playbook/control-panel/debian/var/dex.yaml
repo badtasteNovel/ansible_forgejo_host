@@ -1,9 +1,48 @@
 ---
-# dex 相關常數——跟 debian.yml 自己的 vars_files: 串起來。這個服務本身還
-# 沒有對應的 dex-install.yml（尚未實作，只是先把 rootless 使用者這個常數
-# 定下來），目前唯一的消費者是 debian.yml 的 vm_home_quotas——使用者要求
-# otel-collector/dex 的 /home 配額要先預留好（跟 openbao/ci-daemon/perses
-# 同一個量級，1GB），免得等真的寫安裝 playbook 時才回頭補這份清單。之後
-# 補 dex-install.yml 時，這個檔案理所當然會依照其他服務（harbor.yaml/
-# openbao.yaml 等）的慣例長出 home/data_dir/port 之類的常數。
-dex_user: dex # rootless 專屬系統使用者，跟其他服務使用者彼此隔離，先佔位、尚未有對應的安裝 playbook
+# dex 相關常數——跟 debian.yml 自己的 vars_files: 串起來。dex-install.yml
+# 現在已經實作了，見該檔案開頭的完整說明。
+#
+# **Dex 在這個專案的角色**：/var/projects/lg-laravel 的 k3s 版
+# scripts/tasks/bootstrap-infra.yaml 第 1972 行的 argo-workflow-dex 這個
+# Helm release——一個 OIDC IdP（static-passwords connector），專門給
+# argo-workflow-ui 帳密登入用，不是通用 SSO。那個 release 本身屬於 k3s
+# 的範疇（argo-workflows/argo-events 都是），這台 VM 完全沒有 k3s，但 Dex
+# 本身（dexidp/dex 這個 container）跟 k3s 沒有任何依賴關係，純粹是一個
+# 獨立的 OIDC server，可以先在這台 VM 上用 podman 裝起來，架好反向代理，
+# 等以後真的有 k3s cluster、Argo Workflows 部署上去時，直接把它的
+# OIDC issuer 指到這裡——跟 Harbor 的 wg-basic 定位類似：這是「多個未來的
+# k3s cluster 可能共用」的基礎設施，先在這台 control-panel VM 上準備好。
+#
+# **跟 k3s 版的差異**：
+#   - 沒有 Helm/CRD，改用 podman + Quadlet（跟這個專案其他服務一致）。
+#   - 沒有 ExternalSecret/OpenBao sync 那條路（argo-workflow-dex-config
+#     這個 K8s Secret 不存在），改用這個專案自己的 OpenBao 慣例：
+#     /srv/scripts/encode/openbao.sh 現場生成/讀回 email/password/
+#     client_secret（見 dex-install.yml 自己的說明），bcrypt hash 由
+#     dex-install.yml 自己用 htpasswd -nbBC 10 計算（跟 lg-laravel 的
+#     openbao.yaml seed task 算 ARGO_WORKFLOW_DEX_HASH 完全同一招，cost
+#     同樣是 10），不是從 OpenBao 的欄位直接讀出來。
+#   - config.staticClients[0].redirectURIs[0] 在 k3s 版是真實存在的
+#     argo-workflow-ui 這個 host——這裡還沒有真的部署 Argo Workflows，
+#     這個值不問表單、不讓使用者現在編一個網址出來，直接用字面值
+#     "PLACEHOLDER" 占著（跟 k3s 版 values.yaml 原本自己的做法一致：那份
+#     檔案的 redirectURIs[0]/issuer 本來就是先填 "PLACEHOLDER"，部署時
+#     才用 --set-string 蓋掉）。之後真的部署 Argo Workflows 時，回來手動
+#     改 {{ dex_home }}/config.yaml 這一個欄位、systemctl --user restart
+#     dex.service 即可生效，不需要重跑 dex-install.yml（它跑完已經自刪）。
+#   - config.staticClients[0].id 維持跟 k3s 版一樣寫死 "argo-workflows"
+#     （不是機密，不需要生成，跟 harbor_local_account 待遇一樣），之後
+#     Argo Workflows server 的 sso.clientID 要設成一樣的值才能對上。
+#
+# **OpenBao KV 路徑**：dex/argo-workflow（email/password/client_secret 三
+# 個欄位，idempotent 生成一次），跟 harbor/rustfs 那些服務同一套
+# encode.sh 機制，不是 openbao-install.yml 自己預先生好的（理由見
+# openbao.sh 自己的完整說明：openbao-install.yml 不該知道「dex 需要什麼」
+# 這種屬於別的服務的知識）。
+dex_user: dex # rootless 專屬系統使用者，容器逃逸拿不到主機 root，也跟其他服務使用者彼此隔離
+dex_home: /srv/dex # bundle 目錄，跟 harbor_home/caddy_proxy_home/perses_home 同一個命名慣例
+dex_data_dir: "{{ dex_home }}/data" # Dex 自己的 sqlite3 資料庫（dex.db，只存 OAuth session/refresh token 這種暫時性狀態——跟 k3s 版 values.yaml 用 emptyDir 的理由一致：帳密雜湊是這支 playbook 每次重跑都從 OpenBao 現場帶進 config.yaml 的，不是存在這顆 DB 裡的東西，不是真正需要持久化的資料，但這裡還是用一般的持久 bind mount（不是 tmpfs），單純是因為這個專案目前所有服務的資料目錄都是持久路徑，沒有理由讓 Dex 特例）
+dex_port: 5556 # Dex 官方文件/預設設定（跟 k3s 版 values.yaml 的 web.http: 0.0.0.0:5556 一致）就是這個埠，這個專案目前沒有其他服務用到它，直接沿用官方預設，不特別改——-p 127.0.0.1:...:5556 發布，caddy-proxy 透過自己的 pasta -T 精準轉送摸到這個埠（見 var/caddy-proxy.yaml/caddy-proxy-install.yml 開頭的完整說明），跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2/perses.caddy.j2 同一招，reverse_proxy 目標是 127.0.0.1:<port>
+dex_client_id: argo-workflows # OIDC client id，不是機密，維持跟 k3s 版 values.yaml 的 config.staticClients[0].id 一樣寫死，之後真的部署 Argo Workflows 時，它的 server.sso.clientID 要設成一樣的值才對得上
+dex_static_password_user_id: argo-workflow-dex-user # Dex 內部用來識別這組 static password 的 userID 欄位，不是機密，維持跟 k3s 版一樣的字面值（Dex 登入頁只認 email，這個 userID 純粹是內部識別用）
+dex_static_password_email: "{{ 'admin@' + dex_hostname }}" # k3s 版的這個欄位是 .env 填的真實信箱——這裡沒有對應的「人」要收信，單純是 Dex 登入頁顯示/比對用的識別字串，不需要是一個真的能收信的信箱，用 dex_hostname 組一個看起來合理的值即可，跟真正的機密（password/client_secret）待遇不同，不透過 OpenBao 生成，是這支 playbook 自己算出來、直接當字面值存進 OpenBao 的 email 欄位（見 dex-install.yml 的說明）

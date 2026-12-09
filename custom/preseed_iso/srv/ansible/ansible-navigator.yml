@@ -220,6 +220,9 @@ ansible-navigator:
       - src: /home/otel-collector
         dest: /home/otel-collector
         options: rw
+      - src: /home/dex
+        dest: /home/dex
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
       # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/
@@ -371,6 +374,16 @@ ansible-navigator:
       # 寫入 task 用。
       - src: /srv/otel-collector
         dest: /srv/otel-collector
+        options: rw
+      # /srv/dex——同一個理由，dex-install.yml 裡「寫 config.yaml」這個
+      # task 沒有 delegate_to，直接在這個 EE 容器裡執行，要掛進來才能讓
+      # 這個寫入真的落在主機上的真實路徑，跟上面 /srv/prometheus/srv/perses/
+      # srv/otel-collector 同一個模式（CLAUDE.md 裡「新增 /srv/<service>
+      # 路徑」checklist 的第 2 步）。podman pull/Quadlet 相關 task 都是
+      # delegate_to: ansible_runner_host，不需要這個掛載才能動，純粹是給
+      # 這一個寫 config.yaml 的 task 用。
+      - src: /srv/dex
+        dest: /srv/dex
         options: rw
       # 原本這裡還有 /var/lib/harbor（vm_harbor_mount_path，Harbor 的持久
       # 資料卷，FHS 慣例路徑，不是放在 /srv 底下的東西）——現在整條拿掉了。

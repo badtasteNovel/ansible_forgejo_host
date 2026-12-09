@@ -81,9 +81,12 @@
     # postinst.j2（這些帳號在 day0 根本不存在，是 Stage 2 才建的）。size_gb
     # 大致是目前實測用量的 4~5 倍（harbor 2.0G/forgejo 726M/rustfs 683M/
     # ci-daemon 234M/prometheus 290M/openbao 191M/perses 123M/
-    # caddy-proxy 49M）。otel-collector/dex 還沒裝，但使用者要求先把這兩個
-    # 服務的 home 配額跟其他同量級服務（openbao/ci-daemon/perses）一樣先
-    # 預留 1GB，等真的實作安裝 playbook 時就不用再回頭補這份清單。charlie
+    # caddy-proxy 49M）。otel-collector/dex 當初還沒裝時，使用者就要求先把
+    # 這兩個服務的 home 配額跟其他同量級服務（openbao/ci-daemon/perses）
+    # 一樣先預留 1GB，等真的實作安裝 playbook 時就不用再回頭補這份清單——
+    # 現在兩個都已經有對應的 install playbook 了（otel-collector-install.yml/
+    # dex-install.yml），這兩個 size_gb 數字仍然沿用當初預留的 1GB，沒有
+    # 回頭用實測用量重新調整，之後真的覺得不夠用再加。charlie
     # 本身沒有常駐的 podman 服務、不走上面 postinst.j2 的 useradd 迴圈
     # （day0 已經建好這個帳號），但使用者點名「charlie 是主要維運帳號，
     # 容量不能太低」，所以單獨給 4GB，比其他小型服務高一截。11 個加總
@@ -502,7 +505,8 @@
         - images.yaml
         - prometheus.yaml
         - perses.yaml
-        - otel-collector.yaml # 這份已經有對應的 otel-collector-install.yml 了，複製進 VM 端；dex.yaml 還沒有對應的安裝 playbook，暫時不複製（只有 control-panel/debian/debian.yml 自己的 vm_home_quotas 需要它，那是控制端求值，不需要跟著進 VM）
+        - otel-collector.yaml
+        - dex.yaml # 這份現在也有對應的 dex-install.yml 了，一起複製進 VM 端——之前暫時不複製，是因為還沒有安裝 playbook 需要讀它，只有這支 debian.yml 自己的 vm_home_quotas 需要（控制端求值，不需要跟著進 VM），現在 dex-install.yml 透過 vars_files 讀取，必須跟其他服務一樣複製過去
 
     - name: 渲染 var/global/wireguard.yaml 進 day1_payload_dir/srv/ansible/var/global/（不能跟上面那批一樣直接 copy：wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 現在是依 is_dev 決定的 Jinja 運算式，不是純字面值，is_dev 這個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端的 install playbook 從來不知道 is_dev 是什麼，如果直接把原始檔案的位元組複製過去，VM 上留著的會是還沒解析的那段 Jinja 運算式文字本身，caddy-proxy-install.yml/forgejo-install.yml 等拿這個值去用時會直接噴 is_dev is undefined。用 template 在這裡先把它解析成這次建置真正決定好的字面值再寫出去，就不會有這個問題
       ansible.builtin.template:

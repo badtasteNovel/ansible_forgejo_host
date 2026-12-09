@@ -94,17 +94,24 @@
 # caddy_proxy_loopback_cidr/caddy_proxy_loopback_gateway 兩個常數因此
 # 整個刪掉。
 #
-# 這六個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
+# 這七個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
 # 是容器啟動時的網路設定，不是執行期才動態加的），所以下面 vars_files
 # 多掛了 harbor.yaml/forgejo.yaml/ci-daemon.yaml/openbao.yaml/
-# perses.yaml 這五份——跟這支檔案原本的角色（只管「把 Caddy 這個容器本身
-# 架起來」，見上面「每個服務要給這個 Caddy 代理的東西」那段）有一點點
-# 耦合進來，但沒有更乾淨的替代做法：-T 這組轉送规则本質上就是 caddy-proxy
-# 自己的容器屬性，沒有辦法像 site 設定那樣延後到各自服務的 install
-# playbook 執行期才現場補。rustfs_console_port（9001）這一個例外——它
-# 是 rustfs-install.yml 自己 vars: 裡的字面值，不在任何 var/*.yaml 裡，
-# 這裡直接複寫同一個字面值（跟 caddy_proxy_internal_port 那種「多個地方
-# 各自寫一份、改了要一起改」的既有慣例一致）。
+# perses.yaml/dex.yaml 這六份——跟這支檔案原本的角色（只管「把 Caddy 這個
+# 容器本身架起來」，見上面「每個服務要給這個 Caddy 代理的東西」那段）有
+# 一點點耦合進來，但沒有更乾淨的替代做法：-T 這組轉送规则本質上就是
+# caddy-proxy 自己的容器屬性，沒有辦法像 site 設定那樣延後到各自服務的
+# install playbook 執行期才現場補。rustfs_console_port（9001）這一個
+# 例外——它是 rustfs-install.yml 自己 vars: 裡的字面值，不在任何
+# var/*.yaml 裡，這裡直接複寫同一個字面值（跟 caddy_proxy_internal_port
+# 那種「多個地方各自寫一份、改了要一起改」的既有慣例一致）。
+#
+# **dex.yaml 是後來加的第七個**——Dex（OIDC IdP，給之後的 Argo Workflows
+# UI 用，見 var/dex.yaml 開頭的完整說明）跟 Harbor/Forgejo/RustFS/Perses
+# 同一類：hostname 分流、LAN+WireGuard 都該連得到的網頁 UI，走 443/8443
+# 那組既有的 hostname 分流，不是像 ci-daemon/openbao 那樣要開一個獨立的
+# 高位埠，所以這裡只需要多一個 -T 轉送、多一份 vars_files，不需要像
+# ci-daemon.caddy/openbao.caddy 那樣在下面多一個 PublishPort=/wait_for。
 #
 # 對外監聽：-p 現在故意不帶 host IP（監聽所有介面），不是只綁 WireGuard
 # 位址——這是使用者明確要求的改動：caddy-proxy 反代的那幾個 web 服務
@@ -156,6 +163,7 @@
     - /srv/ansible/var/ci-daemon.yaml
     - /srv/ansible/var/openbao.yaml
     - /srv/ansible/var/perses.yaml
+    - /srv/ansible/var/dex.yaml # dex_port
 
   vars:
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——跟 control-panel/debian/debian.yml、config.sh、harbor-install.yml 裡的同名值待遇一樣，從來不是每台 VM 不一樣的東西，不需要透過 caddy_proxy_runtime_vars.yml 渲染進來，這裡只拿來組最後印出來的那行訊息。這是給 client 端看的值，caddy-proxy 容器自己不監聽這個埠
@@ -232,7 +240,7 @@
           [Container]
           ContainerName=caddy-proxy
           Image={{ caddy_proxy_image }}
-          Network=pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }}
+          Network=pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }},-T,{{ dex_port }}
           PublishPort={{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }}
           PublishPort={{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }}
           PublishPort={{ caddy_proxy_ci_daemon_port }}:{{ caddy_proxy_ci_daemon_port }}

@@ -69,6 +69,7 @@ type answers struct {
 	ForgejoHostname string `json:"forgejo_hostname"`
 	RustfsHostname  string `json:"rustfs_hostname"`
 	PersesHostname  string `json:"perses_hostname"`
+	DexHostname     string `json:"dex_hostname"`
 }
 
 // /srv/init/software-install.sh（透過自己的 systemd unit）在背景把
@@ -348,6 +349,49 @@ func main() {
 	persesDnsApplyCmd.Stdout = os.Stderr
 	persesDnsApplyCmd.Stderr = os.Stderr
 	if err := persesDnsApplyCmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
+		os.Exit(1)
+	}
+
+	// Dex 也是強制功能，跟 Perses/RustFS 同一級——無條件問 hostname 就好，
+	// 沒有「要不要裝」的分支。裝的順序排在 apply.sh 鏈尾（見該檔案的編排
+	// 說明：dex.sh 不依賴 Prometheus/Perses，只依賴 caddy-proxy/OpenBao，
+	// 排在最後純粹是沿用「新服務接在既有流程最後面」的既有慣例）。
+	//
+	// 只問 dex_hostname 這一個值——不問 redirect URI：那個值是給未來才會
+	// 部署的 Argo Workflows UI 用的，這台 VM 現在完全沒有 k3s、也還沒有
+	// 那個服務，不該為了一個不存在的消費者逼使用者現在編一個網址出來。
+	// dex-install.yml 的 config.yaml 先用 "PLACEHOLDER" 占著（跟
+	// /var/projects/lg-laravel 的 argo-workflow-dex values.yaml 自己原本
+	// 的做法一致），等真的部署 Argo Workflows 時再手動回來改這一個欄位、
+	// 重啟 dex.service，見 var/dex.yaml 開頭的完整說明。
+	ans.DexHostname = "dex.internal"
+
+	dexHostnameForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Dex 的 server name").
+				Description("已經帶入預設值，直接 Enter 接受就好，或自己改。").
+				Value(&ans.DexHostname),
+		),
+	)
+	if err := dexHostnameForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(ans.DexHostname) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 Dex 的 hostname，不會做任何變更")
+		os.Exit(1)
+	}
+
+	// 跟 perses_hostname 同一個理由、同一支腳本。不傳 prefer-basic——跟
+	// Perses 同一個理由，這個 Dex 是這個 cluster 自己準備的基礎設施，不是
+	// wg-basic 那種多個 cluster 共用的東西（之後真的有多個 cluster 要共用
+	// 同一支 Dex，是另一個獨立的決定，不是這裡預設的行為）。
+	dexDnsApplyCmd := exec.Command(dnsApplyScript, ans.DexHostname)
+	dexDnsApplyCmd.Stdout = os.Stderr
+	dexDnsApplyCmd.Stderr = os.Stderr
+	if err := dexDnsApplyCmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
 		os.Exit(1)
 	}

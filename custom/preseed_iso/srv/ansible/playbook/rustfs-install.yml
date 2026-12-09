@@ -97,6 +97,7 @@
     rustfs_console_port: 9001 # web 主控台；-p 127.0.0.1:... 發布這兩個埠，caddy-proxy 透過自己的 pasta -T 精準轉送連這個 loopback 摸到主控台（見 caddy-proxy-install.yml/rustfs.caddy.j2 自己的說明），手動 SSH port-forward 除錯也是用這個發布
     caddy_proxy_internal_port: 8443 # caddy-proxy 容器自己實際監聽的埠，渲染 rustfs.caddy 的 site 設定要用這個值——跟 harbor-install.yml 自己的同名常數待遇一樣，見該檔案自己的說明
     caddy_proxy_https_port: 443 # 整台 VM 唯一對外開放的埠，寫死常數——只拿來組最後印出來的那行 URL，給 client 端看的值，跟 harbor-install.yml 自己的同名常數待遇一樣
+    caddy_proxy_user: caddy-proxy # 寫死常數，跟 forgejo-install.yml 裡的同名常數待遇一樣，不需要透過 vars_files 讀進來——重啟 caddy-proxy 讓它吃到剛渲染的 rustfs.caddy 要用（下面「收尾」那個 become_user 任務）。這個常數在 pasta -T 遷移那一輪把 /srv/ansible/var/caddy-proxy.yaml 從這支檔案的 vars_files 整個移除時漏補，實機上直接噴 'caddy_proxy_user' is undefined，之後才補上
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────

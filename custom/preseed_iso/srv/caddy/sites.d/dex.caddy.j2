@@ -1,0 +1,19 @@
+# Dex 的 site 設定——跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2/
+# perses.caddy.j2 同一個模式：dex_hostname 是表單填的值，裝機前渲染不到，
+# 由 dex-install.yml 在 VM 執行期現場渲染。走 hostname 分流（不是像
+# ci-daemon.caddy/openbao.caddy 那樣綁自己獨立的高位埠）——Dex 的登入頁是
+# 給人類瀏覽器用的，跟 Harbor/Forgejo/RustFS 主控台/Perses 同一類「網頁
+# UI，LAN 跟 WireGuard 都該連得到」，不是只給 wg-cluster 內部機器對機器
+# 用的東西，見 var/dex.yaml 開頭「Dex 在這個專案的角色」那段的完整說明。
+#
+# tls internal：跟 harbor.caddy/forgejo.caddy/rustfs.caddy/perses.caddy
+# 共用同一張 Caddy 自己內建的本地 CA。
+#
+# reverse_proxy 目標是 127.0.0.1:{{ dex_port }}——caddy-proxy 的 Network=
+# 現在是 pasta:-T,...（精準轉送單一埠，見 caddy-proxy-install.yml 自己的
+# 完整說明），容器內部打 127.0.0.1:{{ dex_port }} 會被 pasta 轉送到 host
+# 真正的同一個埠。
+{{ dex_hostname }} {
+	tls internal
+	reverse_proxy 127.0.0.1:{{ dex_port }}
+}

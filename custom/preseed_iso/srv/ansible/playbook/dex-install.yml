@@ -1,0 +1,277 @@
+---
+# Dex 安裝 playbook——跟 Prometheus/Perses/otel-collector 一樣是強制功能，
+# 不是 bootstrap-services 表單裡選出來的分支，但 hostname（caddy-proxy
+# 後面的 vhost 名稱）跟 redirect URI 是表單問出來的值，由 dex.sh 用
+# --extra-vars 傳進來，跟 harbor_hostname/forgejo_hostname 同一個模式。
+#
+# **Dex 在這個專案的角色、跟 k3s 版 argo-workflow-dex 這個 Helm release
+# 的對應關係，完整背景見 var/dex.yaml 開頭的說明**——這裡只放這支
+# playbook 自己的實作細節。簡單講：/var/projects/lg-laravel 的
+# scripts/tasks/bootstrap-infra.yaml 第 1972 行的 argo-workflow-dex
+# release 是給 Argo Workflows UI 帳密登入用的 OIDC IdP，那個 release 本身
+# 屬於 k3s 的範疇，但 Dex 這個 container 本身跟 k3s 無關，純粹是一個獨立
+# 的 OIDC server——先在這台 VM 上用 podman 裝起來、架好反向代理，等以後
+# 真的有 k3s cluster、Argo Workflows 部署上去時，直接把它的 OIDC issuer
+# 指到這裡。
+#
+# 全程以 dex 這個 rootless 專屬系統使用者的身份跑 podman，rootless 使用者
+# 設置那段跟其他服務共用同一份 rootless_podman_user_setup.yml。改用
+# Quadlet，完整理由見 openbao-install.yml 開頭的說明。
+#
+# **config.yaml 不是跟著 custom/preseed_iso/srv/ 樹裝機前就 ship 進去
+# 的**——跟 openbao-install.yml 的 config.hcl、perses-install.yml 的
+# config.yaml/provisioning/*.yaml 同一個慣例：內容在 build time 不是
+# 100% 確定（email/password/client_secret 要等執行期向 OpenBao 要/生成，
+# hash 要等執行期用 htpasswd 現場算），所以由這支 playbook 在執行期用
+# inline content 寫進去，不是另外開一個 debian.yml 的 build-time 渲染
+# task。
+#
+# **帳密來源**：
+#   - email/password/client_secret：/srv/scripts/encode/openbao.sh
+#     dex/argo-workflow（跟 forgejo-install.yml 要 forgejo_admin_password
+#     同一招，idempotent——第一次呼叫才會現場生成，之後重跑這支 playbook
+#     會直接拿回同一組既有值）。email 本身不是機密（純粹是 Dex 登入頁
+#     顯示/比對用的識別字串，不是一個真的要收信的信箱），但跟 password/
+#     client_secret 放在同一個 OpenBao 呼叫裡一起生成/讀回，是因為
+#     encode.sh 的冪等判斷是整個 KV 路徑一起比對（見該腳本自己的說明：
+#     路徑存在就直接回傳既有值，不會合併新欄位），三個欄位必須在同一次
+#     呼叫裡一起帶齊，不能先生 email、以後再回頭補 password。
+#   - hash：Dex 的 config.yaml 要的是 password 的 bcrypt 雜湊，不是明文
+#     password 本身——encode.sh 這個通用腳本只會生成隨機字串，不會算
+#     bcrypt（bcrypt 需要的是「對一個已知明文算雜湊」，跟「生成一個隨機
+#     值」是不同的操作，硬塞進那支通用腳本不划算）。這裡額外用
+#     `htpasswd -nbBC 10 "" "$password" | cut -d: -f2` 現場算，跟
+#     /var/projects/lg-laravel 的 scripts/tasks/openbao.yaml seed task
+#     算 ARGO_WORKFLOW_DEX_HASH 完全同一招（-n 不寫檔案只印到 stdout，
+#     -b 從命令列直接吃明文密碼，-B 強制 bcrypt 演算法，-C 10 是 bcrypt
+#     cost，使用者名稱故意傳空字串，只要雜湊本身、丟棄 htpasswd 輸出的
+#     "username:hash" 格式裡的 username 那一半）。htpasswd 這個指令來自
+#     apache2-utils 套件——這一輪新加進 var/preseed-packages.yaml，代表
+#     task day0:build 要重跑一次才會真的裝進共用的 day0 image，不是改
+#     preseed-packages.yaml 就立刻生效（見該檔案自己新加那一行的說明）。
+#     這個計算不需要讀任何受保護的檔案，delegate_to: ansible_runner_host
+#     直接執行即可，不需要 become/become_user。
+#
+# **config.staticClients[0].redirectURIs[0] 是字面值 "PLACEHOLDER"**——
+# 跟 /var/projects/lg-laravel 的 argo-workflow-dex values.yaml 原本的
+# 做法一致（那份 values.yaml 的 redirectURIs[0]/issuer 也是先填
+# "PLACEHOLDER"，部署時才用 --set-string 蓋掉）。這裡沒有另外問表單：
+# 這個值對應的 Argo Workflows UI 根本還沒有部署，不該為了一個不存在的
+# 消費者讓使用者現在編一個網址出來。之後真的部署 Argo Workflows 時，
+# 回來手動改 {{ dex_home }}/config.yaml 這一個欄位、systemctl --user
+# restart dex.service 即可生效，不需要重跑這支 playbook（它跑完已經
+# 自刪，見結尾的說明）——見 var/dex.yaml 開頭的完整說明。
+#
+# Dex 容器網路：不需要 Network=pasta:-T,...——Dex 不像 Perses 那樣要主動
+# 連另一個 rootless 使用者的 loopback 埠，它只是被動被 caddy-proxy 的
+# pasta -T 連進來（跟 Harbor/Forgejo/RustFS 待遇一樣，見
+# caddy-proxy-install.yml 開頭的完整說明），自己完全不需要對外連線，
+# 用預設網路即可。
+#
+# persesdev/perses image 內部實際用哪個 UID 跑這一輪沒有查到確認資訊的
+# 問題，Dex 這裡不存在——dexidp/dex 官方 Dockerfile 明確用 USER
+# nonroot（distroless/base-nossl 的慣例 UID），跟 prom/prometheus 的
+# USER nobody 同一類「image 自己已經是固定非 root UID」，{{ dex_data_dir }}
+# 一樣用 :U 讓 podman 嘗試自動 chown，但這裡至少確認過官方 image 真的有
+# 設 USER（不是像 perses 那樣完全沒查到），仍然沒有拿真正的 dex serve
+# 實機跑過驗證這個假設完全正確。
+
+- name: '在 VM 上把 Dex 架起來（podman，rootless，OIDC IdP，static-passwords connector，給之後的 Argo Workflows UI 用）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    # 三份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
+    # vars_files 來源」那段的完整說明）。
+    - /srv/ansible/var/dex.yaml
+    - /srv/ansible/var/images.yaml # dex_image
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user——重啟 caddy-proxy 讓它吃到剛渲染的 dex.caddy 要用，跟 perses-install.yml/forgejo-install.yml 同一個理由
+
+  # dex_hostname 沒有在這裡給預設值，是 dex.sh 用 --extra-vars 傳進來的
+  # 必填值（跟 harbor_hostname 待遇一樣），見上面開頭的完整說明。
+
+  tasks:
+    # ────────────────────────── rootless 使用者 ──────────────────────────
+
+    - name: '建立 dex 這個 rootless 專屬系統使用者'
+      ansible.builtin.include_tasks:
+        file: /srv/ansible/playbook/rootless_podman_user_setup.yml
+      vars:
+        rootless_user_name: "{{ dex_user }}"
+        rootless_service_dirs:
+          - "{{ dex_home }}"
+          - "{{ dex_data_dir }}"
+
+    # ────────────────────────── 向 OpenBao 要 email/password/client_secret ──────────────────────────
+
+    - name: '向 OpenBao 要 dex_email/password/client_secret（email/password 第一次呼叫才會現場生成；client_secret 是 Dex 跟未來 Argo Workflows server 之間的 OIDC client secret，純內部握手用，不需要人記，一樣直接隨機生成）'
+      ansible.builtin.command: >-
+        sudo -u openbao /srv/scripts/encode/openbao.sh dex/argo-workflow
+        email={{ dex_static_password_email }} password=generate client_secret=generate
+      delegate_to: ansible_runner_host
+      register: dex_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 dex_email/password/client_secret'
+      ansible.builtin.set_fact:
+        dex_email: "{{ (dex_secret.stdout | from_json).email }}"
+        dex_password: "{{ (dex_secret.stdout | from_json).password }}"
+        dex_client_secret: "{{ (dex_secret.stdout | from_json).client_secret }}"
+      no_log: true
+
+    - name: '用 htpasswd 把 dex_password 算成 bcrypt 雜湊（-C 10 跟 /var/projects/lg-laravel 的 openbao.yaml seed task 用的 cost 一致，見本檔案開頭的完整說明；不需要 become/become_user，純計算不碰任何受保護的檔案）'
+      ansible.builtin.shell: "htpasswd -nbBC 10 \"\" {{ dex_password | quote }} | cut -d: -f2"
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      register: dex_password_hash_result
+      changed_when: false
+      no_log: true
+
+    - name: '解析 dex_password_hash'
+      ansible.builtin.set_fact:
+        dex_password_hash: "{{ dex_password_hash_result.stdout }}"
+      no_log: true
+
+    # ────────────────────────── 渲染 config.yaml ──────────────────────────
+
+    - name: '寫 config.yaml（issuer/storage/web/staticPasswords/staticClients）'
+      ansible.builtin.copy:
+        dest: "{{ dex_home }}/config.yaml"
+        owner: "{{ dex_user }}"
+        group: "{{ dex_user }}"
+        mode: "0600" # 跟 openbao-install.yml 的 config.hcl 同一個待遇——這份檔案內容直接含 password hash/client secret，不是像 perses 的 config.yaml 那樣純公開設定，不能 world-readable
+        content: |
+          issuer: "https://{{ dex_hostname }}"
+          storage:
+            type: sqlite3
+            config:
+              file: /var/lib/dex/dex.db
+          web:
+            http: 0.0.0.0:{{ dex_port }}
+          enablePasswordDB: true
+          staticPasswords:
+            - email: "{{ dex_email }}"
+              hash: "{{ dex_password_hash }}"
+              userID: "{{ dex_static_password_user_id }}"
+          staticClients:
+            - id: {{ dex_client_id }}
+              name: "Argo Workflows"
+              secret: "{{ dex_client_secret }}"
+              redirectURIs:
+                - "PLACEHOLDER"
+
+    # ────────────────────────── 渲染 dex.caddy ──────────────────────────
+    # 跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2/perses.caddy.j2
+    # 同一個模式——dex_hostname 是表單填的值，裝機前渲染不到，等這支執行
+    # 時才真正渲染。
+
+    - name: '渲染 dex.caddy（dex_hostname 是 dex.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到）'
+      ansible.builtin.template:
+        src: /srv/caddy/sites.d/dex.caddy.j2
+        dest: /srv/caddy/sites.d/dex.caddy
+        mode: "0644"
+
+    - name: '刪掉 dex.caddy.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定）'
+      ansible.builtin.file:
+        path: /srv/caddy/sites.d/dex.caddy.j2
+        state: absent
+
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: 'pull Dex image'
+      ansible.builtin.command: podman pull {{ dex_image }}
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ dex_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+
+    - name: '建 ~dex/.config/containers/systemd/（daemon-reload 前要先有目錄；Quadlet 的搜尋路徑，不是 systemd/user，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.file:
+        path: "/home/{{ dex_user }}/.config/containers/systemd"
+        state: directory
+        owner: "{{ dex_user }}"
+        group: "{{ dex_user }}"
+        mode: "0750"
+
+    - name: '裝 Quadlet .container 檔案（~dex/.config/containers/systemd/dex.container）'
+      ansible.builtin.copy:
+        dest: "/home/{{ dex_user }}/.config/containers/systemd/dex.container"
+        owner: "{{ dex_user }}"
+        group: "{{ dex_user }}"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Dex (rootless podman — OIDC IdP, static-passwords connector, for the future Argo Workflows UI)
+          After=network-online.target
+          RequiresMountsFor={{ dex_data_dir }}
+
+          [Container]
+          ContainerName=dex
+          Image={{ dex_image }}
+          PublishPort=127.0.0.1:{{ dex_port }}:{{ dex_port }}
+          Volume={{ dex_home }}/config.yaml:/etc/dex/config.yaml:z,ro
+          Volume={{ dex_data_dir }}:/var/lib/dex:z,rw,U
+          Exec=dex serve /etc/dex/config.yaml
+
+          [Service]
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=default.target
+
+    - name: 'systemctl --user daemon-reload + start dex.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ dex_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start dex.service
+
+    - name: '確認 Dex 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ dex_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
+
+    # ────────────────────────── 收尾 ──────────────────────────
+
+    - name: '印出結果（journalctl -u bootstrap-dex 看得到這段）'
+      ansible.builtin.debug:
+        msg:
+          - "Dex 已就緒：https://{{ dex_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
+          - "OIDC client id：{{ dex_client_id }}，redirect URI 現在還是 PLACEHOLDER——之後真的部署 Argo Workflows 時，回來改 {{ dex_home }}/config.yaml 補上真正的值、restart dex.service，讓它的 sso.clientID/issuer/redirectUrl 跟這裡對上即可直接使用這支 Dex"
+          - "static password 的帳密已交給 OpenBao 管理（secret/dex/argo-workflow），sudo /srv/scripts/decode/openbao.sh 查"
+
+    # caddy-proxy 這個時間點早就在跑了（apply.sh 排在 caddy.sh 之後才呼叫
+    # dex.sh），Caddyfile 的 import sites.d/*.caddy 只在啟動時讀一次，
+    # 沒有 live reload（admin API 已經關掉，見 caddy-proxy-install.yml
+    # 自己的說明）——上面渲染進 sites.d/ 的 dex.caddy 不重啟 caddy-proxy
+    # 就永遠不會被吃到，跟 forgejo-install.yml/perses-install.yml 同一個
+    # 模式（同一個理由、同一段寫法），補上這一步才會真的生效。
+    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的 dex.caddy'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+        systemctl --user restart caddy-proxy.service
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ caddy_proxy_user }}"
+      changed_when: true
+
+    - name: '刪掉 dex-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.file:
+        path: /srv/ansible/playbook/dex-install.yml
+        state: absent

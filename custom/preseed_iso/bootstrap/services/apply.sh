@@ -50,6 +50,7 @@ export HARBOR_PASSWORD
 export FORGEJO_HOSTNAME
 export RUSTFS_HOSTNAME
 export PERSES_HOSTNAME
+export DEX_HOSTNAME
 INSTALL_HARBOR=$(jq -r '.install_harbor' <<<"$answers")
 HARBOR_HOSTNAME=$(jq -r '.harbor_hostname' <<<"$answers")
 HARBOR_URL=$(jq -r '.harbor_url' <<<"$answers")
@@ -64,6 +65,9 @@ RUSTFS_HOSTNAME=$(jq -r '.rustfs_hostname' <<<"$answers")
 # Perses 待遇跟 RustFS 一樣，表單只問 perses_hostname 這一個值，沒有
 # INSTALL_PERSES 這種分支（見 main.go 的說明）。
 PERSES_HOSTNAME=$(jq -r '.perses_hostname' <<<"$answers")
+# Dex 待遇跟 Perses 一樣，表單只問 dex_hostname 這一個值，沒有
+# INSTALL_DEX 這種分支（見 main.go 的說明）。
+DEX_HOSTNAME=$(jq -r '.dex_hostname' <<<"$answers")
 
 # squid.sh 要排在 ensure_ee_image 之前——EE image build 需要先有 squid
 # 正向代理才連得出去（full bump，見該腳本自己的說明）。squid.sh 不需要
@@ -90,7 +94,7 @@ ensure_ee_image
 # 強制功能，沒有條件分支會跳過，但集中建好的理由跟 harbor 一樣：
 # ansible-navigator 驗證的是掛載清單裡*全部*的路徑，不分散到各自 .sh
 # 自己顧自己的比較不會漏。
-mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao /home/prometheus /home/perses /home/otel-collector
+mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao /home/prometheus /home/perses /home/otel-collector /home/dex
 
 # 先宣告成空字串，純粹是給人看的文件（標示「這支腳本最後會用到這個變數」），
 # 不影響行為——harbor_setup 執行完之後會直接覆寫成真正的值，沒有加這行
@@ -161,6 +165,13 @@ harbor_finalize
 "$SCRIPT_DIR/prometheus.sh"
 "$SCRIPT_DIR/perses.sh"
 
+# dex.sh 排在最後——Dex 不依賴 Prometheus/Perses/otel-collector 任何東西，
+# 只依賴 caddy-proxy（渲染 dex.caddy、重啟讓它生效）/OpenBao（要
+# email/password/client_secret），兩者都早就存在，純粹是把這個新服務接
+# 在既有流程最後面，不打擾既有那幾步互相依賴的順序，跟 otel-collector.sh
+# 當初接進來的理由一樣。
+"$SCRIPT_DIR/dex.sh"
+
 echo ""
 echo "全部裝完了："
 if [ "$INSTALL_HARBOR" = "true" ]; then
@@ -181,3 +192,4 @@ echo "  ci-daemon（buildkitd）：tcp://${wireguard_cluster_address}:${CADDY_PR
 echo "  OpenBao：127.0.0.1:${OPENBAO_API_PORT}（不對外曝露，只能在 VM 本機用 sudo /srv/scripts/decode/openbao.sh 查任何密碼）"
 echo "  Perses（主機資源 dashboard）：https://${PERSES_HOSTNAME}（免登入，存取控制交給網路層；Prometheus 本身只給 Perses 讀，沒有接 caddy-proxy）"
 echo "  otel-collector/rustfs-bucket-exporter：127.0.0.1 only（接 RustFS 的 OTLP metrics，重新曝露成 Prometheus 格式，沒有接 caddy-proxy——純粹是 Prometheus 自己的 scrape target，不是給人看的服務）"
+echo "  Dex（OIDC IdP，給之後的 Argo Workflows UI 用）：https://${DEX_HOSTNAME}（OIDC client id：argo-workflows；redirect URI 現在還是 PLACEHOLDER，等真的部署 Argo Workflows 時要回來改 /srv/dex/config.yaml 補上真正的值、重啟 dex.service；static password 帳密已交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查）"
