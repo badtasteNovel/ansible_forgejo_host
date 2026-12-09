@@ -213,6 +213,18 @@
           [Container]
           ContainerName=dex
           Image={{ dex_image }}
+          # ghcr.io/dexidp/dex 官方 image 內部固定用非 root 的 UID 1001 跑
+          # （用 podman run --entrypoint id 實測確認過，不是猜的）——跟
+          # rustfs-install.yml 當年撞到的 Permission denied 同一個 bug
+          # class：沒有這一行，rootless podman 預設只有容器內 UID 0 才會
+          # 對應到呼叫端的 host UID（dex），非 0 的 1001 會被對應到 dex
+          # 的 subuid 區段裡某個跟它完全無關的號碼，讀不到下面 0600、
+          # host 端 dex:dex 擁有的 config.yaml，dex 自己的 gomplate 渲染
+          # 階段直接 permission denied 整個 crash、不斷 auto-restart，
+          # wait_for 永遠等不到這個埠。指定成跟 image 內建帳號一樣的
+          # 1001:1001，讓容器內的程序真的以 1001 的身份跑，bind mount 進來
+          # 的 config.yaml 才會被 keep-id 正確對應成「容器內 1001 擁有」。
+          UserNS=keep-id:uid=1001,gid=1001
           PublishPort=127.0.0.1:{{ dex_port }}:{{ dex_port }}
           Volume={{ dex_home }}/config.yaml:/etc/dex/config.yaml:z,ro
           Volume={{ dex_data_dir }}:/var/lib/dex:z,rw,U
