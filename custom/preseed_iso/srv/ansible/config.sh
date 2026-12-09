@@ -98,10 +98,16 @@ ensure_ee_image() {
   # squidCA.key/squidCA.pem，COPY 只取 squidCA.crt 這一個檔案，其餘的
   # 檔案只是也一起被當成 context 送進 podman build（純本機操作，沒有
   # 遠端 daemon，不會被送到任何地方），不是風險。
+  # DEBIAN_MIRROR_HOSTNAME（ee.conf 讀來的）跟 http_proxy/https_proxy
+  # 同一個理由用 --build-arg 傳，不是寫死在 Containerfile 裡——這個值
+  # 本身也是這台機器的環境事實（deb.debian.org 在這個網路環境速度太差，
+  # 換成台灣鏡像站，見 Containerfile 裡的完整說明），跟 proxy 位址一樣
+  # 屬於「呼叫端才知道的環境設定」，不是 Containerfile 本身該決定的事。
   podman build \
     --network ee-build-network \
     --build-arg http_proxy=http://10.89.0.1:3128 \
     --build-arg https_proxy=http://10.89.0.1:3128 \
+    --build-arg DEBIAN_MIRROR_HOSTNAME="$DEBIAN_MIRROR_HOSTNAME" \
     -f "$EE_DIR/Containerfile" -t "$EE_IMAGE" /etc/squid/ssl_cert
 }
 

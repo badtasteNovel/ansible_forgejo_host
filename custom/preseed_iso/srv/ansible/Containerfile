@@ -24,20 +24,24 @@
 # 次就夠，整段邏輯都可以拿掉。
 FROM debian:13-slim
 
-# 換成台灣鏡像站（ftp.tw.debian.org）——實機撞過：這個環境連
-# deb.debian.org（Fastly CDN）速度非常差（實測個位數到十幾 KB/s，下面
-# apt-get update 抓 Packages 索引要卡好幾分鐘），換成台灣鏡像站實測同一
-# 個檔案能到 20MB/s 以上，差了三個數量級。直接整個覆寫
+# DEBIAN_MIRROR_HOSTNAME 透過 --build-arg 從外面傳進來（config.sh 的
+# ensure_ee_image()，值本身放在 ee.conf，跟 http_proxy/https_proxy 同一個
+# 理由同一個做法）——這是呼叫端才知道的環境事實，不是 Containerfile 本身
+# 該寫死決定的事。實機撞過：這個環境連 deb.debian.org（Fastly CDN）速度
+# 非常差（實測個位數到十幾 KB/s，下面 apt-get update 抓 Packages 索引要
+# 卡好幾分鐘），換成台灣鏡像站（ee.conf 目前填的是 ftp.tw.debian.org）
+# 實測同一個檔案能到 20MB/s 以上，差了三個數量級。直接整個覆寫
 # /etc/apt/sources.list.d/debian.sources（debian:13-slim 預設就是這個
 # deb822 格式），不是拿 sed 去改 base image 既有的檔案內容——不依賴
 # base image 這份檔案現在長什麼樣子，以後 base image 的格式/排版換了，
 # 這裡也不會因為 sed 的比對字串不再吻合而悄悄失效、沒改到卻也不報錯。
-# main archive 換成台灣鏡像站，security archive 刻意留著指回
-# deb.debian.org：ftp.tw.debian.org 這類台灣鏡像站沒有 mirror
-# debian-security（實測 404），兩者本來就該分開處理。
+# main archive 換成這個鏡像站，security archive 刻意留著指回
+# deb.debian.org：台灣鏡像站這類區域鏡像站沒有 mirror debian-security
+# （實測 404），兩者本來就該分開處理，不隨 DEBIAN_MIRROR_HOSTNAME 一起換。
+ARG DEBIAN_MIRROR_HOSTNAME
 RUN printf '%s\n' \
       'Types: deb' \
-      'URIs: http://ftp.tw.debian.org/debian' \
+      "URIs: http://${DEBIAN_MIRROR_HOSTNAME}/debian" \
       'Suites: trixie trixie-updates' \
       'Components: main' \
       'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
