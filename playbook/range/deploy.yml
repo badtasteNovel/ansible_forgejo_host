@@ -258,12 +258,26 @@
     # 本身（跟 hostfwd/passt 是不是綁萬用位址無關），所以 Windows 經由
     # 127.0.0.1 連過來的路徑完全不受影響，只有「綁在其他網卡上因此被
     # 區網看得到」這一塊被收掉。
-    - name: '用 passt 起網路後端（取代 -netdev user/SLIRP，見上面的說明；-t/-u 只綁 127.0.0.1，不讓區網其他機器連到）'
+    # -m 1500——實機撞到的真實症狀：passt 預設的 MTU 是 65520（man passt
+    # 的 -m/--mtu 說明：「802.3 MTU 上限減去 802.3 header，捨入成 32 位
+    # words」，不是一般的 1500），guest 透過 passt 的 DHCP 拿到這個值之後
+    # 以為可以送出接近 64KB 的封包。但真正的路徑是 QEMU guest → passt →
+    # WSL2 mirrored networking → Windows 真正的網卡 → 網路，中間任何一層
+    # 的實際 MTU 都遠小於 65520（一般是標準的 1500）——照理 PMTU
+    # Discovery 應該會自動降級，但這種多層巢狀虛擬化的路徑下，ICMP
+    # 「需要分片」的回應很容易在某一層被濾掉或沒被正確產生，送出去的巨大
+    # 封包就靜默消失，連線卡住不會主動報錯。squid 的 access.log 留著真實
+    # 證據：小檔案（140KB/47KB/43KB 的 InRelease）在少數幾個封包內傳完，
+    # 完全正常；第一個真正大的檔案（4MB 的 Packages by-hash 索引）卡了
+    # 4.7 分鐘後才 TCP_MISS_ABORTED。固定成 1500（標準 Ethernet MTU），
+    # 讓 guest 從一開始協商到的就是一個路徑上每一層都扛得住的大小，不依賴
+    # 可能失效的 PMTU Discovery。
+    - name: '用 passt 起網路後端（取代 -netdev user/SLIRP，見上面的說明；-t/-u 只綁 127.0.0.1，不讓區網其他機器連到；-m 1500 避免 PMTU 黑洞，見下面的說明）'
       ansible.builtin.command: >
         passt
         --socket {{ passt_socket_path }}
         --pid {{ passt_pidfile }}
-        -a 10.0.2.15 -n 24 -g 10.0.2.2
+        -a 10.0.2.15 -n 24 -g 10.0.2.2 -m 1500
         -t 127.0.0.1/52222
         -u 127.0.0.1/{{ passt_udp_ports }}
 
