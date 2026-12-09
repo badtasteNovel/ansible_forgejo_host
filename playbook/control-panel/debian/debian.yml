@@ -75,7 +75,7 @@
     # /home 的 XFS Project Quota——實機撞過：8 個 day-1 服務共用同一顆
     # /home，podman storage 總量逼近/超過固定配額，perses 的 podman pull
     # 直接 no space left on device（見 day0-preseed.cfg.j2 那段 home
-    # 分割區自己的完整說明，/home 現在是 30GB、XFS）。
+    # 分割區自己的完整說明，/home 現在是 36GB、XFS）。
     # 這份清單只是「每個服務使用者各自可以用多少」這個數字本身——quota
     # 的實際設定（/etc/projects、/etc/projid、xfs_quota limit）要等
     # postinst.j2（這些帳號在 day0 根本不存在，是 Stage 2 才建的）。size_gb
@@ -83,17 +83,28 @@
     # ci-daemon 234M/prometheus 290M/openbao 191M/perses 123M/
     # caddy-proxy 49M）。otel-collector/dex 當初還沒裝時，使用者就要求先把
     # 這兩個服務的 home 配額跟其他同量級服務（openbao/ci-daemon/perses）
-    # 一樣先預留 1GB，等真的實作安裝 playbook 時就不用再回頭補這份清單——
-    # 現在兩個都已經有對應的 install playbook 了（otel-collector-install.yml/
-    # dex-install.yml），這兩個 size_gb 數字仍然沿用當初預留的 1GB，沒有
-    # 回頭用實測用量重新調整，之後真的覺得不夠用再加。charlie
-    # 本身沒有常駐的 podman 服務、不走上面 postinst.j2 的 useradd 迴圈
-    # （day0 已經建好這個帳號），但使用者點名「charlie 是主要維運帳號，
-    # 容量不能太低」，所以單獨給 4GB，比其他小型服務高一截。11 個加總
-    # 26GB，在 30GB 的 /home 裡留 4GB 餘裕給 ansible-runner 跟檔案系統本身
-    # 的 metadata overhead。project_id 用固定的 1001 起跳，跟使用者帳號的
-    # UID 完全無關，純粹是 XFS project quota 自己的命名空間，每個服務/
-    # 帳號各佔一個，之後要加新服務就接著往下編。
+    # 一樣先預留 1GB，等真的實作安裝 playbook 時就不用再回頭補這份清單。
+    # dex 這個 1GB 數字仍然沿用當初預留的，沒有回頭用實測用量重新調整，
+    # 之後真的覺得不夠用再加。
+    #
+    # otel-collector 的 1GB 後來證實完全不夠——跟其他服務不一樣，
+    # otel-collector-install.yml 要在 VM 上本機 podman build
+    # rustfs-bucket-exporter 這個 Go 專案的 image（唯一一個不是單純
+    # podman pull 現成 image 的服務），go mod download 把 prometheus
+    # 這個相依套件整包（含 testdata）拉下來，光是這一個 build layer
+    # 就直接把 1GB quota 塞爆，實機噴 no space left on device。放大到
+    # 6GB（給 go module cache + build cache + 這次本機 build 的中繼
+    # layer 留足夠空間），不是等比例放大其他服務——其他服務都只是單純
+    # 拉現成 image，用量穩定，不需要跟著調。
+    #
+    # charlie 本身沒有常駐的 podman 服務、不走上面 postinst.j2 的
+    # useradd 迴圈（day0 已經建好這個帳號），但使用者點名「charlie 是
+    # 主要維運帳號，容量不能太低」，所以單獨給 4GB，比其他小型服務高
+    # 一截。11 個加總 31GB，在 36GB 的 /home 裡留 5GB 餘裕給
+    # ansible-runner 跟檔案系統本身的 metadata overhead。project_id 用
+    # 固定的 1001 起跳，跟使用者帳號的 UID 完全無關，純粹是 XFS project
+    # quota 自己的命名空間，每個服務/帳號各佔一個，之後要加新服務就接著
+    # 往下編。
     vm_home_quotas:
       - { project_id: 1001, user: "{{ harbor_user }}", size_gb: 8 }
       - { project_id: 1002, user: "{{ caddy_proxy_user }}", size_gb: 1 }
@@ -103,7 +114,7 @@
       - { project_id: 1006, user: "{{ openbao_user }}", size_gb: 1 }
       - { project_id: 1007, user: "{{ prometheus_user }}", size_gb: 2 }
       - { project_id: 1008, user: "{{ perses_user }}", size_gb: 1 }
-      - { project_id: 1009, user: "{{ otel_collector_user }}", size_gb: 1 }
+      - { project_id: 1009, user: "{{ otel_collector_user }}", size_gb: 6 }
       - { project_id: 1010, user: "{{ dex_user }}", size_gb: 1 }
       - { project_id: 1011, user: "{{ vm_user }}", size_gb: 4 }
 

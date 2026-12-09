@@ -166,7 +166,17 @@ d-i partman-lvm/confirm_nooverwrite boolean true
 ### 留給 postinst.j2——那個時間點才知道這些帳號的名字（day0 建置時這些
 ### 帳號都還不存在，是 Stage 2 才建的）。
 ###
-### 系統碟（/boot+/+swap+/home）小計 63GB、/srv 30GB，總共 93GB——下面
+### 後來再從 30GB 放大到 36GB——實機又撞過一次：otel-collector-install.yml
+### 要在 VM 上本機 podman build rustfs-bucket-exporter 這個 Go 專案的
+### image（唯一一個不是單純 podman pull 現成 image 的服務，見 CLAUDE.md
+### 的說明），go mod download 把 prometheus 這個相依套件整包（含
+### testdata）都拉下來，光是這一個 build layer 就塞爆原本給它預留的
+### 1GB quota，直接 no space left on device。多出來的 6GB 全部給
+### otel-collector 的 quota（1GB→6GB，見 debian.yml 的 vm_home_quotas 自己
+### 的說明），不是等比例分給每個服務——其他服務都只是單純拉現成 image，
+### 用量穩定，不需要跟著調。
+###
+### 系統碟（/boot+/+swap+/home）小計 69GB、/srv 30GB，總共 99GB——下面
 ### debian.pkr.hcl 的 disk_size_mb 要跟著調大到至少這個總和，兩邊要
 ### 對得上。
 d-i partman-auto/expert_recipe string \
@@ -189,7 +199,7 @@ d-i partman-auto/expert_recipe string \
       vg_name{ debian-day0-vg } lv_name{ swap_1 } \
       method{ swap } format{ } \
     . \
-    30720 30720 30720 xfs \
+    36864 36864 36864 xfs \
       $lvmok{ } method{ lvm } \
       vg_name{ debian-day0-vg } lv_name{ home } \
       method{ format } format{ } \
