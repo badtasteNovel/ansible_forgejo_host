@@ -107,9 +107,13 @@
         path: "{{ snapshot_dir }}"
       register: snapshot_dir_stat
 
-    - name: '這個名字已經有快照了，直接失敗'
-      ansible.builtin.fail:
-        msg: "{{ snapshot_dir }} 已經存在——snapshot_name（{{ snapshot_name }}）已經用過了，換一個新名字，或是自己手動刪掉這個資料夾之後再重跑"
+    - name: '這個名字已經有快照了，印警告就結束（不是 ansible.builtin.fail——故意用 exit 0，不當成錯誤，因為「這個名字已經存過」本身不是一個失敗狀態，只是什麼都不用再做）'
+      ansible.builtin.debug:
+        msg: "警告：{{ snapshot_dir }} 已經存在——snapshot_name（{{ snapshot_name }}）已經用過了，這裡不會覆蓋既有的快照。想存一份新的就換個名字重跑，或是自己手動刪掉這個資料夾之後再用原本的名字重跑"
+      when: snapshot_dir_stat.stat.exists
+
+    - name: '上一步如果印了警告，這裡就直接結束整個 play（meta: end_play 是正常結束，ansible-playbook 的 exit code 還是 0，不是 ansible.builtin.fail 那種非 0 退出）'
+      ansible.builtin.meta: end_play
       when: snapshot_dir_stat.stat.exists
 
     - name: '讀 meta.json（找額外磁碟清單）'

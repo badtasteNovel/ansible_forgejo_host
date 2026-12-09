@@ -139,7 +139,13 @@ tasks:
           exit 1
         fi
 
-        snapshot_name=$(gum input --header '幫這次的快照取個名字（只能用字母/數字/-/_，之後 task range:up 要選它時就是用這個名字）')
+        # 預先帶一個時間戳當預設值（gum input --value，使用者可以直接按
+        # Enter 接受，或自己改掉）——不強迫每次都要自己想名字，但還是可以
+        # 自訂，兩者都照顧到。用時間戳不是真的隨機字串，是因為這個名字本身
+        # 最常見的用途就是「記錄這是什麼時候存的狀態」，比純亂碼更有意義，
+        # 而且天然幾乎不會跟前一次撞名。
+        default_snapshot_name="snap-$(date +%Y%m%d-%H%M%S)"
+        snapshot_name=$(gum input --header '幫這次的快照取個名字（只能用字母/數字/-/_，之後 task range:up 要選它時就是用這個名字）' --value "$default_snapshot_name")
         if [ -z "$snapshot_name" ]; then
           echo "錯誤：快照名稱不能是空的" >&2
           exit 1
