@@ -106,16 +106,21 @@ source "qemu" "debian_day1" {
   cpus   = var.cpus
 
   # disk_size 一定要明確指定、而且要 >= day0 自己的 disk_size_mb（目前
-  # 52GB，day0-preseed.cfg.j2 的 custom expert_recipe 切出 /boot+/+swap+
-  # /home+/srv 的總和）——disk_image = true 模式下，qemu builder 沒有
-  # 明確指定時會用自己的預設值去 resize 這顆工作副本磁碟，day0 原本是
-  # 10GB、預設值夠大沒事；day0 改成切出 /srv 這塊 30GB 獨立磁區之後總
-  # 容量變成 52GB，比 qemu builder 自己的預設值還大，變成要「縮小」，
-  # qemu-img 直接拒絕（要求加 --shrink，Packer 沒有這個選項）。這裡給一個
-  # 明顯比 day0 任何合理大小都大的值，兩邊是兩支完全獨立的 Packer 範本、
-  # 沒有共用變數的機制，不是跟著 day0 的數字算出來的，之後 day0 的分割
-  # 總量再變大，要記得一起檢查這裡夠不夠。
-  disk_size = "65536M" # 64GB，day0 目前總容量 52GB + 12GB 餘裕
+  # 95GB，day0-preseed.cfg.j2 的 custom expert_recipe 切出 /boot+root+
+  # swap+/home+/srv 的總和 93GB + 2GB overhead，見 day0 自己的
+  # debian.pkr.hcl 的完整說明）——disk_image = true 模式下，qemu builder
+  # 沒有明確指定時會用自己的預設值去 resize 這顆工作副本磁碟，day0 原本是
+  # 10GB、預設值夠大沒事；day0 改成切出 /srv 這塊 30GB 獨立磁區、後來又
+  # 為了 /home XFS Project Quota + 給未來 k3s 預留空間把 root/home 都放大
+  # 到 30GB 之後，總容量一路長到 95GB，比 qemu builder 自己的預設值還大，
+  # 變成要「縮小」，qemu-img 直接拒絕（要求加 --shrink，Packer 沒有這個
+  # 選項——實機撞過一次：day0 放大到 97280MB 之後，這裡還停在舊的
+  # 65536M，task range:build 直接在 Resizing hard drive 這一步噴
+  # "Use the --shrink option" 失敗）。這裡給一個明顯比 day0 任何合理大小
+  # 都大的值，兩邊是兩支完全獨立的 Packer 範本、沒有共用變數的機制，不是
+  # 跟著 day0 的數字算出來的，之後 day0 的分割總量再變大，要記得一起檢查
+  # 這裡夠不夠。
+  disk_size = "131072M" # 128GB，day0 目前總容量 95GB + 33GB 餘裕
 
   format         = "qcow2"
   disk_interface = "virtio"
