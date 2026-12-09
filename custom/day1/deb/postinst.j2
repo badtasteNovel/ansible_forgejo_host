@@ -38,6 +38,26 @@ for u in {{ harbor_user }} {{ caddy_proxy_user }} {{ forgejo_user }} {{ rustfs_u
   usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" "$u"
 done
 
+### /home 的 XFS Project Quota——每個服務使用者各自的用量上限，數字本身
+### 跟理由都在 debian.yml 的 vm_home_quotas 這份清單自己的完整說明（
+### day0-preseed.cfg.j2 已經把 /home 改成 XFS、掛載時帶 prjquota，這裡
+### 只負責把每個服務使用者實際的 project/quota 設定寫進去——這些帳號在
+### day0 根本不存在，只能等這裡、使用者已經透過上面的迴圈建好之後才能
+### 做）。project -s 這個指令本身會遞迴掃過 /home/<user> 底下現有的檔案
+### （這個時間點只有 useradd --create-home 剛建出來的空目錄，掃描立刻
+### 完成），把 project id 標記上去，同時讓這個目錄本身繼承這個 project
+### id——之後這個使用者在自己 home 目錄下新建的任何檔案都會自動沿用，
+### 不需要每次新增檔案都手動標記。bsoft/bhard 刻意給一樣的值（沒有另外
+### 留一層「軟限制、只警告不擋」的緩衝區）——這個專案目前沒有監控 quota
+### 使用率的機制，一個會被忽略的軟限制沒有實際意義，只有 bhard 真的會在
+### 寫入時擋下來。
+{% for q in vm_home_quotas %}
+echo '{{ q.project_id }}:/home/{{ q.user }}' >> /etc/projects
+echo '{{ q.user }}:{{ q.project_id }}' >> /etc/projid
+xfs_quota -x -c 'project -s {{ q.user }}' /home
+xfs_quota -x -c 'limit -p bsoft={{ q.size_gb }}g bhard={{ q.size_gb }}g {{ q.user }}' /home
+{% endfor %}
+
 ### RustFS 備份整條鏈（forgejo-volume-sync.sh/trigger-rustfs-backup.sh，
 ### 見兩支腳本自己開頭的說明）現在是 rustfs 這個 rootless 使用者自己的
 ### systemd --user unit，不是 root 的系統 unit——需要兩條窄範圍 sudo 授權，

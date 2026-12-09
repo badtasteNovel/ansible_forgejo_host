@@ -70,6 +70,29 @@
     vm_ssh_port: 52222
     range_qemu_gateway: "10.0.2.2" # 只給 is_dev 用：task range:deploy 開機時，QEMU 這一側的使用者空間網路後端（原本是 QEMU 內建的 -netdev user/SLIRP，實機撞到 WireGuard handshake 用 127.0.0.1 當 Endpoint 一直失敗——VM 核心把「從外部網卡 ens3 收到、來源卻是 127.0.0.0/8」的封包當 martian packet 直接丟棄，跟 UFW 規則無關——後來換成 passt，見 playbook/range/deploy.yml 自己的完整說明）固定的 gateway 位址，兩種後端刻意都用同一個值。VM 看到的任何從 host 轉發進來的連線（SSH、WireGuard 的 UDP handshake），來源位址一律會被改寫成這個固定值，不是真正的 LAN 來源位址，所以 is_dev 原本「額外放行 lan_subnet」的規則對這個模式沒用，要額外放行這個位址才行（見 firewall-day0.sh.j2、下面的 authorized_keys from=）
 
+    # /home 的 XFS Project Quota——實機撞過：8 個 day-1 服務共用同一顆
+    # /home，podman storage 總量逼近/超過固定配額，perses 的 podman pull
+    # 直接 no space left on device（見 day0-preseed.cfg.j2 那段 home
+    # 分割區自己的完整說明，/home 已經從 5GB 放大到 22GB、改成 XFS）。
+    # 這份清單只是「每個服務使用者各自可以用多少」這個數字本身——quota
+    # 的實際設定（/etc/projects、/etc/projid、xfs_quota limit）要等
+    # postinst.j2（這些帳號在 day0 根本不存在，是 Stage 2 才建的）。size_gb
+    # 大致是目前實測用量的 4~5 倍（harbor 2.0G/forgejo 726M/rustfs 683M/
+    # ci-daemon 234M/prometheus 290M/openbao 191M/perses 123M/
+    # caddy-proxy 49M），8 個加總 20GB，在 22GB 的 /home 裡留 2GB 餘裕給
+    # charlie/ansible-runner 跟檔案系統本身的 metadata overhead。project_id
+    # 用固定的 1001 起跳，跟使用者帳號的 UID 完全無關，純粹是 XFS project
+    # quota 自己的命名空間，8 個服務各佔一個，之後要加新服務就接著往下編。
+    vm_home_quotas:
+      - { project_id: 1001, user: "{{ harbor_user }}", size_gb: 8 }
+      - { project_id: 1002, user: "{{ caddy_proxy_user }}", size_gb: 1 }
+      - { project_id: 1003, user: "{{ forgejo_user }}", size_gb: 3 }
+      - { project_id: 1004, user: "{{ rustfs_user }}", size_gb: 3 }
+      - { project_id: 1005, user: "{{ ci_daemon_user }}", size_gb: 1 }
+      - { project_id: 1006, user: "{{ openbao_user }}", size_gb: 1 }
+      - { project_id: 1007, user: "{{ prometheus_user }}", size_gb: 2 }
+      - { project_id: 1008, user: "{{ perses_user }}", size_gb: 1 }
+
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys"
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"

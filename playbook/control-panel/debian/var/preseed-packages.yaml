@@ -40,6 +40,7 @@ preseed_packages:
   - rsync
   - libnss-myhostname
   - parted # format-extra-disks.sh.j2 要用（分割 vm_extra_disks 清單裡每一顆額外磁碟）——漏裝這個會讓 format-extra-disks.service 一開機就 exit 127（command not found），額外磁碟完全沒被分割/掛載，day-1 服務的資料會意外寫進系統碟（真實撞過：Harbor 的離線安裝包寫進只有 7GB 的系統碟，解壓縮時 no space left on device）
+  - xfsprogs # /home 現在是 XFS（Project Quota，見 day0-preseed.cfg.j2/postinst.j2 的說明），這個套件同時提供 mkfs.xfs（d-i 安裝時格式化 /home 要用）跟 xfs_quota（postinst.j2 設定每個服務使用者的 quota 要用）——跟 parted 同一個道理，漏裝會讓對應的指令整支直接 command not found
   - cloud-guest-utils # growpart 所在的套件——debian.yml 的 vm_disk_system_gb 超過 day0 自己切好的基準大小時（目前只有 production 會），Stage 2 的 day1 Packer shell provisioner 要靠 growpart 把 LVM 的實體磁區（/dev/vda5）撐大到新的磁碟容量，才能接著 pvresize/lvextend/resize2fs；day0 本身不會用到，但要在裝機時就裝好，不能等 Stage 2 才裝
 
 # 只有 is_dev 才會多裝的套件（Hyper-V guest 整合工具）——對齊
