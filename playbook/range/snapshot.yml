@@ -1,0 +1,152 @@
+---
+# 把本機靶場 VM 目前跑著的磁碟狀態（系統碟＋所有額外磁碟）存成一組獨立、
+# 可重複使用的快照，之後 task range:up 可以選這組快照當開機基準，不用
+#每次都從頭跑一次 task range:build + 20 分鐘的 bootstrap-services 手動
+# 安裝流程——跟正式環境在 ESXi 上直接對已經裝好 day-1 服務的 VM 打一個
+# snapshot、之後隨時 revert 回去，是同一個精神，只是 ESXi 原生就有這個
+# 機制，QEMU/qcow2 這邊要自己刻。
+#
+# 快取的是 run_dir 底下「現在真的在用」的 overlay（不是 pristine 系統碟/
+# 額外磁碟本身——那些是 task range:build 的原始輸出，從來不會被直接修改）
+# ——這些 overlay 才裝得到你手動跑完 apply.sh 之後留下的真實狀態。
+#
+# 用 qemu-img convert（不是單純複製 overlay 檔案）把每顆 overlay 壓平成
+# 一份自成一體、不依賴任何 backing file 的全新 qcow2：overlay 本身只是
+# 相對 pristine 檔案的差異，單獨複製走完全沒用——之後只要 task range:build
+# 重新跑一次、pristine 檔案換掉或消失，所有快照會瞬間全部失效。壓平之後
+# 的快照跟 task range:build 的輸出、之後的任何 build 都完全無關，可以放著
+# 用到天荒地老。
+#
+# 檔名統一加 range- 前綴（使用者明確要求）：range-<snapshot_name>-system.qcow2、
+# range-<snapshot_name>-<額外磁碟名字>.qcow2、range-<snapshot_name>.meta.json，
+# 全部放進 custom/range/generated/snapshots/<snapshot_name>/ 底下——這個
+# snapshot_name 不是 vm_name，是這次快照自己取的名字（task range:snapshot
+# 用 gum input 問），兩者故意分開：同一個 vm_name 可以在不同時間點存出好幾
+# 個命名不同的快照，vm_name 只影響 run_dir 路徑本身。
+#
+# meta.json 不是從 run_dir 讀（run_dir 從來沒有這份檔案的副本），是從
+# task range:build 當初的輸出目錄（custom/range/generated/iso/<vm_name>/）
+# 複製一份過來——快照往後要完全獨立於 build 輸出，所以在這裡複製，不是
+# 到時候 task range:up 才現場去讀原始那份（原始那份可能已經被後續的
+# task range:build 覆蓋掉）。
+#
+# 呼叫端要帶兩個 extra-var：vm_name（找 run_dir/meta.json 來源用）、
+# snapshot_name（這次快照的名字）——task range:snapshot 會問 gum input
+# 再傳進來。
+
+- name: '把本機靶場 VM 目前的磁碟狀態存成一組可重複使用的快照'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_root: "{{ playbook_dir }}/../.."
+    pristine_dir: "{{ repo_root }}/custom/range/generated/iso/{{ vm_name }}"
+    meta_json_source_path: "{{ pristine_dir }}/{{ vm_name }}.meta.json"
+    run_dir: "{{ repo_root }}/custom/range/generated/run/{{ vm_name }}"
+    overlay_qcow2_path: "{{ run_dir }}/overlay.qcow2"
+    snapshot_dir: "{{ repo_root }}/custom/range/generated/snapshots/{{ snapshot_name }}"
+    snapshot_file_prefix: "{{ snapshot_dir }}/range-{{ snapshot_name }}-"
+    # 跟 playbook/range/deploy.yml／stop.yml 同一個變數、同一套邏輯——
+    # 不靠 pidfile 判斷死活，直接查這幾個固定 port 目前綁在哪個 pid 上。
+    # 這裡只是「用來判斷」，不執行任何 kill——偵測到還在跑，直接整個
+    # playbook 失敗，請使用者自己先 task range:stop，不要在這支 playbook
+    # 裡自動幫忙關機（關機這個決定不該由「存快照」這個動作自己偷偷做掉）。
+    find_running_pids_cmd: >-
+      (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/ || $4 ~ /:5900$/';
+      ss -H -ulnp 2>/dev/null | awk '$4 ~ /:51820$/ || $4 ~ /:51821$/')
+      | grep -oP 'pid=\K[0-9]+' | sort -u
+
+  tasks:
+    - name: '確認帶了 vm_name/snapshot_name（task range:snapshot 會用 --extra-vars 傳，這裡沒有就直接中止）'
+      ansible.builtin.assert:
+        that:
+          - vm_name is defined
+          - vm_name | length > 0
+          - snapshot_name is defined
+          - snapshot_name | length > 0
+        fail_msg: '沒有帶 vm_name/snapshot_name，中止——這支 playbook 不應該被直接呼叫，見 task range:snapshot 的說明'
+
+    - name: '確認 snapshot_name 是檔名安全的字元（只准字母/數字/dash/underscore，避免之後組路徑時出現奇怪的字元）'
+      ansible.builtin.assert:
+        that:
+          - snapshot_name is match('^[A-Za-z0-9_-]+$')
+        fail_msg: "snapshot_name（{{ snapshot_name }}）只能用字母/數字/-/_，重新取一個名字再試一次"
+
+    - name: '確認 task range:build 的輸出（meta.json）存在'
+      ansible.builtin.stat:
+        path: "{{ meta_json_source_path }}"
+      register: meta_stat
+
+    - name: '找不到 meta.json 就失敗'
+      ansible.builtin.fail:
+        msg: "找不到 {{ meta_json_source_path }}，先確認 vm_name（{{ vm_name }}）是不是真的跑過 task range:build"
+      when: not meta_stat.stat.exists
+
+    - name: '確認 run_dir 底下的系統碟 overlay 存在（代表這台 VM 至少真的開機過一次）'
+      ansible.builtin.stat:
+        path: "{{ overlay_qcow2_path }}"
+      register: overlay_stat
+
+    - name: '找不到 overlay 就失敗'
+      ansible.builtin.fail:
+        msg: "找不到 {{ overlay_qcow2_path }}——這台 VM 還沒真的開機過（先跑 task range:up），沒有任何狀態可以存成快照"
+      when: not overlay_stat.stat.exists
+
+    - name: '確認這台 VM 現在不是還在跑（存快照前要先關機，確保磁碟內容是一致的，不是寫到一半的髒狀態）'
+      ansible.builtin.shell: "{{ find_running_pids_cmd }}"
+      register: running_pids
+      changed_when: false
+
+    - name: 'VM 還在跑就失敗，請使用者自己先關機'
+      ansible.builtin.fail:
+        msg: '偵測到這台靶場 VM 目前還在跑（{{ running_pids.stdout_lines | join(", ") }}）——存快照前請先跑 task range:stop，確保磁碟內容是關機後的一致狀態，再重跑 task range:snapshot'
+      when: running_pids.stdout_lines | length > 0
+
+    - name: '確認這個 snapshot_name 還沒被用過（不覆蓋既有快照，避免手滑蓋掉之前存的狀態）'
+      ansible.builtin.stat:
+        path: "{{ snapshot_dir }}"
+      register: snapshot_dir_stat
+
+    - name: '這個名字已經有快照了，直接失敗'
+      ansible.builtin.fail:
+        msg: "{{ snapshot_dir }} 已經存在——snapshot_name（{{ snapshot_name }}）已經用過了，換一個新名字，或是自己手動刪掉這個資料夾之後再重跑"
+      when: snapshot_dir_stat.stat.exists
+
+    - name: '讀 meta.json（找額外磁碟清單）'
+      ansible.builtin.set_fact:
+        vm_meta: "{{ lookup('file', meta_json_source_path) | from_json }}"
+
+    - name: '建立快照資料夾'
+      ansible.builtin.file:
+        path: "{{ snapshot_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: '壓平系統碟的 overlay 成獨立 qcow2（qemu-img convert——不是單純複製，見本檔案開頭的說明）'
+      ansible.builtin.command: >
+        qemu-img convert -O qcow2
+        {{ overlay_qcow2_path }}
+        {{ snapshot_file_prefix }}system.qcow2
+
+    - name: '壓平每顆額外磁碟的 overlay'
+      ansible.builtin.command: >
+        qemu-img convert -O qcow2
+        {{ run_dir }}/{{ item.name }}-overlay.qcow2
+        {{ snapshot_file_prefix }}{{ item.name }}.qcow2
+      loop: "{{ vm_meta.vm_extra_disks | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: '複製 meta.json（task range:up 選這個快照時要知道額外磁碟清單/記憶體/CPU 設定）'
+      ansible.builtin.copy:
+        src: "{{ meta_json_source_path }}"
+        dest: "{{ snapshot_dir }}/range-{{ snapshot_name }}.meta.json"
+        mode: '0644'
+        remote_src: true
+
+    - name: '完成'
+      ansible.builtin.debug:
+        msg:
+          - "快照已經存好：{{ snapshot_dir }}（{{ (['系統碟'] + (vm_meta.vm_extra_disks | default([]) | map(attribute='name') | list)) | length }} 顆磁碟，全部壓平成獨立檔案，跟 task range:build 的輸出完全無關）"
+          - '之後跑 task range:up，會自動列出所有已存的快照讓你選；選這個名字（{{ snapshot_name }}）就會從這個狀態繼續，不用重跑 bootstrap-services。'
+          - '這個快照不會被 task range:clean 清掉（那個只清 run/iso/preseed/keys）——想刪的話自己手動刪 {{ snapshot_dir }} 即可。'

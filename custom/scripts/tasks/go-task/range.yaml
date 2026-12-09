@@ -81,7 +81,7 @@ tasks:
         echo "接下來跑 task range:deploy，會直接在 WSL2 本機用 QEMU 開機。" >&2
 
   up:
-    desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，實際流程見 playbook/range/deploy.yml（原本整段寫在這裡的 bash，改寫成那支 playbook，理由見它自己的開頭說明——這裡只留最外層的使用者前置檢查）"
+    desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，實際流程見 playbook/range/deploy.yml（原本整段寫在這裡的 bash，改寫成那支 playbook，理由見它自己的開頭說明——這裡只留最外層的使用者前置檢查）。如果 custom/range/generated/snapshots/ 底下已經有存過的快照（見 task range:snapshot），會先讓你用 gum choose 選要不要從某一個快照繼續（不用每次都重跑 20 分鐘的 bootstrap-services），沒有任何快照的話完全不會問、維持原本的行為"
     silent: true
     cmds:
       - |
@@ -96,6 +96,23 @@ tasks:
           exit 1
         fi
 
+        # 只有真的存在快照才問——沒有任何快照時完全不打斷既有的操作流程。
+        # 用資料夾名稱當選項（跟 task range:snapshot 存檔時用的 snapshot_name
+        # 一一對應），"(不用快照)" 這個選項放在最前面、永遠存在。
+        snapshot_choice="(不用快照，直接用 task range:build 的最新建置結果)"
+        snapshot_names=$(find custom/range/generated/snapshots -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2>/dev/null | sort || true)
+        if [ -n "$snapshot_names" ]; then
+          snapshot_choice=$(printf '%s\n%s\n' "$snapshot_choice" "$snapshot_names" | gum choose --header '要從哪個狀態開機？')
+          if [ -z "$snapshot_choice" ]; then
+            echo "錯誤：沒有選擇" >&2
+            exit 1
+          fi
+        fi
+        snapshot_extra_vars=()
+        if [ "$snapshot_choice" != "(不用快照，直接用 task range:build 的最新建置結果)" ]; then
+          snapshot_extra_vars=(--extra-vars "snapshot_name=${snapshot_choice}")
+        fi
+
         # --ask-become-pass：deploy.yml 查孤兒 passt/QEMU process 的那幾個
         # ss -p task 要 become: true 才看得到 pid（實測撞過：一般權限下
         # ss -p 完全看不到 users:(("...",pid=...))，等於清理機制整個空轉），
@@ -103,7 +120,34 @@ tasks:
         # 沒這個旗標會直接失敗。
         ansible-playbook playbook/range/deploy.yml \
           --ask-become-pass \
-          --extra-vars "vm_name=${vm_name}"
+          --extra-vars "vm_name=${vm_name}" \
+          "${snapshot_extra_vars[@]}"
+
+  snapshot:
+    desc: "把本機靶場 VM 目前的磁碟狀態（系統碟＋所有額外磁碟）存成一組可重複使用的快照（存到 custom/range/generated/snapshots/<你取的名字>/），之後 task range:up 可以選這個快照繼續，不用每次都重跑 20 分鐘的 bootstrap-services——跟正式環境在 ESXi 上對已經裝好 day-1 服務的 VM 打 snapshot 是同一個精神。VM 要先用 task range:stop 關機再跑這個，確保磁碟內容是一致的狀態，實際流程見 playbook/range/snapshot.yml"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        if [ ! -f /tmp/range-vm-name ]; then
+          echo "錯誤：找不到 /tmp/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
+          exit 1
+        fi
+        vm_name=$(cat /tmp/range-vm-name)
+        if [ -z "$vm_name" ]; then
+          echo "錯誤：VM 名稱不能是空的" >&2
+          exit 1
+        fi
+
+        snapshot_name=$(gum input --header '幫這次的快照取個名字（只能用字母/數字/-/_，之後 task range:up 要選它時就是用這個名字）')
+        if [ -z "$snapshot_name" ]; then
+          echo "錯誤：快照名稱不能是空的" >&2
+          exit 1
+        fi
+
+        ansible-playbook playbook/range/snapshot.yml \
+          --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "snapshot_name=${snapshot_name}"
 
   stop:
     desc: "停掉本機還在跑的靶場 QEMU process——不刪除任何磁碟/build 產物，純粹只是關機（跟 task range:clean 不一樣，clean 還會刪掉 custom/range/generated/ 底下的東西）。task range:build 要對 pristine 磁碟取得獨占寫入權，如果上一輪 task range:deploy 開的 QEMU 還在跑，建置會直接因為拿不到 write lock 失敗——先跑這個再重跑 task range:build 就會過了，實際流程見 playbook/range/stop.yml"

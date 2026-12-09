@@ -33,6 +33,15 @@
 #
 # 呼叫端要帶一個 extra-var：vm_name——task range:deploy 會從
 # /tmp/range-vm-name 讀出來傳進來。
+#
+# snapshot_name（選用）：不帶的話維持原本行為，對 task range:build 的
+# 輸出（custom/range/generated/iso/<vm_name>/）開新 overlay。帶了的話，
+# 改成對 task range:snapshot 存的那組快照（custom/range/generated/
+# snapshots/<snapshot_name>/，檔名都是 range-<snapshot_name>-前綴，見
+# playbook/range/snapshot.yml 自己的說明）開新 overlay——除了 pristine
+# 來源換掉之外，開機流程完全不變（COW overlay、passt、QEMU 參數都一樣）。
+# 這代表可以直接從「已經手動裝完 8 個 day-1 服務」的狀態繼續開發，不用
+# 每次都重跑 20 分鐘的 bootstrap-services。
 
 - name: '本機靶場 VM 開機（QEMU）'
   hosts: localhost
@@ -40,9 +49,15 @@
   gather_facts: false
   vars:
     repo_root: "{{ playbook_dir }}/../.."
-    pristine_dir: "{{ repo_root }}/custom/range/generated/iso/{{ vm_name }}"
-    pristine_qcow2_path: "{{ pristine_dir }}/{{ vm_name }}-system.qcow2"
-    meta_json_path: "{{ pristine_dir }}/{{ vm_name }}.meta.json"
+    using_snapshot: "{{ (snapshot_name | default('')) | length > 0 }}"
+    pristine_dir: "{{ (repo_root + '/custom/range/generated/snapshots/' + (snapshot_name | default(''))) if using_snapshot else (repo_root + '/custom/range/generated/iso/' + vm_name) }}"
+    # pristine_file_prefix 統一組「這顆磁碟實際檔名少了 xxx.qcow2 之前的那一段」
+    # ——快照模式是 range-<snapshot_name>-，一般模式是 <vm_name>-，後面接
+    # system.qcow2／<額外磁碟名字>.qcow2 都共用同一個 prefix，不用每個地方
+    # 各自組一次路徑。
+    pristine_file_prefix: "{{ (pristine_dir + '/range-' + (snapshot_name | default('')) + '-') if using_snapshot else (pristine_dir + '/' + vm_name + '-') }}"
+    pristine_qcow2_path: "{{ pristine_file_prefix }}system.qcow2"
+    meta_json_path: "{{ (pristine_dir + '/range-' + (snapshot_name | default('')) + '.meta.json') if using_snapshot else (pristine_dir + '/' + vm_name + '.meta.json') }}"
     run_dir: "{{ repo_root }}/custom/range/generated/run/{{ vm_name }}"
     overlay_qcow2_path: "{{ run_dir }}/overlay.qcow2"
     pidfile: "{{ run_dir }}/qemu.pid"
@@ -85,7 +100,7 @@
           - vm_name | length > 0
         fail_msg: '沒有帶 vm_name，中止——這支 playbook 不應該被直接呼叫，見 task range:deploy 的說明'
 
-    - name: '確認 task range:build 的產物（pristine 系統碟、meta.json）存在'
+    - name: '確認 pristine 來源（系統碟、meta.json）存在——快照模式查 snapshot_name，不然查 task range:build 的輸出'
       ansible.builtin.stat:
         path: "{{ item }}"
       loop:
@@ -97,7 +112,9 @@
 
     - name: '缺任何一個就失敗'
       ansible.builtin.fail:
-        msg: "找不到 {{ item.item }}，先跑 task range:build（要給一樣的 vm_name）產出這些檔案"
+        msg: >-
+          找不到 {{ item.item }}，
+          {{ ('snapshot_name（' + (snapshot_name | default('')) + '）打錯了，或是這個快照根本沒存過——先用 gum choose 選過的名字確認一次') if using_snapshot else '先跑 task range:build（要給一樣的 vm_name）產出這些檔案' }}
       loop: "{{ pristine_stat.results }}"
       loop_control:
         label: "{{ item.item }}"
@@ -178,7 +195,7 @@
 
     - name: '確認每顆額外磁碟（data/harbor/rustfs……）的 pristine 檔案都存在'
       ansible.builtin.stat:
-        path: "{{ pristine_dir }}/{{ vm_name }}-{{ item.name }}.qcow2"
+        path: "{{ pristine_file_prefix }}{{ item.name }}.qcow2"
       loop: "{{ vm_meta.vm_extra_disks | default([]) }}"
       loop_control:
         label: "{{ item.name }}"
@@ -186,7 +203,9 @@
 
     - name: '缺任何一顆額外磁碟的 pristine 檔案就失敗'
       ansible.builtin.fail:
-        msg: "找不到 {{ pristine_dir }}/{{ vm_name }}-{{ item.item.name }}.qcow2——meta.json 說這台 VM 該有一顆叫 {{ item.item.name }} 的額外磁碟，但 task range:build 沒有產出對應的檔案，先確認 debian.yml 是不是真的跑過那個 is_dev 專用的 qemu-img create 任務"
+        msg: >-
+          找不到 {{ pristine_file_prefix }}{{ item.item.name }}.qcow2——meta.json 說這台 VM 該有一顆叫 {{ item.item.name }} 的額外磁碟，但
+          {{ ('這個快照（' + (snapshot_name | default('')) + '）沒有對應的檔案，可能存快照時中斷過，重新存一次') if using_snapshot else 'task range:build 沒有產出對應的檔案，先確認 debian.yml 是不是真的跑過那個 is_dev 專用的 qemu-img create 任務' }}
       loop: "{{ extra_disk_stat.results }}"
       loop_control:
         label: "{{ item.item.name }}"
@@ -203,7 +222,7 @@
     - name: '建立每顆額外磁碟的新 overlay'
       ansible.builtin.command: >
         qemu-img create -f qcow2 -F qcow2
-        -b {{ pristine_dir }}/{{ vm_name }}-{{ item.name }}.qcow2
+        -b {{ pristine_file_prefix }}{{ item.name }}.qcow2
         {{ run_dir }}/{{ item.name }}-overlay.qcow2
       loop: "{{ vm_meta.vm_extra_disks | default([]) }}"
       loop_control:
@@ -309,7 +328,7 @@
     - name: '後續操作提示'
       ansible.builtin.debug:
         msg:
-          - "靶場 VM（{{ vm_name }}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：{{ pidfile }}），額外掛了 {{ vm_meta.vm_extra_disks | default([]) | length }} 顆磁碟。"
+          - "靶場 VM（{{ vm_name }}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：{{ pidfile }}），額外掛了 {{ vm_meta.vm_extra_disks | default([]) | length }} 顆磁碟。{{ '（開機來源：快照 ' + snapshot_name + '，不是 task range:build 的原始輸出）' if using_snapshot else '' }}"
           - 'SSH：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。'
           - '想看開機畫面除錯：用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0）。'
           - '額外磁碟（data/harbor/rustfs……）第一次真正開機時會自動分割格式化（format-extra-disks.service），不需要手動處理。'
