@@ -16,7 +16,12 @@ source /srv/ansible/config.sh
 
 if [ -f "$PERSES_PLAYBOOK" ]; then
   echo "==> 開始安裝 Perses（ansible-navigator run perses-install.yml）..." >&2
-  run_navigator "$PERSES_PLAYBOOK" --extra-vars "perses_hostname=$PERSES_HOSTNAME"
+  # install_harbor：INSTALL_HARBOR 是 apply.sh 已經 export 的環境變數（這支
+  # 腳本被 apply.sh 當子行程執行，直接繼承得到），perses.sh 排在呼叫鏈最
+  # 後面，這時候 harbor_install() 早就跑完、答案已經確定，直接轉傳即可，
+  # 不用重新問表單或重新解析 JSON——perses-install.yml 只在這個值是 true
+  # 時才多寫一份 harbor.yaml 的分割區使用率 dashboard，見該檔案自己的說明。
+  run_navigator "$PERSES_PLAYBOOK" --extra-vars "perses_hostname=$PERSES_HOSTNAME" --extra-vars "install_harbor=$INSTALL_HARBOR"
 else
   # $PERSES_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——不
   # 存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。

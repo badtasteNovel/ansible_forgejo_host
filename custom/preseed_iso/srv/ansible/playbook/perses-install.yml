@@ -49,6 +49,28 @@
 # 都還沒有實機驗證過；config.yaml/provisioning 這兩個只需要讀取的掛載改成
 # 檔案本身開 0644、資料夾開 0751（o+x，不開 r，跟 rootless_podman_user_setup.yml
 # 的服務目錄慣例一致），不靠 :U 猜 UID，任何 UID 都讀得到。
+#
+# **第二個 dashboard——provisioning/harbor.yaml，條件性寫入**：使用者發現
+# 一開始只搬了 node-resources.yaml，k3s 版 perses chart 另外還有一個
+# harbor.yaml（Harbor 專屬分割區的硬碟使用率），如果這台 VM 本機真的在跑
+# Harbor（不是接外部既有的），這張圖表才有意義，應該一併搬過來，不能永遠
+# 排除在外——跟 var/perses.yaml 開頭原本「k3s 版的 harbor.yaml/storage.yaml
+# 都跳過不搬」的說明已經不完全準確，harbor.yaml 現在是條件性搬過來了，
+# storage.yaml（k3s PVC + RustFS/MinIO 用量，這台 VM 沒有 PVC 這個概念）
+# 仍然維持跳過。
+#
+# 條件判斷故意不用 is_basic_host（那是 build time 決定「要不要把 Harbor
+# offline installer 烘焙進 ISO」的旗標，跟「這台 VM 現在是不是真的在本機
+# 跑著一份 Harbor」是兩個不同的問題——接外部既有 Harbor 的話 is_basic_host
+# 可能是任何值，這台 VM 自己也完全沒有 Harbor 分割區可畫），改用
+# install_harbor：perses.sh 排在 apply.sh 呼叫鏈最後面，這時候
+# harbor_install() 早就跑完、INSTALL_HARBOR 這個環境變數已經是確定答案，
+# 直接用 --extra-vars 轉傳進來即可，見下面寫 provisioning/harbor.yaml 那個
+# task 跟它 vars_files 多出的 var/harbor.yaml 項目（只為了 vm_harbor_mount_path
+# 這個值）。查詢內容原樣沿用 k3s 版的 node_filesystem_* 系列指標，只是去掉
+# Helm 的 .Values.harbor.enabled if 判斷跟 .Values.dashboard.defaultNode 的
+# nodename= 篩選（跟 node-resources.yaml 同一個理由，這台 VM 永遠只有一個
+# node）。
 
 - name: '在 VM 上把 Perses 架起來（podman，rootless，Prometheus 的 dashboard UI）'
   hosts: localhost
@@ -66,6 +88,21 @@
     - /srv/ansible/var/images.yaml # perses_image
     - /srv/ansible/var/prometheus.yaml # prometheus_port
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
+    - /srv/ansible/var/harbor.yaml # vm_harbor_mount_path——只在 install_harbor=true 時渲染 harbor.yaml 這個 dashboard 才用得到，但這份檔案本身是無條件複製進來的永久共用基礎設施（跟 harbor-install.yml 自己載入它同一個道理），不需要額外用 when 包住這個 vars_files 項目
+
+  # install_harbor 這個變數（下面「渲染 provisioning/harbor.yaml」那個 task
+  # 的 when 條件）沒有在這裡給預設值，是 perses.sh 用 --extra-vars 傳進來
+  # 的必填值——這是 apply.sh 這一輪呼叫鏈裡 bootstrap-services 表單問出來、
+  # harbor.sh 已經實際執行完的結果（本機真的裝了 Harbor，還是接一個外部
+  # 既有的），不是 var/harbor.yaml 裡任何現成的常數，也不是 is_basic_host
+  # （那個只決定 Harbor offline installer 要不要烘焙進 ISO，跟「這台 VM
+  # 現在是不是真的在本機跑著一份 Harbor」是兩個不同的問題，完整理由見
+  # var/harbor.yaml 開頭的說明）。perses.sh 排在 apply.sh 呼叫鏈的最後面，
+  # 這時候 harbor_install() 早就跑完了，INSTALL_HARBOR 這個環境變數
+  # （apply.sh 已經 export 過）已經是確定的答案，直接轉傳即可，不用重新
+  # 問一次。只有本機真的在跑 Harbor 時，才有意義畫「這台機器自己的硬碟
+  # 使用率」——接外部既有 Harbor 的話，那台 Harbor 的磁碟根本不是這台 VM
+  # 的 node_exporter 看得到的東西，硬要畫出來只會是一條平的假資料。
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────
@@ -413,6 +450,215 @@
                       content:
                         $ref: "#/spec/panels/networkPanel"
 
+    - name: '寫 provisioning/harbor.yaml（Harbor 專屬分割區的硬碟使用率 dashboard——只在 install_harbor=true 時才寫，從 /var/projects/lg-laravel 的 k3s 版 perses chart harbor.yaml 翻譯過來：kind 從 PersesDashboard 改成 Dashboard，拿掉 .Values.harbor.enabled 的 Helm if 判斷跟 .Values.dashboard.defaultNode/.Values.harbor.mountpoint 這兩個 Helm values，改成直接用這支 playbook 自己的 install_harbor/vm_harbor_mount_path；沒有 nodename= 篩選條件——跟 node-resources.yaml 同一個理由，這台 VM 永遠只有一個 node，不需要篩選；查詢內容本身原樣沿用，標準 node_exporter 的 node_filesystem_* 指標，量測的是 Harbor 專屬分割區，跟 Harbor app 本身的任何 API/指標無關）'
+      ansible.builtin.copy:
+        dest: "{{ perses_provisioning_dir }}/harbor.yaml"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          kind: Dashboard
+          metadata:
+            name: harbor
+            project: standalone
+          spec:
+            display:
+              name: "鏡像站 (Harbor)"
+            duration: 1w
+            variables: []
+            panels:
+              usedPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "已用空間"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_size_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"} - node_filesystem_avail_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}
+                            seriesNameFormat: "已用"
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_size_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}
+                            seriesNameFormat: "分割區容量"
+              usagePctPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "使用率 (%)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: (1 - node_filesystem_avail_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"} / node_filesystem_size_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}) * 100
+                            seriesNameFormat: "{{ vm_harbor_mount_path }}"
+              freePanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "剩餘空間"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_avail_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}
+                            seriesNameFormat: "可用"
+              growthPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "每日增長量（近 24h delta）"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: 0 - delta(node_filesystem_avail_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}[24h])
+                            seriesNameFormat: "24h 增長"
+              daysToFullPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "寫滿預估（天）"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_avail_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"} / clamp_min(0 - deriv(node_filesystem_avail_bytes{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}[6h]), 1) / 86400
+                            seriesNameFormat: "預估天數"
+              inodePanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "inode 使用率 (%)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: (1 - node_filesystem_files_free{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"} / node_filesystem_files{mountpoint="{{ vm_harbor_mount_path }}", fstype=~"ext4|xfs|btrfs"}) * 100
+                            seriesNameFormat: "{{ vm_harbor_mount_path }}"
+            layouts:
+              - kind: Grid
+                spec:
+                  display:
+                    title: "儲存用量"
+                    collapse:
+                      open: true
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 12
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/usedPanel"
+                    - x: 12
+                      y: 0
+                      width: 6
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/usagePctPanel"
+                    - x: 18
+                      y: 0
+                      width: 6
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/freePanel"
+              - kind: Grid
+                spec:
+                  display:
+                    title: "趨勢 / 健康"
+                    collapse:
+                      open: false
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/growthPanel"
+                    - x: 8
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/daysToFullPanel"
+                    - x: 16
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/inodePanel"
+      when: install_harbor | bool
+
     - name: 'provisioning 資料夾本身額外加 o+x（Perses 容器內部實際用哪個 UID 跑還沒確認過，跟 rootless_podman_user_setup.yml 的服務目錄慣例一樣，只開「可以經過」，不開讀取；資料夾底下每個檔案本身已經是 0644，world-readable，不靠這一層開讀取權限）'
       ansible.builtin.file:
         path: "{{ perses_provisioning_dir }}"
@@ -505,7 +751,7 @@
       ansible.builtin.debug:
         msg:
           - "Perses 已就緒：https://{{ perses_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
-          - "目前只有一個 dashboard：主機資源（CPU/記憶體/磁碟/負載/網路）"
+          - "dashboard：主機資源（CPU/記憶體/磁碟/負載/網路）{{ '，加上鏡像站 (Harbor) 專屬分割區的硬碟使用率' if (install_harbor | bool) else '（這台 VM 沒有本機裝 Harbor，沒有額外的 Harbor dashboard）' }}"
 
     # caddy-proxy 這個時間點早就在跑了（裝在它之後，不像 harbor-install.yml
     # 當年那樣可以靠「第一次啟動」順便載入），Caddyfile 的 import
