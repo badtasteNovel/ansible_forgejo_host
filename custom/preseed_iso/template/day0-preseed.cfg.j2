@@ -53,8 +53,19 @@ d-i netcfg/get_domain string
 ### 下面這行 use_mirror boolean true 是事後補的防呆——不管以後
 ### manifest.json 又被改成哪種媒介，都不再依賴 d-i 這個因媒介類型
 ### 而不同的隱性預設值。
+###
+### hostname 用 ftp.tw.debian.org（台灣鏡像站），不是 deb.debian.org——
+### 實機撞過：這個環境連 deb.debian.org（Fastly CDN）速度非常差（實測
+### 個位數到十幾 KB/s，apt-get update 抓一個幾 MB 的 Packages 索引要
+### 卡好幾分鐘），換成台灣鏡像站實測同一個檔案能到 20MB/s 以上，差了
+### 三個數量級，不是隨便換換。ftp.tw.debian.org 是 Debian 官方自己的
+### 國別轉址（不是第三方），長期有人維護，不用擔心換掉就找不到人接手。
+### 只換這個 http mirror 的 hostname——d-i 的 apt-setup 對 security
+### archive 的網址是自己另外處理的（跟這個 mirror/http/hostname 設定
+### 是分開的兩件事），不受這個改動影響，台灣的這幾個鏡像站本身也沒有
+### mirror debian-security（實測 404），兩者本來就該分開處理。
 d-i mirror/country string manual
-d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/hostname string ftp.tw.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 d-i apt-setup/use_mirror boolean true
