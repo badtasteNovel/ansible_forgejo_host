@@ -226,6 +226,7 @@
               name: "主機資源"
             duration: 1h
             variables:
+              {% raw %}
               # 原本這裡還有一個 node（主機）變數，用 node_uname_info 的
               # nodename 標籤當選項，給下面每個查詢加 {nodename="$node"}
               # 篩選條件——這是從 k3s 版 chart 原樣翻譯過來的，但那個 chart
@@ -240,6 +241,7 @@
               # 本來就只有一個節點，不需要靠這個標籤篩選，已經整個拿掉
               # （連同下面每個查詢裡的 {nodename="$node"}/by (nodename)/
               # seriesNameFormat 的 {{nodename}}，一起清掉）。
+              {% endraw %}
               - kind: ListVariable
                 spec:
                   name: mountpoint
