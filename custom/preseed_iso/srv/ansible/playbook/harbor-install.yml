@@ -106,26 +106,17 @@
           - "{{ harbor_home }}" # harbor_installer_cache（{{ harbor_home }}/installer-cache）不用再獨立列一條——搬進 harbor_home 底下之後，這裡的 chown -R 已經會連帶處理到那個子目錄
 
     # ────────────────────────── admin 密碼：臨時值，之後交給 OpenBao 接管 ──────────────────────────
-    # harbor_admin_password 不再從 harbor_runtime_vars.yml（`.env`）讀——
-    # OpenBao 現在是這個密碼的權威來源，但 OpenBao 還沒裝（它排在 caddy-proxy
-    # 之後、Forgejo 之前，比 Harbor 晚很多），而這支 playbook 下面render
-    # harbor.yml、建 proxy_map/project/robot 的每一個 uri task 都馬上需要
-    # 一組密碼可用——這是雞生蛋問題，解法見 var/openbao.yaml 開頭的完整
-    # 說明：這裡先用 ansible.builtin.password 現場生成一組**臨時**值，整支
-    # playbook 自己接下來都用這組；等 openbao-install.yml 真正裝起來，會
-    # 讀下面寫的這份臨時密碼檔案、呼叫 Harbor 的「修改自己密碼」API 把
-    # 密碼換成 OpenBao 自己生的正式值。
-    #
-    # lookup('password', '/dev/null', ...) 不落地成任何控制節點本機檔案
-    # ——跟 forgejo-install.yml 的 SECRET_KEY 同一招（見該檔案自己的說明）。
-    # chars=ascii_letters,digits：避開特殊符號可能在 shell/URL/JSON 裡被
-    # 誤解析的風險，這組密碼只會被這支 playbook 自己的 uri task（JSON
-    # body）跟 openbao-install.yml 的 Harbor 密碼變更 API 用到，不需要
-    # 特殊符號增加的熵。
-    - name: '現場生成 harbor_admin_password 的臨時值（no_log——這個值接下來會被下面好幾十個 task 用在 Basic Auth，整個 play 範圍都不印）'
-      ansible.builtin.set_fact:
-        harbor_admin_password: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
-      no_log: true
+    # harbor_admin_password 不是這支 playbook 自己生成的——改成 harbor.sh
+    # 用 openssl 現場生成，透過 --extra-vars 傳進來（見該檔案 harbor_install()
+    # 的說明）。原本這裡用 ansible.builtin.password 生成、再寫進
+    # harbor_secrets_dir 底下的 admin-bootstrap-password 檔案，靠檔案當
+    # 「這支 playbook」跟「openbao-install.yml 那次完全獨立的 ansible-navigator
+    # 呼叫」之間的橋樑——使用者指出這違反「密碼只能存在 OpenBao」的原則
+    # （不該有任何密碼，即使是臨時值，落地在 OpenBao 以外的任何地方），改成
+    # 在 harbor.sh 這一個貫穿全程的 bash 行程裡生成/持有，export 給之後的
+    # openbao.sh 子行程，全程不落地任何檔案。這支 playbook 现在單純把
+    # extra-vars 傳進來的 harbor_admin_password 當成一般變數使用，不需要
+    # 再自己生成、也不需要再寫任何 admin-bootstrap-password 檔案。
 
     # harbor_db_password 不走「臨時值→交給 OpenBao 接管」這套——這組密碼
     # 純粹是 Harbor 自己 docker-compose 內部 Postgres 用的，只有 Harbor
@@ -137,22 +128,10 @@
         harbor_db_password: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
       no_log: true
 
-    - name: "確保 {{ harbor_secrets_dir }} 存在（這裡提早建一次，下面要先寫臨時密碼檔案；結尾那個 robot-name/robot-secret 的同名 task 之後還會再跑一次，state: directory 本身是 idempotent，無害的重複）"
-      ansible.builtin.file:
-        path: "{{ harbor_secrets_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0700"
-
-    - name: '把臨時密碼寫進本機檔案（root-only 可讀，跟同資料夾的 robot-name/robot-secret 待遇一致）——openbao-install.yml 稍後會讀這份檔案，拿它當 Harbor 密碼變更 API 的 old_password，換成 OpenBao 自己生的正式值之後，openbao-install.yml 自己會把這份檔案刪掉'
-      ansible.builtin.copy:
-        dest: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
-        content: "{{ harbor_admin_password }}"
-        owner: root
-        group: root
-        mode: "0600"
-      no_log: true
+    # 這裡原本有一個提早建 harbor_secrets_dir 的 task + 把 harbor_admin_password
+    # 寫進 admin-bootstrap-password 檔案的 task——兩個都拿掉了，harbor_secrets_dir
+    # 第一次真正要用到是後面 robot-name/robot-secret 那一步，那裡自己有
+    # 一個同名的「確保目錄存在」task，不需要在這裡提早建一次。
 
     # ────────────────────────── 渲染 harbor.yml ──────────────────────────
     # 這個樣板裝機前故意沒有渲染（還留著 .j2 原始檔跟著整棵 srv/ 樹搬過來，
@@ -536,95 +515,15 @@
       when: harbor_gc_put.status == 404
 
     # ────────────────────────── 自製 image project（local）──────────────────────────
-    # 跟上面整段 proxy_map 的 8 個 proxy-cache project 性質不同——這個不接
-    # 任何上游 registry endpoint，是給之後自己 build 出來的 image push 進來
-    # 存放用（ci-daemon 之後動工時的目標）。沒有另外帶 storage_limit——這個
-    # task 排在上面「系統預設 project quota」那個 task 之後，直接吃那個
-    # PUT /configurations 設好的系統預設值，不用在這裡重複宣告一次。
-
-    - name: '建立 local 這個 project（自製 image 用，不是 proxy-cache）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/projects"
-        method: POST
-        url_username: admin
-        url_password: "{{ harbor_admin_password }}"
-        force_basic_auth: true
-        body_format: json
-        body:
-          project_name: "{{ harbor_local_project_name }}"
-          metadata:
-            public: "false"
-            auto_scan: "true"
-        status_code: [201]
-      delegate_to: ansible_runner_host
-      when: harbor_existing_projects.json | selectattr('name', 'equalto', harbor_local_project_name) | list | length == 0
-
-    - name: '查有沒有既有的 local project robot 帳號（跟 mirror-puller 不一樣，這是 project-level帳號——已經存在就不用重建，避免重跑這支 playbook 時再生一次臨時密碼、白白要求 openbao-install.yml 跑一次多餘的 rotate）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/robots?page_size=100"
-        url_username: admin
-        url_password: "{{ harbor_admin_password }}"
-        force_basic_auth: true
-      delegate_to: ansible_runner_host
-      register: harbor_local_existing_robots
-
-    # harbor_local_password 跟 harbor_admin_password 同一個待遇（見
-    # var/harbor.yaml 開頭的說明）：現場生成一組臨時值，先用它建這個 robot
-    # 帳號，之後 openbao-install.yml 會讀下面存的 id/臨時密碼，生一組正式值
-    # 呼叫 Harbor 的 robot secret 刷新 API 換掉。只有在真的要建這個 robot
-    # 時才生成（when 跟下面建立 robot 的 task 一致）——已經存在的話，這個
-    # fact 不會被設到，後面的 when 也會一起跳過，不會白白生成一個沒人用的值。
-    - name: '現場生成 harbor_local_password 的臨時值（no_log，理由跟 harbor_admin_password 一樣）'
-      ansible.builtin.set_fact:
-        harbor_local_password: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
-      no_log: true
-      when: harbor_local_existing_robots.json | selectattr('name', 'equalto', 'robot$' + harbor_local_account) | list | length == 0
-
-    - name: '建 local project robot 帳號（repository push/pull/list + artifact/tag create，push+pull 共用一組——確認過這個 project 只有 ci-daemon 會碰，沒有另一個只需要唯讀的獨立消費者，分兩組沒有實際安全收益；secret 用上面現場生成的臨時值，不讓 Harbor 自動產生，也不是人填的——這組憑證要分發給 VM 以外的消費端，之後向 OpenBao 要，見 var/harbor.yaml 的說明）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/robots"
-        method: POST
-        url_username: admin
-        url_password: "{{ harbor_admin_password }}"
-        force_basic_auth: true
-        body_format: json
-        body:
-          name: "{{ harbor_local_account }}"
-          secret: "{{ harbor_local_password }}"
-          duration: -1
-          level: project
-          disable: false
-          description: "local project image push/pull account (ci-daemon)"
-          permissions:
-            - kind: project
-              namespace: "{{ harbor_local_project_name }}"
-              access:
-                - { resource: repository, action: pull }
-                - { resource: repository, action: push }
-                - { resource: repository, action: list }
-                - { resource: artifact, action: create }
-                - { resource: artifact, action: read }
-                - { resource: artifact, action: list }
-                - { resource: tag, action: create }
-                - { resource: tag, action: list }
-        status_code: [201]
-      delegate_to: ansible_runner_host
-      no_log: true
-      register: harbor_local_robot_create
-      when: harbor_local_existing_robots.json | selectattr('name', 'equalto', 'robot$' + harbor_local_account) | list | length == 0
-
-    - name: '把 local-robot 的 id/臨時密碼存進本機檔案（root-only 可讀，跟 admin-bootstrap-password 同一個待遇）——openbao-install.yml 稍後讀這兩個檔案，呼叫 Harbor 的 robot secret 刷新 API 換成 OpenBao 自己生的正式值，換完會把這兩個檔案刪掉'
-      ansible.builtin.copy:
-        dest: "{{ harbor_secrets_dir }}/{{ item.name }}"
-        content: "{{ item.content }}"
-        owner: root
-        group: root
-        mode: "0600"
-      loop:
-        - { name: local-robot-id, content: "{{ harbor_local_robot_create.json.id }}" }
-        - { name: local-robot-bootstrap-secret, content: "{{ harbor_local_password }}" }
-      no_log: true
-      when: harbor_local_existing_robots.json | selectattr('name', 'equalto', 'robot$' + harbor_local_account) | list | length == 0
+    # 原本這裡有一整段「建立 local project + project-level robot 帳號」——
+    # 給之後自己 build 出來的 image push 進來存放用（ci-daemon 用）。已經
+    # 整段搬到 apply.sh 自己的流程裡（純 bash，直接 curl+jq 打 Harbor API，
+    # 不透過 Ansible/EE 容器，也不透過這支 playbook）：這件事本質上是跨
+    # Harbor/OpenBao 兩個服務的事，不管 install_harbor 是 true 還是 false
+    # 都要做，但這支 playbook 只有 install_harbor=true 才會被執行（見
+    # harbor.sh 的 harbor_install()），留在這裡的話外部既有 Harbor 的分支
+    # 永遠用不到，見 apply.sh「Harbor 帳密交給 OpenBao 管理」那一段的完整
+    # 說明。
 
     # ────────────────────────── 收尾 ──────────────────────────
 
@@ -632,9 +531,9 @@
       ansible.builtin.debug:
         msg:
           - "Harbor 已就緒：https://{{ harbor_hostname }}:{{ caddy_proxy_https_port }}（透過 caddy-proxy 連，不是 harbor_internal_http_port）"
-          - "admin 密碼：目前還是現場生成的臨時值，openbao-install.yml 裝起來之後會換成 OpenBao 管理的正式值，到時候向 OpenBao 要"
+          - "admin 密碼：目前還是現場生成的臨時值，apply.sh 呼叫完 openbao.sh 之後會立刻換成 OpenBao 管理的正式值，到時候向 OpenBao 要"
           - "robot 拉取帳號存在 {{ harbor_secrets_dir }}/robot-name、{{ harbor_secrets_dir }}/robot-secret（root-only 可讀）"
-          - "自製 image project：{{ harbor_local_project_name }}——帳號 robot${{ harbor_local_account }}，密碼同樣是現場生成的臨時值，openbao-install.yml 會換成正式值並存進 OpenBao"
+          - "local project robot 帳號（ci-daemon push 用）由 apply.sh 另外處理，密碼同樣交給 OpenBao 管理"
 
     # 只刪 harbor-install.yml 自己：harbor.sh 的 harbor_install() 用這個
     # 檔案還存不存在判斷「要不要重裝」——不存在就代表上一輪已經成功裝過，

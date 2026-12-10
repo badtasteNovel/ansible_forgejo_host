@@ -3,13 +3,16 @@
 # 表單分支，每台 VM 都裝。用 ansible-navigator 執行，跑在 VM 自己身上
 # （hosts: localhost, connection: local）。裝機順序排在 caddy-proxy 之後、
 # Forgejo 之前（見 apply.sh 的編排），完整理由見 var/openbao.yaml 開頭的
-# 說明——這支是這整個「帳密集中管理」改造的核心：把 OpenBao 本身架起來
-# （init/unseal/啟用 KV v2），Harbor 已經裝好的 admin/local-robot 密碼也在
-# 這裡完成從臨時值到正式值的交接。**這支刻意不幫 Forgejo/RustFS/ci-daemon
-# 預先生成任何密碼**——那幾個服務需要密碼時，自己呼叫通用的
-# /srv/scripts/encode/openbao.sh（見該腳本自己的說明），不是回頭改這支
-# 檔案；這支只處理「OpenBao 自己」跟「Harbor 的交接」這兩件事，不連帶
-# 知道任何其他服務的密碼需求。
+# 說明——這支只負責把 OpenBao 本身架起來（init/unseal/啟用 KV v2）跟種子
+# docker hub 這組複本，**不處理任何其他服務的密碼**，包括 Harbor 自己的
+# admin/local-robot 密碼交接：那件事本質上是跨 Harbor/OpenBao 兩個服務
+# 的事，不屬於「安裝 OpenBao」這個範疇，已經整段搬到 apply.sh 自己的流程
+# 裡（不是任何一支 playbook），apply.sh 呼叫完這支之後直接用 bash +
+# curl/encode.sh 處理，見 apply.sh「Harbor 帳密交給 OpenBao 管理」那一段
+# 的完整說明。**這支刻意不幫 Forgejo/RustFS/ci-daemon 預先生成任何
+# 密碼**——那幾個服務需要密碼時，自己呼叫通用的 /srv/scripts/encode/
+# openbao.sh（見該腳本自己的說明），不是回頭改這支檔案；這支到頭來只處理
+# 「OpenBao 自己」這一件事，不連帶知道任何其他服務的密碼需求。
 #
 # 全程以 openbao 這個 rootless 專屬系統使用者的身份跑 podman（容器逃逸
 # 拿不到主機 root，也跟其他五個服務彼此隔離），rootless 使用者設置那段
@@ -38,26 +41,6 @@
 # 上，不是 EE 容器裡），這支 playbook 到 OpenBao 自己的 API 一律是
 # delegate_to: ansible_runner_host 的 uri task（EE 容器自己的 network
 # namespace 連不到主機的 loopback，跟其他服務的健康檢查同一個理由）。
-#
-# **跟 Harbor 的雞生蛋問題**：Harbor 必須比這支更早裝（提供 image
-# pull-through cache），但它的 admin/local-robot 密碼現在要給 OpenBao
-# 管。解法見 var/openbao.yaml 開頭的完整說明——harbor-install.yml 自己先
-# 用臨時值把 Harbor 架起來，這支負責「生正式值 → 寫進 KV → 呼叫 Harbor
-# 的密碼變更/robot secret 刷新 API 把臨時值換掉 → 刪掉臨時值檔案」。只有
-# install_harbor=true（本機裝的 Harbor）才會做這整段——外部既有的 Harbor
-# 不是這個專案管理的範圍，它的帳密是 bootstrap-services 表單問出來的，
-# 跟這裡的生成/交接機制無關（apply.sh/openbao.sh 只傳 install_harbor 這
-# 一個布林值，不是帳密本身）。
-#
-# install_harbor 是 openbao.sh 用 --extra-vars 傳進來的，純布林值，跟這次
-# 的重構無關。harbor_internal_http_port 不再靠 openbao.sh 的 --extra-vars
-# 傳——var/harbor.yaml 現在直接把這個值寫成字面值（不再從根目錄 meta.json
-# 讀，那個機制已經整個拿掉了，見該檔案那一行自己的說明），原封不動複製
-# 進 /srv/ansible/var/harbor.yaml 之後，這支 playbook 的 vars_files 讀到
-# 的就已經是正確的數字，不需要任何額外的 override。install_harbor=false
-# 時這個值即使有真正的數字（var/harbor.yaml 本身不分 install_harbor 答案
-# 是什麼，永遠有這一行）也不會被用到——下面用到的地方都包在
-# when: install_harbor 底下，不會造成任何問題。
 #
 # X-Vault-Token 這個 header 名稱：OpenBao 是 HashiCorp Vault 的 fork，API
 # 相容，沿用同一個 header 名稱（沒有在這台機器上實際驗證過，待遇跟這個
@@ -152,24 +135,17 @@
     # 自己的說明。
     - /srv/ansible/var/openbao.yaml
     - /srv/ansible/var/images.yaml # openbao_image
-    - /srv/ansible/var/harbor.yaml # docker_account/docker_pat/harbor_local_account
+    - /srv/ansible/var/harbor.yaml # docker_account/docker_pat
     - /srv/ansible/var/rustfs.yaml # nas_host/nas_username/nas_password
 
   vars:
     openbao_addr: "http://127.0.0.1:{{ openbao_api_port }}"
-    harbor_secrets_dir: /srv/harbor/secrets # 跟 harbor-install.yml 自己宣告的同一個路徑，寫死常數——兩支是獨立的 playbook，沒有共用變數的機制，待遇跟 caddy-proxy_home 在 harbor-install.yml/caddy-proxy-install.yml 兩邊各自寫死同一個字串一樣
     # use_nas 不是機密（純粹一個布林值），不走 runtime.env/
     # environment-variables.pass 那套給真正帳密用的機制——debian.yml 把它
     # 寫進一份普通、誰都讀得到的 /srv/ansible/var/config.yaml（已經在這支
     # playbook 自己的 vars_files 掛的同一個 /srv/ansible/var/ 目錄底下，
     # 不需要再多一條掛載），這裡直接用 lookup('file', ...) | from_yaml 讀。
-    # harbor_internal_http_port 不需要再另外 override 了——var/harbor.yaml
-    # 現在直接把這個值寫成字面值（不再從根目錄 meta.json 讀），原封不動
-    # 複製進 /srv/ansible/var/harbor.yaml 之後，這支 playbook 的
-    # vars_files 讀到的就已經是正確的數字，見 var/harbor.yaml 那一行自己
-    # 的說明。
     use_nas: "{{ (lookup('file', '/srv/ansible/var/config.yaml') | from_yaml).use_nas }}"
-    harbor_api_base: "http://127.0.0.1:{{ harbor_internal_http_port }}/api/v2.0" # harbor_internal_http_port 現在無條件存在（見上面的說明），不需要 default('') 擋 undefined 了——install_harbor=false 時這個組出來的網址本身不會被用到（下面的 task 都包在 when: install_harbor 底下），但變數本身永遠有值
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────
@@ -420,148 +396,21 @@
       no_log: true
       when: use_nas | bool
 
-    # ────────────────────────── Harbor：admin 密碼交接（只有本機裝的 Harbor 才做） ──────────────────────────
-
-    - name: '查 Harbor admin 的臨時密碼檔案還在不在（已經交接過一次，這個檔案就會被下面的 task 刪掉——重跑這支 playbook 不會再做一次交接，OpenBao 的 KV 裡已經是正式值了）'
-      ansible.builtin.stat:
-        path: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
-      register: harbor_admin_bootstrap_stat
-      when: install_harbor | default(false) | bool
-
-    - name: '讀 Harbor admin 的臨時密碼'
-      ansible.builtin.slurp:
-        src: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
-      register: harbor_admin_bootstrap_file
-      no_log: true
-      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
-
-    - name: '生成 Harbor admin 的正式密碼'
-      ansible.builtin.set_fact:
-        harbor_admin_password_new: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
-      no_log: true
-      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
-
-    - name: '把 Harbor admin 正式密碼寫進 OpenBao'
-      ansible.builtin.uri:
-        url: "{{ openbao_addr }}/v1/secret/data/harbor/admin"
-        method: POST
-        headers:
-          X-Vault-Token: "{{ openbao_root_token }}"
-        body_format: json
-        body:
-          data:
-            username: admin
-            password: "{{ harbor_admin_password_new }}"
-        status_code: [200]
-      delegate_to: ansible_runner_host
-      no_log: true
-      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
-
-    - name: '呼叫 Harbor「修改自己密碼」API，把臨時值換成 OpenBao 剛生的正式值（admin 的使用者 id 固定是 1——Harbor 內建的本機 admin 帳號，不是我們自己建的）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/users/1/password"
-        method: PUT
-        url_username: admin
-        url_password: "{{ harbor_admin_bootstrap_file.content | b64decode }}"
-        force_basic_auth: true
-        body_format: json
-        body:
-          old_password: "{{ harbor_admin_bootstrap_file.content | b64decode }}"
-          new_password: "{{ harbor_admin_password_new }}"
-        status_code: [200]
-      delegate_to: ansible_runner_host
-      no_log: true
-      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
-
-    - name: '刪掉 Harbor admin 的臨時密碼檔案（交接完成，不留在磁碟上）'
-      ansible.builtin.file:
-        path: "{{ harbor_secrets_dir }}/admin-bootstrap-password"
-        state: absent
-      when: (install_harbor | default(false) | bool) and harbor_admin_bootstrap_stat.stat.exists
-
-    # ────────────────────────── Harbor：local-robot（push/pull）密碼交接 ──────────────────────────
-
-    - name: '查 Harbor local-robot 的 id/臨時密碼檔案還在不在'
-      ansible.builtin.stat:
-        path: "{{ harbor_secrets_dir }}/{{ item }}"
-      loop:
-        - local-robot-id
-        - local-robot-bootstrap-secret
-      register: harbor_local_robot_stat
-      when: install_harbor | default(false) | bool
-
-    - name: '讀 Harbor local-robot 的 id/臨時密碼'
-      ansible.builtin.slurp:
-        src: "{{ harbor_secrets_dir }}/{{ item }}"
-      loop:
-        - local-robot-id
-        - local-robot-bootstrap-secret
-      register: harbor_local_robot_file
-      no_log: true
-      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | selectattr('item', 'equalto', item) | map(attribute='stat.exists') | first)
-
-    - name: '解析 local-robot id/臨時密碼（slurp 用 loop 註冊，結果是一個 list，這裡拆成兩個獨立的 fact 方便後面引用）'
-      ansible.builtin.set_fact:
-        harbor_local_robot_id: "{{ (harbor_local_robot_file.results | selectattr('item', 'equalto', 'local-robot-id') | first).content | b64decode }}"
-        harbor_local_robot_bootstrap_secret: "{{ (harbor_local_robot_file.results | selectattr('item', 'equalto', 'local-robot-bootstrap-secret') | first).content | b64decode }}"
-      no_log: true
-      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
-
-    - name: '生成 local-robot 的正式密碼'
-      ansible.builtin.set_fact:
-        harbor_local_robot_secret_new: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
-      no_log: true
-      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
-
-    - name: '把 local-robot 正式密碼寫進 OpenBao（account 名稱是寫死常數，不是密碼，一起存方便之後 ci-daemon 一次讀到帳號+密碼）'
-      ansible.builtin.uri:
-        url: "{{ openbao_addr }}/v1/secret/data/harbor/local-robot"
-        method: POST
-        headers:
-          X-Vault-Token: "{{ openbao_root_token }}"
-        body_format: json
-        body:
-          data:
-            account: "robot${{ harbor_local_account }}"
-            secret: "{{ harbor_local_robot_secret_new }}"
-        status_code: [200]
-      delegate_to: ansible_runner_host
-      no_log: true
-      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
-
-    - name: '呼叫 Harbor「刷新 robot secret」API，把臨時值換成正式值（PATCH /robots/{robot_id}——用上面 Harbor admin 交接完成之後的正式密碼認證，不是臨時值；這個端點沒有在這台機器上實機驗證過，是讀 Harbor API 文件得到的假設，如果格式不對要回來查 Harbor 版本對應的 swagger）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/robots/{{ harbor_local_robot_id }}"
-        method: PATCH
-        url_username: admin
-        url_password: "{{ harbor_admin_password_new | default(omit) }}"
-        force_basic_auth: true
-        body_format: json
-        body:
-          secret: "{{ harbor_local_robot_secret_new }}"
-        status_code: [200]
-      delegate_to: ansible_runner_host
-      no_log: true
-      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
-
-    - name: '刪掉 Harbor local-robot 的 id/臨時密碼檔案（交接完成）'
-      ansible.builtin.file:
-        path: "{{ harbor_secrets_dir }}/{{ item }}"
-        state: absent
-      loop:
-        - local-robot-id
-        - local-robot-bootstrap-secret
-      when: (install_harbor | default(false) | bool) and (harbor_local_robot_stat.results | map(attribute='stat.exists') | list == [true, true])
-
-    # 這裡曾經有「幫 Forgejo/RustFS 預先生成 admin 密碼/access key 寫進
-    # KV」的邏輯——拿掉了，改成 /srv/scripts/encode/openbao.sh（新增的
-    # 通用腳本）這一支，forgejo-install.yml/rustfs-install.yml/
+    # Harbor admin/local-robot 密碼交接原本在這裡——已經整段搬到 apply.sh
+    # 自己的流程裡（不是任何一支 playbook）：這件事本質上是跨 Harbor/
+    # OpenBao 兩個服務的事，不屬於「安裝 OpenBao」這個範疇，留在這支
+    # playbook 裡等於讓它多扛一個跟自己職責無關的責任。apply.sh 在呼叫完
+    # 這支 playbook（也就是 OpenBao 真正裝好）之後，直接用 bash + curl/
+    # /srv/scripts/encode/openbao.sh 處理，見 apply.sh「Harbor 帳密交給
+    # OpenBao 管理」那一段的完整說明。
+    #
+    # 這裡也曾經有「幫 Forgejo/RustFS 預先生成 admin 密碼/access key 寫進
+    # KV」的邏輯——同樣拿掉了，改成 /srv/scripts/encode/openbao.sh（通用
+    # 腳本）這一支，forgejo-install.yml/rustfs-install.yml/
     # ci-daemon-install.yml 各自在需要的時候自己呼叫，要什麼就現場生什麼。
-    # 這支 playbook（openbao-install.yml）不該連帶知道「forgejo 需要
-    # admin 帳密」這種屬於別的服務的知識——以後每多一個新服務要用 OpenBao
-    # 存密碼，新服務自己呼叫那支腳本就好，不用回頭改這支檔案。Harbor 的
-    # admin/local-robot 交接留在這裡，是因為那是「接管一組已經在跑的臨時
-    # 值」，跟「生一組全新的」性質不同，見本檔案開頭的說明。
+    # 這支 playbook 不該連帶知道任何屬於別的服務的知識——以後每多一個新
+    # 服務要用 OpenBao 存密碼，新服務自己呼叫那支腳本就好，不用回頭改這支
+    # 檔案。
 
     # ────────────────────────── 收尾 ──────────────────────────
 

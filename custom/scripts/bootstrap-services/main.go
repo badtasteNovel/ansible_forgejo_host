@@ -60,13 +60,14 @@ import (
 // 兩件獨立的事）。
 
 type answers struct {
-	InstallHarbor   bool   `json:"install_harbor"`
-	HarborHostname  string `json:"harbor_hostname"`
-	HarborURL       string `json:"harbor_url"`
-	HarborIp        string `json:"harbor_ip"`
-	HarborUsername  string `json:"harbor_username"`
-	HarborPassword  string `json:"harbor_password"`
-	ForgejoHostname string `json:"forgejo_hostname"`
+	InstallHarbor          bool   `json:"install_harbor"`
+	HarborHostname         string `json:"harbor_hostname"`
+	HarborURL              string `json:"harbor_url"`
+	HarborIp               string `json:"harbor_ip"`
+	HarborUsername         string `json:"harbor_username"`
+	HarborPassword         string `json:"harbor_password"`
+	HarborLocalProjectName string `json:"harbor_local_project_name"`
+	ForgejoHostname        string `json:"forgejo_hostname"`
 	RustfsHostname  string `json:"rustfs_hostname"`
 	PersesHostname  string `json:"perses_hostname"`
 	DexHostname     string `json:"dex_hostname"`
@@ -243,6 +244,45 @@ func main() {
 			fmt.Fprintln(os.Stderr, "錯誤：外部 Harbor 的登入帳密沒填完整，不會做任何變更")
 			os.Exit(1)
 		}
+	}
+
+	// 不管本機裝還是接外部既有的，都要在 Harbor 上有一個「local」project +
+	// 一個 project-level robot 帳號給 ci-daemon push 自己 build 出來的
+	// image 用（見 harbor.sh 的 harbor_ensure_local_robot() 的說明）——
+	// 這個 project 名稱改成讓使用者自己填，不是自動幫忙帶 hostname 當尾碼
+	// 硬湊一個名字：接外部既有 Harbor 的情境下，這個名字可能同時被接到
+	// 同一個外部 Harbor 的其他 VM 用過，使用者自己決定要用什麼名字（看得
+	// 到完整情境，才知道該避開什麼），比程式自己猜一個合不合適的尾碼更
+	// 直接。預設值帶這台 VM 自己的 hostname（os.Hostname() 在 Stage 2
+	// 建置時已經寫成全域唯一的值，見 custom/scripts/vm-form/debian/
+	// main.go 的說明），大多數情況直接 Enter 接受就夠用；本機裝的分支
+	// 其實不會跟別的 VM 撞名（每台 VM 的 Harbor 都是自己獨立一份），但
+	// 這裡還是統一問同一題——這樣 harbor.sh 兩個分支都走同一套邏輯，不用
+	// 依 install_harbor 分支各算一套。
+	//
+	// 撞名的話 apply.sh 會直接 exit 1（見 harbor.sh 的說明），印出來的
+	// 錯誤訊息跟這支程式失敗時印的「用同一份 JSON 重跑 apply.sh」提示會
+	// 衝突——同一個名字重跑一定再撞一次，這種情況必須整支程式（不是
+	// apply.sh）重新跑一次，換一個沒人用過的名字，不能照失敗訊息裡印的
+	// 指令直接重送同一份 JSON。
+	hostname, _ := os.Hostname()
+	ans.HarborLocalProjectName = hostname
+
+	localProjectForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Harbor 上 ci-daemon push image 用的 local project 名稱").
+				Description("已經帶入這台 VM 的 hostname 當預設值，直接 Enter 接受就好，或自己改。如果這個名稱已經被用過（例如接到同一個外部 Harbor 的另一台 VM 已經用掉），apply.sh 會直接失敗並要求換一個名字重跑這支程式，不是單純重送同一份 JSON 給 apply.sh。").
+				Value(&ans.HarborLocalProjectName),
+		),
+	)
+	if err := localProjectForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(ans.HarborLocalProjectName) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 local project 名稱，不會做任何變更")
+		os.Exit(1)
 	}
 
 	// Forgejo 是強制功能，跟 caddy-proxy 一樣——不像 Harbor 要先判斷

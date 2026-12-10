@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -35,6 +37,36 @@ func main() {
 	var useNas bool
 	var nasPath string
 
+	// 使用者填的 vm_name 只是個友善標籤，真正往下游（hostname、
+	// custom/generated/<vm_name>/ 這些建置路徑、WireGuard 命名……全部
+	// 用這個值）傳的是加上這組隨機尾碼的版本——理由是外部既有 Harbor 的
+	// 情境下，可能有多台 VM 接到同一個外部 Harbor，這幾台各自要在那個
+	// Harbor 上建自己專屬的 local project robot 帳號（見 harbor.sh 的
+	// harbor_ensure_local_robot()），帳號名稱目前規劃直接帶 vm_name，如果
+	// 兩台 VM 不小心取了同名字（人為失誤，例如不同環境各自取了
+	// "debian-vm"），帳號會撞名、第二台永遠拿不到可用的 push 憑證（Harbor
+	// 的 robot secret 只在建立那一刻回傳一次，查不到既有的值）。從 vm_name
+	// 本身的源頭就保證全域唯一，不只是解這一個 Harbor 帳號命名的問題，連
+	// hostname/建置路徑等其他任何已經假設 vm_name 唯一的地方也一併受益。
+	//
+	// 用 crypto/rand 產生一段隨機十六進位尾碼，不是 github.com/google/uuid
+	// ——這個專案的 Go 小工具一向盡量不多拉依賴（這支程式原本只用
+	// charmbracelet/huh 一個套件），標準函式庫的 crypto/rand 就能產生夠用
+	// 的隨機性，不需要為了格式化成正式的 RFC 4122 UUID 字串額外引入一個
+	// 套件。4 bytes（8 個十六進位字元）在這個情境（同時存在的 VM 數量不
+	// 會多到需要真正的 128-bit UUID 碰撞率）已經足夠，不是故意縮短安全性。
+	//
+	// 只在程式一開始生成一次，不是每次 DescriptionFunc 被呼叫時重新生成
+	// ——DescriptionFunc 在使用者每次按鍵都可能被 huh 重新呼叫，尾碼要固定
+	// 不變，不然使用者會看到下面顯示的「真實 VM 名稱」每打一個字就換一個
+	// 尾碼，而且最終真正寫進 answers 的也必須是同一個值。
+	suffixBytes := make([]byte, 4)
+	if _, err := rand.Read(suffixBytes); err != nil {
+		fmt.Fprintf(os.Stderr, "錯誤：產生隨機 VM 名稱尾碼失敗：%v\n", err)
+		os.Exit(1)
+	}
+	vmNameSuffix := hex.EncodeToString(suffixBytes)
+
 	// NAS_PATH 選填：custom/.env 裡有填（非空字串）就直接用這個值，跳過
 	// 下面那一題互動輸入——跟 nas_host/nas_username/nas_password 三個值
 	// 本來就只能從 .env 讀、從來不問表單的待遇一致（見
@@ -48,7 +80,12 @@ func main() {
 
 	form := huh.NewForm(
 		huh.NewGroup(
-			huh.NewInput().Title("VM 名稱").Value(&vmName),
+			huh.NewInput().
+				Title("VM 名稱").
+				Value(&vmName).
+				DescriptionFunc(func() string {
+					return fmt.Sprintf("真實 VM 名稱（會自動帶上隨機尾碼，確保全域唯一）：%s-%s", vmName, vmNameSuffix)
+				}, &vmName),
 			// 用 Select 不用 Confirm——Confirm 的 Yes/No 兩個按鈕，目前選到
 			// 哪一個純粹只靠背景顏色反白區分，沒有任何文字符號，終端機
 			// 顏色顯示不出來（或者輸出被轉貼到別的地方、顏色跟著不見）
@@ -116,8 +153,12 @@ func main() {
 		nasPath = envNasPath
 	}
 
+	// 真正輸出的 vm_name 是帶尾碼的版本——見上面 vmNameSuffix 宣告處的
+	// 完整說明，下游一路都用這個值，不是使用者原始輸入的那個友善標籤。
+	realVMName := vmName + "-" + vmNameSuffix
+
 	answers := map[string]any{
-		"vm_name":       vmName,
+		"vm_name":       realVMName,
 		"is_basic_host": isBasicHost,
 		"use_nas":       useNas,
 		"nas_path":      nasPath,

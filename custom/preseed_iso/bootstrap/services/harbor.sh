@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # 處理 Harbor：本機裝一份，或接一個已經存在的外部 Harbor。INSTALL_HARBOR/
-# HARBOR_URL/HARBOR_USERNAME/HARBOR_PASSWORD 這四個環境變數由 apply.sh 設好
-# 才呼叫這支——這支不重新剖析表單 JSON，呼叫端已經做過這件事、也已經確認
-# 欄位填好了。
+# HARBOR_URL/HARBOR_USERNAME/HARBOR_PASSWORD/HARBOR_LOCAL_PROJECT_NAME 這五個
+# 環境變數由 apply.sh 設好才呼叫這支——這支不重新剖析表單 JSON，呼叫端已經
+# 做過這件事、也已經確認欄位填好了。
 #
 # apply.sh 是用 source（不是直接執行）讀這支，跟 source config.sh 同一個
 # 道理：source 進去只是「定義」harbor_install/harbor_finalize 這兩個函式，
@@ -40,6 +40,16 @@ source /srv/ansible/config.sh
 harbor_registry=""
 harbor_username=""
 harbor_password=""
+
+# 這組臨時值只活在這支腳本/apply.sh 這一個行程的記憶體裡，從頭到尾不
+# 落地任何檔案——harbor_install() 跑完之後直接留在 apply.sh 自己的變數
+# 空間裡（跟 harbor_registry 同一個模式），讓 apply.sh 自己在 openbao.sh
+# 跑完之後，直接拿這個值去跟 Harbor API 認證、换成 OpenBao 生成的正式值
+# （見 apply.sh 「Harbor 帳密交給 OpenBao 管理」那一段的完整說明——這整段
+# 故意不寫進任何 Ansible playbook，是跨 Harbor/OpenBao 兩個服務的事，不
+# 屬於任何一個服務自己的安裝範疇）。只有「這次真的新產生了這個臨時值」
+# 才會非空。
+harbor_admin_bootstrap_password=""
 
 # 獨立於 harbor_install() 的健康檢查——故意不跟「要不要重裝」那段判斷
 # 塞在一起：apply.sh 重跑時，如果 $HARBOR_PLAYBOOK 已經不存在（上次已經
@@ -95,15 +105,35 @@ harbor_install() {
     # （ansible-navigator.yml 的 volume-mounts 是共用設定，驗證的是清單裡
     # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
+    # harbor_port 不宣告成 local——apply.sh 在 openbao.sh 跑完之後要用這個
+    # 值組 Harbor API 的 base url（見 apply.sh「Harbor 帳密交給 OpenBao
+    # 管理」那一段的說明），跟 harbor_registry/harbor_username/harbor_password
+    # 同一個模式，留在呼叫端（apply.sh）的變數空間裡，不管 $HARBOR_PLAYBOOK
+    # 存不存在都要算這個值，所以放在 if/else 外面。
+    harbor_port=$(yq '.harbor_internal_http_port' /srv/ansible/var/harbor.yaml)
+
     if [ -f "$HARBOR_PLAYBOOK" ]; then
       echo "==> 開始在本機安裝 Harbor（ansible-navigator run harbor-install.yml）..."
 
-      # --extra-vars 把表單填的 harbor_hostname 傳進去——harbor-install.yml
-      # 開頭會用這個值 render harbor.yml 這個樣板，裝機前已經不會再渲染這個
-      # 檔案了（見 control-panel/debian/debian.yml 的說明），這個值只能從
-      # 這裡傳進去，沒有別的管道。harbor.caddy 不在這支裡渲染，見下面統一
-      # 呼叫 harbor-reverse-proxy.yml 那一段的說明。
-      run_navigator "$HARBOR_PLAYBOOK" --extra-vars "harbor_hostname=$HARBOR_HOSTNAME"
+      # 臨時 admin 密碼改成在這裡用 openssl 現場生成（取代原本 Ansible 的
+      # lookup('ansible.builtin.password', ...)），用 --extra-vars 傳進
+      # harbor-install.yml——這支 bash 自己生成、自己持有這個值，才能在
+      # apply.sh 呼叫完 openbao.sh 之後直接拿去跟 Harbor API 認證、换成
+      # OpenBao 生成的正式值，全程不落地任何檔案，見本檔案開頭跟
+      # harbor_admin_bootstrap_password 宣告處的完整說明。只在「真的要
+      # 重裝」這個分支生成——如果是下面 else 的跳過重裝分支，代表上一輪
+      # 已經成功裝過，Harbor 真實的 admin 密碼早就不是這裡能現場生成的
+      # 任何值了（已經被 apply.sh 换成正式值，或者還在等那一步完成），
+      # 這裡沒有能力、也不應該再假設一個值。
+      harbor_admin_bootstrap_password=$(openssl rand -base64 24)
+
+      # --extra-vars 把表單填的 harbor_hostname + 上面生成的臨時 admin
+      # 密碼傳進去——harbor-install.yml 開頭會用 harbor_hostname render
+      # harbor.yml 這個樣板，裝機前已經不會再渲染這個檔案了（見
+      # control-panel/debian/debian.yml 的說明），這兩個值只能從這裡傳
+      # 進去，沒有別的管道。harbor.caddy 不在這支裡渲染，見下面統一呼叫
+      # harbor-reverse-proxy.yml 那一段的說明。
+      run_navigator "$HARBOR_PLAYBOOK" --extra-vars "harbor_hostname=$HARBOR_HOSTNAME" --extra-vars "harbor_admin_password=$harbor_admin_bootstrap_password"
     else
       # $HARBOR_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——不
       # 存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。
@@ -114,15 +144,6 @@ harbor_install() {
       echo "==> $HARBOR_PLAYBOOK 已經不存在（上次已經成功裝過 Harbor），跳過重裝..."
     fi
 
-    # harbor_internal_http_port 這個值從 /srv/ansible/var/harbor.yaml
-    # 讀——原封不動複製自 playbook/control-panel/debian/var/harbor.yaml，
-    # 裡面現在直接寫死這個數字（不再從根目錄 meta.json 讀，那個機制已經
-    # 整個拿掉了），不是機密，直接用這個專案已經在用的 yq 讀（跟 forgejo.sh
-    # 讀 forgejo_image 同一招）。純粹是組網址要用的區域變數，不像
-    # harbor_registry/harbor_username/harbor_password 那樣需要留給呼叫端
-    # 看到，宣告成 local。
-    local harbor_port
-    harbor_port=$(yq '.harbor_internal_http_port' /srv/ansible/var/harbor.yaml)
     harbor_healthcheck "http://127.0.0.1:${harbor_port}"
 
     # HARBOR_HOSTNAME 是 bootstrap-services 表單問出來的，由 apply.sh 設成
