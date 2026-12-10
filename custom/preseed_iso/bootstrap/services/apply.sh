@@ -150,40 +150,58 @@ harbor_finalize
 # 是不同情境（那是給非 root 使用者的 delegate_to 呼叫用的）。
 ENCODE_OPENBAO=/srv/scripts/encode/openbao.sh
 
-if [ "$INSTALL_HARBOR" = "true" ]; then
-  harbor_api_base="http://127.0.0.1:${harbor_port}/api/v2.0"
-  harbor_api_user="admin"
-  harbor_api_pass="$harbor_admin_bootstrap_password"
+# 先查 secret/harbor/local-robot 是否已經存在——這是比「每個子步驟各自
+# 判斷」更可靠的「這整段流程是否已經做完」依據。實機撞過的真正問題：
+# 本機裝分支重跑時，$harbor_admin_bootstrap_password 是空的（Harbor 早就
+# 裝過），所以改向 OpenBao 要現有的正式密碼來用——這組密碼拿去authenticate
+# 沒問題，但如果 project 存在、robot 不存在（例如上一輪執行到一半被中斷），
+# 下面 ci-daemon 那段會直接 exit 1，導致整支 apply.sh 從此無法重跑：不管
+# 重跑幾次，都會在同一個地方卡住，因為「project 已存在、robot 不存在」這
+# 個狀態本身不會自己消失。加這一層查詢之後，只要 secret/harbor/local-robot
+# 已經確實存在（代表上一輪真的完整跑完這整段——admin 密碼交接 + robot
+# 建立都做完了），整段直接跳過，不會再去動 admin 密碼、也不會再嘗試建立
+# robot；只有在這個 secret 真的還不存在時，才會進到下面的邏輯。
+openbao_root_token=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
+harbor_local_robot_registered=$(curl -fsS -H "X-Vault-Token: ${openbao_root_token}" "http://127.0.0.1:${OPENBAO_API_PORT}/v1/secret/data/harbor/local-robot" 2>/dev/null) || true
 
-  # $harbor_admin_bootstrap_password 只有「這次真的新裝了 Harbor」才非空
-  # ——如果是重跑、Harbor 早就裝過，這裡沒有能力（也不該假設）知道目前
-  # 真正的 admin 密碼是什麼，整段跳過；上一輪成功執行時這段已經做過一次
-  # 了，OpenBao 裡已經是正式值，不需要再做。
-  if [ -n "$harbor_api_pass" ]; then
-    echo "==> 把 Harbor admin 密碼換成 OpenBao 管理的正式值..." >&2
-    harbor_admin_password_real=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/admin username=admin password=generate | jq -r '.password')
-    curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X PUT "${harbor_api_base}/users/1/password" \
-      -H 'Content-Type: application/json' \
-      -d "{\"old_password\":\"${harbor_api_pass}\",\"new_password\":\"${harbor_admin_password_real}\"}" >/dev/null
-
-    # 换完之後，接下來所有呼叫都要改用正式值認證——舊的臨時值這個時間點
-    # 已經失效，Harbor 不會再接受它。
-    harbor_api_pass="$harbor_admin_password_real"
-  else
-    echo "==> Harbor admin 密碼這次沒有新的臨時值（重跑、Harbor 早就裝過），跳過換密碼這一步..." >&2
-    # 沒有臨時值，但下面「ci-daemon push 帳號」那一段還是需要一組能認證
-    # 的 admin 密碼——這個時間點 OpenBao 裡已經是正式值了（上一輪成功
-    # 執行過），直接問 OpenBao 要現有的值就有（encode.sh 本身是「不存在
-    # 才生成，已存在就直接回傳現有值」，不會因為再呼叫一次而换掉）。
-    harbor_api_pass=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/admin username=admin password=generate | jq -r '.password')
-  fi
+if [ -n "$harbor_local_robot_registered" ]; then
+  echo "==> secret/harbor/local-robot 已經存在，Harbor 帳密已經交給 OpenBao 管理過了，跳過整段（不重新换 admin 密碼、不重新建立 robot）..." >&2
 else
-  harbor_api_base="https://${harbor_registry}/api/v2.0"
-  harbor_api_user="$HARBOR_USERNAME"
-  harbor_api_pass="$HARBOR_PASSWORD"
-fi
+  if [ "$INSTALL_HARBOR" = "true" ]; then
+    harbor_api_base="http://127.0.0.1:${harbor_port}/api/v2.0"
+    harbor_api_user="admin"
+    harbor_api_pass="$harbor_admin_bootstrap_password"
 
-# ────────────────────────── ci-daemon push 帳號：建立 + 交給 OpenBao ──────────────────────────
+    # $harbor_admin_bootstrap_password 只有「這次真的新裝了 Harbor」才非空
+    # ——如果是重跑、Harbor 早就裝過，這裡沒有能力（也不該假設）知道目前
+    # 真正的 admin 密碼是什麼；上面已經先排除過「secret/harbor/local-robot
+    # 已存在」這個「整段早就做完」的情況，這裡會走到 else 分支，通常只發生
+    # 在「admin 密碼已經交接過，但 robot 還沒建好就中斷」這種窄窗口。
+    if [ -n "$harbor_api_pass" ]; then
+      echo "==> 把 Harbor admin 密碼換成 OpenBao 管理的正式值..." >&2
+      harbor_admin_password_real=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/admin username=admin password=generate | jq -r '.password')
+      curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X PUT "${harbor_api_base}/users/1/password" \
+        -H 'Content-Type: application/json' \
+        -d "{\"old_password\":\"${harbor_api_pass}\",\"new_password\":\"${harbor_admin_password_real}\"}" >/dev/null
+
+      # 换完之後，接下來所有呼叫都要改用正式值認證——舊的臨時值這個時間點
+      # 已經失效，Harbor 不會再接受它。
+      harbor_api_pass="$harbor_admin_password_real"
+    else
+      echo "==> Harbor admin 密碼這次沒有新的臨時值（重跑、admin 密碼早就交接過），改向 OpenBao 要現有的正式值..." >&2
+      # 沒有臨時值，但下面「ci-daemon push 帳號」那一段還是需要一組能認證
+      # 的 admin 密碼——這個時間點 OpenBao 裡已經是正式值了（上一輪成功
+      # 執行過），直接問 OpenBao 要現有的值就有（encode.sh 本身是「不存在
+      # 才生成，已存在就直接回傳現有值」，不會因為再呼叫一次而换掉）。
+      harbor_api_pass=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/admin username=admin password=generate | jq -r '.password')
+    fi
+  else
+    harbor_api_base="https://${harbor_registry}/api/v2.0"
+    harbor_api_user="$HARBOR_USERNAME"
+    harbor_api_pass="$HARBOR_PASSWORD"
+  fi
+
+  # ────────────────────────── ci-daemon push 帳號：建立 + 交給 OpenBao ──────────────────────────
 # project（$HARBOR_LOCAL_PROJECT_NAME，bootstrap-services 表單問出來的）
 # 是使用者自己填的名稱，不是自動湊的尾碼——外部既有 Harbor 可能同時被
 # 多台 VM 接上，使用者自己決定要用的名字，比程式自動湊一個合不合適的
