@@ -164,16 +164,15 @@ harbor_install() {
     harbor_healthcheck "https://${harbor_registry}"
   fi
 
-  # harbor_registry/INSTALL_HARBOR 到這裡已經確定（本機裝或外部既有，兩
-  # 條分支都設好了）——持久化成一份獨立檔案，不是只留在這個函式呼叫鏈的
-  # 變數/環境空間裡：k3s-install.yml 是完全獨立的另一個行程（操作者另外
-  # 手動跑 k3s-install.sh，不在 apply.sh 這條鏈裡），沒有任何管道拿得到。
-  # DNS/harbor_hostname 的 /etc/hosts 項目不是這個問題的答案——那只解決
-  # 「這個字串連不連得到」，答案不了「這個字串本身是什麼」，見 config.sh
-  # 裡 HARBOR_REGISTRY_LOCATION_PATH 自己的完整說明。不是密碼，
+  # harbor_registry 到這裡已經確定（本機裝或外部既有，兩條分支都設好
+  # 了）——持久化成一份獨立檔案，不是只留在這個函式呼叫鏈的變數空間裡：
+  # k3s-install.yml 是完全獨立的另一個行程（操作者另外手動跑
+  # k3s-install.sh，不在 apply.sh 這條鏈裡），沒有任何管道拿得到這個 bash
+  # 變數。DNS/harbor_hostname 的 /etc/hosts 項目不是這個問題的答案——那
+  # 只解決「這個字串連不連得到」，答案不了「這個字串本身是什麼」，見
+  # config.sh 裡 HARBOR_REGISTRY_LOCATION_PATH 自己的完整說明。不是密碼，
   # root:root 0644 即可。
-  jq -n --arg registry "$harbor_registry" --arg install_harbor "$INSTALL_HARBOR" \
-    '{registry: $registry, install_harbor: $install_harbor}' >"$HARBOR_REGISTRY_LOCATION_PATH"
+  printf '%s' "$harbor_registry" >"$HARBOR_REGISTRY_LOCATION_PATH"
   chown root:root "$HARBOR_REGISTRY_LOCATION_PATH"
   chmod 644 "$HARBOR_REGISTRY_LOCATION_PATH"
 
