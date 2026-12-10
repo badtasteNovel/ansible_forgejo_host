@@ -95,6 +95,7 @@
     - /srv/ansible/var/prometheus.yaml # prometheus_port
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
     - /srv/ansible/var/harbor.yaml # vm_harbor_mount_path——只在 install_harbor=true 時渲染 harbor.yaml 這個 dashboard 才用得到，但這份檔案本身是無條件複製進來的永久共用基礎設施（跟 harbor-install.yml 自己載入它同一個道理），不需要額外用 when 包住這個 vars_files 項目
+    - /srv/ansible/var/rustfs.yaml # vm_rustfs_storage_mount_path——RustFS 跟 caddy-proxy/WireGuard 同一層級，是強制安裝的服務，不像 Harbor 那樣有 install_harbor 這種「本機裝還是接外部既有的」分支，所以下面渲染 provisioning/rustfs.yaml 這個 dashboard 不需要任何 when 條件，永遠會寫
 
   # install_harbor 這個變數（下面「渲染 provisioning/harbor.yaml」那個 task
   # 的 when 條件）沒有在這裡給預設值，是 perses.sh 用 --extra-vars 傳進來
@@ -225,22 +226,20 @@
               name: "主機資源"
             duration: 1h
             variables:
-              - kind: ListVariable
-                spec:
-                  name: node
-                  display:
-                    name: "主機"
-                  allowAllValue: false
-                  allowMultiple: false
-                  plugin:
-                    kind: PrometheusLabelValuesVariable
-                    spec:
-                      labelName: nodename
-                      matchers:
-                        - node_uname_info
-                      datasource:
-                        kind: PrometheusDatasource
-                        name: prometheus
+              # 原本這裡還有一個 node（主機）變數，用 node_uname_info 的
+              # nodename 標籤當選項，給下面每個查詢加 {nodename="$node"}
+              # 篩選條件——這是從 k3s 版 chart 原樣翻譯過來的，但那個 chart
+              # 跑在真正的 K8s 叢集，Prometheus 的 relabel_config 會把
+              # nodename 這個標籤「加」到每一個 node_exporter 指標上（讓
+              # 任何指標都能依節點篩選）；這台 VM 是純 podman 跑
+              # node_exporter，沒有任何 relabel 機制，nodename 這個標籤
+              # 只存在於 node_uname_info 這一個指標本身，其他指標（CPU/
+              # 記憶體/磁碟/網路……）完全沒有這個標籤。結果是「主機」這個
+              # 下拉選單選得出值，但下面每個查詢用 {nodename="$node"} 篩選
+              # 任何其他指標，永遠比對不到任何 series——這台 VM 從頭到尾
+              # 本來就只有一個節點，不需要靠這個標籤篩選，已經整個拿掉
+              # （連同下面每個查詢裡的 {nodename="$node"}/by (nodename)/
+              # seriesNameFormat 的 {{nodename}}，一起清掉）。
               - kind: ListVariable
                 spec:
                   name: mountpoint
@@ -253,7 +252,7 @@
                     spec:
                       labelName: mountpoint
                       matchers:
-                        - 'node_filesystem_size_bytes{nodename="$node", fstype=~"ext4|xfs|btrfs|vfat"}'
+                        - 'node_filesystem_size_bytes{fstype=~"ext4|xfs|btrfs|vfat"}'
                       datasource:
                         kind: PrometheusDatasource
                         name: prometheus
@@ -276,8 +275,8 @@
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
-                            query: 100 - (avg by (nodename) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
-                            seriesNameFormat: '{{ "{{nodename}}" }}'
+                            query: 100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
+                            seriesNameFormat: "CPU"
               memoryPanel:
                 kind: Panel
                 spec:
@@ -297,7 +296,7 @@
                           kind: PrometheusTimeSeriesQuery
                           spec:
                             query: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100
-                            seriesNameFormat: '{{ "{{nodename}}" }}'
+                            seriesNameFormat: "記憶體"
               diskPanel:
                 kind: Panel
                 spec:
@@ -316,7 +315,7 @@
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
-                            query: 100 - (node_filesystem_avail_bytes{nodename="$node", mountpoint="$mountpoint"} / node_filesystem_size_bytes{nodename="$node", mountpoint="$mountpoint"} * 100)
+                            query: 100 - (node_filesystem_avail_bytes{mountpoint="$mountpoint"} / node_filesystem_size_bytes{mountpoint="$mountpoint"} * 100)
                             seriesNameFormat: "$mountpoint"
               loadPanel:
                 kind: Panel
@@ -337,21 +336,21 @@
                           kind: PrometheusTimeSeriesQuery
                           spec:
                             query: node_load1
-                            seriesNameFormat: '{{ "{{nodename}}" }} - 1m'
+                            seriesNameFormat: "1m"
                     - kind: TimeSeriesQuery
                       spec:
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
                             query: node_load5
-                            seriesNameFormat: '{{ "{{nodename}}" }} - 5m'
+                            seriesNameFormat: "5m"
                     - kind: TimeSeriesQuery
                       spec:
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
                             query: node_load15
-                            seriesNameFormat: '{{ "{{nodename}}" }} - 15m'
+                            seriesNameFormat: "15m"
               diskIOPanel:
                 kind: Panel
                 spec:
@@ -374,15 +373,25 @@
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
-                            query: sum by (nodename) (rate(node_disk_read_bytes_total{device=~"sd[a-z]$"}[5m]))
-                            seriesNameFormat: '{{ "{{nodename}}" }} 讀取'
+                            # device=~"sd[a-z]$" 原樣沿用 k3s 版 chart 的
+                            # regex，只假設了 SCSI/SATA 命名（sdX）——這台
+                            # VM（day0/day1 的 QEMU 建置、task range:build）
+                            # 磁碟是 virtio，裝置名稱是 vdX，這個 regex 一個
+                            # 都比對不到；production 轉成 vmdk、掛上 ESXi
+                            # 的 pvscsi 控制器之後才會真的變成 sdX（見
+                            # day0-preseed.cfg.j2 開頭「目標裝置是 /dev/vda，
+                            # 不是 /dev/sda」那段的完整說明）——兩種環境
+                            # 命名不一樣，改成同時比對 vd/sd 兩種前綴，兩邊
+                            # 都能正確量到。
+                            query: sum(rate(node_disk_read_bytes_total{device=~"(vd|sd)[a-z]$"}[5m]))
+                            seriesNameFormat: "讀取"
                     - kind: TimeSeriesQuery
                       spec:
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
-                            query: sum by (nodename) (rate(node_disk_written_bytes_total{device=~"sd[a-z]$"}[5m]))
-                            seriesNameFormat: '{{ "{{nodename}}" }} 寫入'
+                            query: sum(rate(node_disk_written_bytes_total{device=~"(vd|sd)[a-z]$"}[5m]))
+                            seriesNameFormat: "寫入"
               networkPanel:
                 kind: Panel
                 spec:
@@ -405,15 +414,15 @@
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
-                            query: sum by (nodename) (rate(node_network_receive_bytes_total{device!="lo"}[5m]))
-                            seriesNameFormat: '{{ "{{nodename}}" }} 下載'
+                            query: sum(rate(node_network_receive_bytes_total{device!="lo"}[5m]))
+                            seriesNameFormat: "下載"
                     - kind: TimeSeriesQuery
                       spec:
                         plugin:
                           kind: PrometheusTimeSeriesQuery
                           spec:
-                            query: sum by (nodename) (rate(node_network_transmit_bytes_total{device!="lo"}[5m]))
-                            seriesNameFormat: '{{ "{{nodename}}" }} 上傳'
+                            query: sum(rate(node_network_transmit_bytes_total{device!="lo"}[5m]))
+                            seriesNameFormat: "上傳"
             layouts:
               - kind: Grid
                 spec:
@@ -685,6 +694,277 @@
                       content:
                         $ref: "#/spec/panels/inodePanel"
       when: install_harbor | bool
+
+    - name: '寫 provisioning/rustfs.yaml（RustFS dashboard——無條件寫，RustFS 跟 caddy-proxy/WireGuard 同一層級，沒有 install_harbor 那種分支；磁碟用量那六個面板直接照抄 harbor.yaml 同一套 node_filesystem_* 查詢，換成量測 vm_rustfs_storage_mount_path 這顆分割區；另外加兩個 Harbor dashboard 沒有的面板——bucket 數量（rustfs_bucket_total，otel-collector-install.yml 裝的 rustfs-bucket-exporter 本身吐出來的指標）跟 RustFS 自己回報的容量（rustfs_capacity_current_bytes，RustFS 透過 RUSTFS_OBS_ENDPOINT 直接 OTLP push 給 otel-collector、otel-collector 再轉成 Prometheus 格式，跟 bucket 數量是兩條完全獨立的資料路徑，一個是 polling、一個是 push，互為備援——如果 rustfs-bucket-exporter 的 admin API 認證真的像 CLAUDE.md 自己說的「指令語法沒有實機驗證過」那樣失效，至少還有這個 push 來源能看出 RustFS 本身有沒有活著、容量大概多少，不會兩個面板同時死掉；rustfs_bucket_total 這個數字本身如果顯示 0，不代表這個 dashboard 本身壞了，是那支 exporter 自己的 admin API 呼叫可能沒成功，見該檔案自己的說明）'
+      ansible.builtin.copy:
+        dest: "{{ perses_provisioning_dir }}/rustfs.yaml"
+        owner: "{{ perses_user }}"
+        group: "{{ perses_user }}"
+        mode: "0644"
+        content: |
+          kind: Dashboard
+          metadata:
+            name: rustfs
+            project: standalone
+          spec:
+            display:
+              name: "物件儲存 (RustFS)"
+            duration: 1w
+            variables: []
+            panels:
+              usedPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "已用空間"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_size_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"} - node_filesystem_avail_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}
+                            seriesNameFormat: "已用"
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_size_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}
+                            seriesNameFormat: "分割區容量"
+              usagePctPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "使用率 (%)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: (1 - node_filesystem_avail_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"} / node_filesystem_size_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}) * 100
+                            seriesNameFormat: "{{ vm_rustfs_storage_mount_path }}"
+              freePanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "剩餘空間"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_avail_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}
+                            seriesNameFormat: "可用"
+              growthPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "每日增長量（近 24h delta）"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: 0 - delta(node_filesystem_avail_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}[24h])
+                            seriesNameFormat: "24h 增長"
+              daysToFullPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "寫滿預估（天）"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: node_filesystem_avail_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"} / clamp_min(0 - deriv(node_filesystem_avail_bytes{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}[6h]), 1) / 86400
+                            seriesNameFormat: "預估天數"
+              inodePanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "inode 使用率 (%)"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: (1 - node_filesystem_files_free{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"} / node_filesystem_files{mountpoint="{{ vm_rustfs_storage_mount_path }}", fstype=~"ext4|xfs|btrfs"}) * 100
+                            seriesNameFormat: "{{ vm_rustfs_storage_mount_path }}"
+              bucketCountPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "Bucket 數量"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: rustfs_bucket_total
+                            seriesNameFormat: "bucket 數"
+              reportedCapacityPanel:
+                kind: Panel
+                spec:
+                  display:
+                    name: "RustFS 自己回報的容量（OTLP push）"
+                  plugin:
+                    kind: TimeSeriesChart
+                    spec:
+                      yAxis:
+                        format:
+                          unit: decbytes
+                          shortValues: true
+                      visual:
+                        lineWidth: 2
+                        palette:
+                          mode: categorical
+                  queries:
+                    - kind: TimeSeriesQuery
+                      spec:
+                        plugin:
+                          kind: PrometheusTimeSeriesQuery
+                          spec:
+                            query: rustfs_capacity_current_bytes
+                            seriesNameFormat: "容量"
+            layouts:
+              - kind: Grid
+                spec:
+                  display:
+                    title: "儲存用量"
+                    collapse:
+                      open: true
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 12
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/usedPanel"
+                    - x: 12
+                      y: 0
+                      width: 6
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/usagePctPanel"
+                    - x: 18
+                      y: 0
+                      width: 6
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/freePanel"
+              - kind: Grid
+                spec:
+                  display:
+                    title: "趨勢 / 健康"
+                    collapse:
+                      open: false
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/growthPanel"
+                    - x: 8
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/daysToFullPanel"
+                    - x: 16
+                      y: 0
+                      width: 8
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/inodePanel"
+              - kind: Grid
+                spec:
+                  display:
+                    title: "Bucket / 回報容量"
+                    collapse:
+                      open: false
+                  items:
+                    - x: 0
+                      y: 0
+                      width: 12
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/bucketCountPanel"
+                    - x: 12
+                      y: 0
+                      width: 12
+                      height: 6
+                      content:
+                        $ref: "#/spec/panels/reportedCapacityPanel"
 
     # provisioning 資料夾原本這裡還有一個「額外加 o+x」的任務，想靠權限位元
     # 迴避猜 UID——已經證實這招沒用（見上面 Quadlet UserNS= 那行自己的

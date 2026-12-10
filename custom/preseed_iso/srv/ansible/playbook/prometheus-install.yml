@@ -24,12 +24,28 @@
 # pasta 之後，不再掛在那個預設 bridge 上，node-exporter 也跟著改成
 # PublishPort 到 127.0.0.1、用同一招 -T 轉送摸過去，不再靠容器名稱解析。
 #
-# node-exporter 唯讀掛 /proc、/sys（官方文件建議的最小權限容器化部署方式，
-# 不需要 --pid=host/--privileged），用 --path.procfs/--path.sysfs 告訴它
-# 這兩個掛載點掛在哪裡（不是容器原生的 /proc、/sys，避免跟容器自己的
-# /proc 混淆、量到的是容器自己而不是主機的數據）。沒有掛 rootfs（/:/rootfs:ro）
-# ——這一輪只需要 CPU/記憶體/磁碟/負載/網路這幾類指標，都不需要
-# --path.rootfs，等以後真的需要更細的 filesystem collector 再補。
+# node-exporter 唯讀掛 /proc、/sys、/（官方文件建議的最小權限容器化部署
+# 方式，不需要 --pid=host/--privileged），用 --path.procfs/--path.sysfs/
+# --path.rootfs 告訴它這三個掛載點掛在哪裡（不是容器原生的 /proc、/sys、
+# /，避免跟容器自己的混淆、量到的是容器自己而不是主機的數據）。
+#
+# **原本這裡沒有掛 rootfs，實機裝起來才發現是個真的 bug**：當時的理由是
+# 「這一輪只需要 CPU/記憶體/磁碟/負載/網路這幾類指標，都不需要
+# --path.rootfs」——這句話把 node_disk_*（I/O 速率，來自
+# /proc/diskstats，透過 /host/proc 就讀得到，真的不需要 rootfs）跟
+# node_filesystem_*（容量/已用/剩餘，filesystem collector 要對發現的每個
+# mountpoint 真的呼叫 statfs()，而且是在容器自己的 mount namespace 裡呼叫
+# ——沒有 --path.rootfs 指向一個真的看得到主機完整檔案系統的路徑，
+# statfs() 對到的是容器自己內部那個路徑，不是主機上同名的路徑）搞混了。
+# 症狀：Perses 的 node-resources/harbor 兩個 dashboard 幾乎全部 no
+# data——CPU/memory/load/network 那些面板正常（純粹讀 /proc，沒受影響），
+# 但所有磁碟容量相關的面板（包含 Harbor 專屬分割區的整張 dashboard）全部
+# 空的；實測 node_filesystem_size_bytes 回來的 mountpoint 只有
+# /home、/、/run、/tmp 這幾個，{{ vm_harbor_mount_path }}（真正的 /var/lib/harbor
+# 掛載點）完全不在裡面——因為容器自己內部恰好也有同名的 /home/tmp/run
+# 這幾個路徑（每個容器天生就有），node_exporter 量到的其實是這些巧合同名
+# 的容器內部路徑，跟主機真正的磁碟完全無關。補上 -v /:/host/root:ro,rslave
+# + --path.rootfs=/host/root 之後才是量測主機真正的檔案系統。
 #
 # Prometheus 官方 image（prom/prometheus）Dockerfile 直接 USER nobody（容器
 # 啟動時就是這個身份，不是像 OpenBao 的 image 那樣入口腳本內部才二次
@@ -178,7 +194,8 @@
           PublishPort=127.0.0.1:{{ node_exporter_port }}:{{ node_exporter_port }}
           Volume=/proc:/host/proc:ro
           Volume=/sys:/host/sys:ro
-          Exec=--path.procfs=/host/proc --path.sysfs=/host/sys --web.listen-address=0.0.0.0:{{ node_exporter_port }}
+          Volume=/:/host/root:ro,rslave
+          Exec=--path.procfs=/host/proc --path.sysfs=/host/sys --path.rootfs=/host/root --web.listen-address=0.0.0.0:{{ node_exporter_port }}
 
           [Service]
           Restart=on-failure
