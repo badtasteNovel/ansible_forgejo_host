@@ -719,6 +719,7 @@
           [Container]
           ContainerName=perses
           Image={{ perses_image }}
+          {% raw %}
           # persesdev/perses 官方 image 內部固定用 distroless 的 nonroot
           # 慣例 UID 65532 跑（podman image inspect --format '{{.Config.User}}'
           # 實測確認過，不是猜的——這份檔案原本的設計是靠「把 provisioning
@@ -729,6 +730,7 @@
           # 載入空的、而且完全不報錯（podman logs 整段是空的）。跟
           # dex-install.yml/rustfs-install.yml 同一招，直接指定成跟 image
           # 內建帳號一樣的 65532:65532，不再靠猜權限位。
+          {% endraw %}
           UserNS=keep-id:uid=65532,gid=65532
           Network=pasta:-T,{{ prometheus_port }}
           PublishPort=127.0.0.1:{{ perses_port }}:8080
