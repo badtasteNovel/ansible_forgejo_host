@@ -125,7 +125,7 @@
 
     # ────────────────────────── 渲染 provisioning 資源檔 ──────────────────────────
 
-    - name: '寫 config.yaml（database.file + provisioning.folders）'
+    - name: '寫 config.yaml（database.file + provisioning.folders + datasource.proxy.allowed_networks）'
       ansible.builtin.copy:
         dest: "{{ perses_home }}/config.yaml"
         owner: "{{ perses_user }}"
@@ -140,6 +140,27 @@
             folders:
               - /perses/provisioning
             interval: 1h
+          # Perses 內建 SSRF 防護：HTTPProxy 型別的 datasource 預設會擋掉
+          # 127.0.0.0/8（loopback）/224.0.0.0/4（multicast）/240.0.0.0/4
+          # （reserved）這三段網路，不管是哪裡觸發的（provisioning 檔案
+          # 現場讀取，或是之後真的有人用瀏覽器開 dashboard 查資料）。這台
+          # VM 的 Prometheus 就是跑在同一台機器的 127.0.0.1:9090，provisioning/
+          # datasource.yaml 的 proxy.spec.url 一定會踩到這個預設擋
+          # ——而且完全不報任何錯誤或警告（podman logs 整段是空的），
+          # provisioning/project.yaml 自己會成功建立，但 datasource.yaml
+          # 靜默失敗，造成 project 存在卻沒有 datasource，dashboard 打開
+          # 後端一律回「No datasource found for kind 'PrometheusDatasource'
+          # and name 'undefined'」，從瀏覽器完全看不出真正原因，是直接
+          # 對 API 現場 POST 同一份 datasource 才挖出真正的錯誤訊息
+          # （用 podman run --rm --entrypoint id/python3 從 image 本身的
+          # Go 二進位檔字串裡找到 datasource.proxy.allowed_networks 這個
+          # 設定鍵，確認 schema 存在、不是猜的）。這裡明確把 127.0.0.0/8
+          # 加回允許清單，不動 multicast/reserved 兩段（這台 VM 從來不會
+          # 真的需要代理到那兩種位址，維持預設的防護範圍）。
+          datasource:
+            proxy:
+              allowed_networks:
+                - "127.0.0.0/8"
 
     - name: '寫 provisioning/project.yaml（Datasource/Dashboard 都要掛在這個 Project 底下）'
       ansible.builtin.copy:
