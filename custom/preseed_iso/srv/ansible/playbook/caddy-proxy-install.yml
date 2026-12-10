@@ -234,6 +234,45 @@
         group: "{{ caddy_proxy_user }}"
         mode: "0750"
 
+    # ────────────────────────── 外部 Harbor 的 CA（固定掛，不分支）──────────────────────────
+    # harbor.caddy（harbor-reverse-proxy.yml 執行期渲染，見該檔案的說明）在
+    # install_harbor=false 的情境下，reverse_proxy 連的是真正的外部 HTTPS
+    # Harbor，要用 tls_trust_pool 指定一張 CA 才能驗證對方憑證——這裡固定
+    # 掛一個路徑，不管 install_harbor 是 true 還是 false 都一樣，判斷依據
+    # 是「這張 CA 實際上有沒有被寫出來」這個活的事實，不是另外傳一個
+    # install_harbor 旗標進來（跟 config.sh 的 is_basic_host_live() 同一個
+    # 原則：查真正的狀態，不複製一份 build-time 就決定好的旗標）。
+    #
+    # /usr/local/share/ca-certificates/bootstrap-services-external-harbor-ca.crt
+    # 這個路徑跟 config.sh 的 EXTERNAL_CA_TRUST_PATH 是同一個值，這裡直接
+    # 寫字面值——這是全專案唯一、永遠固定的常數，不是表單填的、每台 VM
+    # 會不一樣的東西，跟 harbor-install.yml 的 harbor_tgz_name 那種「兩邊
+    # 各自硬寫同一個公式，小範圍重複可以接受」同一個待遇，改這個路徑要
+    # 連 config.sh 一起改。install_harbor=false 時 harbor.sh 的
+    # harbor_install() 已經在這支 playbook執行之前（apply.sh 的編排順序：
+    # harbor_install → caddy.sh → harbor_finalize）把這張 CA curl 下來、
+    # 存在這個路徑，這裡只是複製一份給 caddy-proxy 自己的容器用。
+
+    - name: '查有沒有外部 Harbor 的 CA'
+      ansible.builtin.stat:
+        path: /usr/local/share/ca-certificates/bootstrap-services-external-harbor-ca.crt
+      register: external_harbor_ca_stat
+
+    - name: '把外部 Harbor 的 CA 複製進來，讓下面的 Quadlet 可以掛'
+      ansible.builtin.copy:
+        src: /usr/local/share/ca-certificates/bootstrap-services-external-harbor-ca.crt
+        dest: "{{ caddy_proxy_home }}/harbor-external-ca.crt"
+        remote_src: true
+        mode: "0644"
+      when: external_harbor_ca_stat.stat.exists
+
+    - name: '沒有外部 CA 時補一個空白佔位檔（install_harbor=true 這個分支本來就用不到這張憑證，但下面 Quadlet 無條件掛這個路徑——bind mount 單一檔案時來源不存在，podman 會自動生成一個空目錄頂替，用空白佔位檔避免這個狀況）'
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ caddy_proxy_home }}/harbor-external-ca.crt"
+        mode: "0644"
+      when: not external_harbor_ca_stat.stat.exists
+
     - name: '裝 Quadlet .container 檔案（~caddy-proxy/.config/containers/systemd/caddy-proxy.container）——改用 Quadlet，完整理由見 openbao-install.yml 開頭的說明；這支特有的地方：Network= 直接塞完整的 pasta 字串（查過文件確認 Quadlet 的 Network= 格式跟 --network 完全相同，含子選項），不需要 PodmanArgs=逃生口'
       ansible.builtin.copy:
         dest: "/home/{{ caddy_proxy_user }}/.config/containers/systemd/caddy-proxy.container"
@@ -256,6 +295,7 @@
           Volume={{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro
           Volume={{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro
           Volume={{ caddy_proxy_data_dir }}:/data:z,rw
+          Volume={{ caddy_proxy_home }}/harbor-external-ca.crt:/etc/caddy/harbor-external-ca.crt:z,ro
 
           [Service]
           Restart=on-failure

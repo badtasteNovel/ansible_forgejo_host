@@ -1,0 +1,44 @@
+---
+# 渲染 harbor.caddy——從 harbor-install.yml 抽出來的獨立 playbook，不是
+# include_tasks 的 tasks fragment：harbor-install.yml 只有 install_harbor=
+# true 才會被執行（harbor.sh 的 harbor_install() 在 false 分支完全不會
+# run_navigator 那支檔案），但這支的渲染工作不管 install_harbor 是 true
+# 還是 false 都要做——如果是 include_tasks，false 分支就沒有任何「母
+# playbook」可以把它含進去執行。所以改成一支完全獨立的 playbook，由
+# harbor.sh 的 harbor_install() 兩個分支各自直接 run_navigator 呼叫，用
+# --extra-vars 傳 install_harbor/harbor_hostname（+ false 分支多一個
+# harbor_registry）。
+#
+# 兩個分支都在 harbor_install() 裡呼叫這支——caddy.sh 這時候還沒跑，
+# caddy-proxy 根本還沒啟動，Caddy 第一次啟動時會自己 import sites.d 裡
+# 所有 *.caddy，兩個分支都不需要額外重啟（這支檔案原本在 false 分支多一
+# 個「caddy-proxy 已經在跑，手動重啟」的 task，後來發現 harbor_registry
+# 在 harbor_install() 的 else 分支裡本來就已經算好了，兩個分支乾脆都提前
+# 到 caddy.sh 之前呼叫，整段重啟邏輯直接不需要，比留著更簡單）。
+#
+# 外部 Harbor 的 CA 不在這支檔案的職責範圍內——caddy-proxy-install.yml
+# 自己已經無條件把它複製、掛進容器固定路徑 /etc/caddy/harbor-external-ca.crt
+# 了（查的是「這張 CA 有沒有真的被 harbor.sh 寫出來」這個活的事實，不是
+# 另外傳一個旗標，見該檔案自己的說明），這支只要在 Caddyfile 裡引用這個
+# 固定路徑就好，不需要知道/不需要自己複製任何憑證檔案。
+
+- name: '渲染 harbor.caddy（install_harbor/harbor_hostname 由 harbor.sh 用 --extra-vars 傳進來，裝機前渲染不到；false 分支還需要 harbor_registry）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/var/harbor.yaml # harbor_internal_http_port（只有 install_harbor=true 的分支會真的用到）
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
+
+  tasks:
+    - name: '渲染 harbor.caddy'
+      ansible.builtin.template:
+        src: /srv/caddy/sites.d/harbor.caddy.j2
+        dest: /srv/caddy/sites.d/harbor.caddy
+        mode: "0644"
+
+    - name: '刪掉 harbor.caddy.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定；也是 harbor.sh 判斷「這台 VM 要不要再呼叫這支 playbook 一次」的等冪性依據——見 harbor.sh 的說明）'
+      ansible.builtin.file:
+        path: /srv/caddy/sites.d/harbor.caddy.j2
+        state: absent

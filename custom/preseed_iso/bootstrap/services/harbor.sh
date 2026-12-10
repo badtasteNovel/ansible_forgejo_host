@@ -99,9 +99,10 @@ harbor_install() {
       echo "==> 開始在本機安裝 Harbor（ansible-navigator run harbor-install.yml）..."
 
       # --extra-vars 把表單填的 harbor_hostname 傳進去——harbor-install.yml
-      # 開頭會用這個值 render harbor.yml/harbor.caddy 這兩個樣板，裝機前已經
-      # 不會再渲染這兩個檔案了（見 control-panel/debian/debian.yml 的說明），這個值
-      # 只能從這裡傳進去，沒有別的管道。
+      # 開頭會用這個值 render harbor.yml 這個樣板，裝機前已經不會再渲染這個
+      # 檔案了（見 control-panel/debian/debian.yml 的說明），這個值只能從
+      # 這裡傳進去，沒有別的管道。harbor.caddy 不在這支裡渲染，見下面統一
+      # 呼叫 harbor-reverse-proxy.yml 那一段的說明。
       run_navigator "$HARBOR_PLAYBOOK" --extra-vars "harbor_hostname=$HARBOR_HOSTNAME"
     else
       # $HARBOR_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——不
@@ -162,6 +163,48 @@ harbor_install() {
     # harbor_healthcheck() 驗證，不能因為是外部服務就跳過。
     harbor_healthcheck "https://${harbor_registry}"
   fi
+
+  # harbor_registry/INSTALL_HARBOR 到這裡已經確定（本機裝或外部既有，兩
+  # 條分支都設好了）——持久化成一份獨立檔案，不是只留在這個函式呼叫鏈的
+  # 變數/環境空間裡：k3s-install.yml 是完全獨立的另一個行程（操作者另外
+  # 手動跑 k3s-install.sh，不在 apply.sh 這條鏈裡），沒有任何管道拿得到。
+  # DNS/harbor_hostname 的 /etc/hosts 項目不是這個問題的答案——那只解決
+  # 「這個字串連不連得到」，答案不了「這個字串本身是什麼」，見 config.sh
+  # 裡 HARBOR_REGISTRY_LOCATION_PATH 自己的完整說明。不是密碼，
+  # root:root 0644 即可。
+  jq -n --arg registry "$harbor_registry" --arg install_harbor "$INSTALL_HARBOR" \
+    '{registry: $registry, install_harbor: $install_harbor}' >"$HARBOR_REGISTRY_LOCATION_PATH"
+  chown root:root "$HARBOR_REGISTRY_LOCATION_PATH"
+  chmod 644 "$HARBOR_REGISTRY_LOCATION_PATH"
+
+  # 渲染 harbor.caddy——不管上面走哪個分支都要做，所以放在 if/else 外面、
+  # 兩邊共用，不是各自分支裡各寫一次。原本只有 install_harbor=true 這條
+  # 路徑會做（藏在 harbor-install.yml 自己的 task 裡，裝機前本來渲染不到，
+  # 只能等這支執行期才真正渲染），現在使用者質疑「caddy-proxy 完全不知道
+  # 也不會反代外部 Harbor」之後，false 分支也要補一份等價的 site 設定，兩
+  # 邊因此抽成一支共用的獨立 playbook（harbor-reverse-proxy.yml，不是
+  # include_tasks——harbor-install.yml 本身只有 true 分支會執行，見該檔案
+  # 開頭的完整說明），這裡統一呼叫。
+  #
+  # 故意在 harbor_install() 裡呼叫、不是放到 harbor_finalize()：這時候
+  # caddy.sh 還沒跑，caddy-proxy 根本還沒啟動，Caddy 第一次啟動時會自己
+  # import sites.d 裡所有 *.caddy，兩個分支都不需要之後再手動重啟
+  # caddy-proxy——harbor_registry 在上面兩個分支都已經算好了，這裡呼叫
+  # 不需要等到 harbor_finalize() 才有值可用。
+  #
+  # 用 harbor.caddy.j2 還存不存在判斷要不要再呼叫一次——跟 $HARBOR_PLAYBOOK
+  # 同一個等冪性模式：這支 playbook 自己渲染完會把 .j2 刪掉，不存在代表
+  # 上一輪已經成功渲染過，不用重渲染一次。
+  if [ -f /srv/caddy/sites.d/harbor.caddy.j2 ]; then
+    echo "==> 渲染 harbor.caddy（ansible-navigator run harbor-reverse-proxy.yml）..."
+    if [ "$INSTALL_HARBOR" = "true" ]; then
+      run_navigator /srv/ansible/playbook/harbor-reverse-proxy.yml --extra-vars "install_harbor=true harbor_hostname=$HARBOR_HOSTNAME"
+    else
+      run_navigator /srv/ansible/playbook/harbor-reverse-proxy.yml --extra-vars "install_harbor=false harbor_hostname=$HARBOR_HOSTNAME harbor_registry=$harbor_registry"
+    fi
+  else
+    echo "==> harbor.caddy.j2 已經不存在（上次已經成功渲染過 harbor.caddy），跳過重渲染..."
+  fi
 }
 
 harbor_finalize() {
@@ -173,6 +216,11 @@ harbor_finalize() {
     cp "$LOCAL_HARBOR_CA_PATH" "$LOCAL_CA_TRUST_PATH"
     update-ca-certificates
   fi
+
+  # 外部 Harbor 的情境（install_harbor=false）原本在這裡用 heredoc 補一份
+  # 等價的 Caddy site 設定——已經搬到 harbor_install() 裡統一呼叫
+  # harbor-reverse-proxy.yml 處理（caddy.sh 跑之前就渲染好，不需要在這裡
+  # 事後重啟 caddy-proxy），見該函式自己的說明，這裡不用再做任何事。
 
   echo "==> podman login ${harbor_registry}..."
   mkdir -p "$(dirname "$HARBOR_MIRROR_CREDENTIAL_PATH")"

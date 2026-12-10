@@ -12,9 +12,11 @@
 #     （caddy-proxy，見 custom/preseed_iso/srv/caddy/）集中終止，而且是 Caddy
 #     自己用 tls internal 全自動簽發/續期——這支完全不碰任何憑證/私鑰檔案，
 #     也不用把 CA 灌進系統信任庫（那是 caddy-proxy-install.yml 的事）。這支
-#     唯一要做的，是在最前面先把 harbor.yml/harbor.caddy 這兩個樣板渲染出來
-#     （harbor_hostname 現在是表單填的值，裝機前渲染不到，只能等這支執行時
-#     才知道，見下面「渲染 harbor.yml/harbor.caddy」那兩個 task）。
+#     唯一要做的，是在最前面先把 harbor.yml 這個樣板渲染出來（harbor_hostname
+#     現在是表單填的值，裝機前渲染不到，只能等這支執行時才知道，見下面
+#     「渲染 harbor.yml」那兩個 task）——harbor.caddy 不在這支裡渲染，這支
+#     只有 install_harbor=true 才會被執行，見 harbor-reverse-proxy.yml/
+#     harbor.sh 的完整說明。
 #   - 密碼不是存 pass（GPG 密碼管理工具，這個專案沒有這套東西）：admin/db 密碼
 #     來自 custom/.env，裝機前就渲染進 harbor_runtime_vars.yml 一起注入；robot
 #     帳號的 secret 是真正的執行期產物，裝好之後存在本機檔案（見最後一個 play）。
@@ -152,18 +154,17 @@
         mode: "0600"
       no_log: true
 
-    # ────────────────────────── 渲染 harbor.yml/harbor.caddy ──────────────────────────
-    # 這兩個樣板裝機前故意沒有渲染（還留著 .j2 原始檔跟著整棵 srv/ 樹搬過來，
+    # ────────────────────────── 渲染 harbor.yml ──────────────────────────
+    # 這個樣板裝機前故意沒有渲染（還留著 .j2 原始檔跟著整棵 srv/ 樹搬過來，
     # 見 control-panel/debian/debian.yml 的說明）——harbor_hostname 現在是表單填的
     # 值，裝機當下不知道，只能等 bootstrap-services 問完、apply.sh 把這個值
-    # 用 --extra-vars 傳進這支 playbook 時才真正渲染。harbor.caddy 直接寫進
-    # caddy-proxy 的 sites.d（路徑是 control-panel/debian/debian.yml 裡 caddy_proxy_home
-    # 寫死的常數組出來的，跟 ansible-navigator.yml 的掛載路徑/caddy-proxy-install.yml
-    # 裡的同名變數一致，這裡直接寫字串、不透過樣板傳——harbor-install.yml 跟
-    # caddy-proxy-install.yml 本來就是兩支獨立執行的 playbook，沒有共用變數的
-    # 機制），caddy-proxy 容器下次（re）start 時就會透過 import 吃到這個新
-    # site；擁有者會在 caddy-proxy-install.yml 自己那步的 recurse: true chown
-    # 處理掉，這裡不用管。
+    # 用 --extra-vars 傳進這支 playbook 時才真正渲染。
+    #
+    # harbor.caddy 不在這裡渲染——那個樣板不管 install_harbor 是 true 還是
+    # false 都要渲染，這支 playbook 只有 install_harbor=true 才會被執行
+    # （見 harbor.sh 的 harbor_install()），已經抽成獨立的
+    # harbor-reverse-proxy.yml，由 harbor.sh 兩個分支各自直接呼叫，見該
+    # 檔案開頭的完整說明。
 
     - name: '渲染 harbor.yml（harbor_hostname 是 apply.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到；owner/group 明確指定 harbor——這個 task 跑在上面「建立 harbor 使用者」那步的 recurse: true chown 之後，新產生的檔案預設是 root 擁有，不指定的話 harbor 自己之後讀不到）'
       ansible.builtin.template:
@@ -176,17 +177,6 @@
     - name: '刪掉 harbor.yml.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定）'
       ansible.builtin.file:
         path: "{{ harbor_home }}/harbor.yml.j2"
-        state: absent
-
-    - name: '渲染 harbor.caddy（caddy-proxy 的 site 設定，同樣要等表單填的 harbor_hostname）'
-      ansible.builtin.template:
-        src: /srv/caddy/sites.d/harbor.caddy.j2
-        dest: /srv/caddy/sites.d/harbor.caddy
-        mode: "0644"
-
-    - name: '刪掉 harbor.caddy.j2 原始樣板（渲染完就沒用了）'
-      ansible.builtin.file:
-        path: /srv/caddy/sites.d/harbor.caddy.j2
         state: absent
 
     # harbor.yml 的 owner/group/mode 已經在上面渲染那個 task 裡直接設好了
