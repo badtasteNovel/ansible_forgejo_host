@@ -171,8 +171,40 @@ ensure_ee_image() {
 # 本身就隨附這個 unit）配 FreeBind，讓 bind 在位址還不存在時也能成功，
 # 見 preseed.cfg.j2 裡 ssh.socket.d/override.conf 那段的完整說明。這支
 # 函式本身不需要為這個問題做任何事。
+# 這台 VM 自己的 wg-cluster CIDR（例如 10.105.0.1/24），下面
+# wg_gateway_ip()/wg_cluster_peer_subnet() 共用同一次 ip addr 查詢結果，
+# 避免兩個函式各自重複呼叫、也避免兩邊的正規表達式各自維護一份、可能
+# 悄悄不一致。
+wg_cluster_cidr() {
+  ip -4 -o addr show dev wg-cluster | awk '{print $4}'
+}
 wg_gateway_ip() {
-  ip -4 -o addr show dev wg-cluster | awk '{print $4}' | sed -E 's/\.[0-9]+\/[0-9]+$/.1/'
+  wg_cluster_cidr | sed -E 's/\.[0-9]+\/[0-9]+$/.1/'
+}
+# wireguard_cluster_peer_subnet 跟 wireguard_cluster_vm_address
+# （WIREGUARD_CLUSTER_VM_ADDRESS，見下面）本來都是
+# playbook/control-panel/debian/var/global/wireguard.yaml 裡依 is_dev
+# 決定的字面值，build time 就已經解析成固定答案、原封不動複製進
+# /srv/ansible/var/global/wireguard.yaml——這份組態語言沒有「VM 開機後
+# 現場查」這個概念，只能壓死成其中一個分支，實際上這兩個值從這台 VM
+# 自己的 wg-cluster 介面現場就查得到、而且永遠正確，根本不需要在 build
+# time 就先猜好答案。改成這裡現場查，run_navigator() 統一用
+# --extra-vars 蓋掉（Ansible extra-vars 優先權最高，不管個別
+# *-install.yml 的 vars_files 有沒有繼續載入那份檔案都一樣會被蓋掉），
+# 之後 production/range 用的是不同網段也完全不用管，這裡從頭到尾沒有
+# is_dev 這個概念。
+wg_cluster_peer_subnet() {
+  wg_cluster_cidr | sed -E 's/\.[0-9]+\/([0-9]+)$/.0\/\1/'
+}
+# is_basic_host 同一個毛病：原本是 var/global/wireguard.yaml 裡 build
+# time 問表單決定的旗標，壓死成字面值複製進 VM，之後這台 VM 如果透過
+# /srv/network/basic/join.sh 手動加入 wg-basic（見該腳本自己的說明），
+# 這個被壓死的字面值永遠不會變成 true，即使這台 VM 現在真的是 wg-basic
+# 的一個 peer 了。改成直接查 wg-basic 這個介面是不是真的存在/啟用中——
+# 這是比 build time 那個旗標更準的 ground truth，不管是建置時就決定好、
+# 還是之後才手動 join 的，這裡都會是對的答案。
+is_basic_host_live() {
+  ip link show wg-basic >/dev/null 2>&1 && echo true || echo false
 }
 run_navigator() {
   podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
@@ -191,9 +223,20 @@ run_navigator() {
   source /srv/ansible/runtime.env
   set +a
 
+  # wireguard_cluster_vm_address/wireguard_cluster_peer_subnet/
+  # is_basic_host 統一在這裡現場查、無條件蓋給每一支 playbook——不是每個
+  # 呼叫端 *.sh 各自決定要不要傳，見上面 wg_gateway_ip()/
+  # wg_cluster_peer_subnet()/is_basic_host_live() 自己的完整說明。放在
+  # "${@:2}" 之前：Ansible 同一個 key 多次 --extra-vars 以最後一個為準，
+  # 這樣如果將來真的有哪支呼叫端想自己覆寫這幾個值，調用端傳的會贏，
+  # 不是被這裡無條件蓋掉。
   local rc=0
   ANSIBLE_NAVIGATOR_CONFIG="$EE_DIR/ansible-navigator.yml" ansible-navigator run "$1" -m stdout \
-    -i /srv/ansible/inventory/ansible_runner.ini "${@:2}" && rc=0 || rc=$?
+    -i /srv/ansible/inventory/ansible_runner.ini \
+    --extra-vars "wireguard_cluster_vm_address=$(wg_gateway_ip)" \
+    --extra-vars "wireguard_cluster_peer_subnet=$(wg_cluster_peer_subnet)" \
+    --extra-vars "is_basic_host=$(is_basic_host_live)" \
+    "${@:2}" && rc=0 || rc=$?
 
   trap - EXIT
   podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
@@ -226,6 +269,7 @@ PROMETHEUS_PLAYBOOK=/srv/ansible/playbook/prometheus-install.yml         # 跟 r
 PERSES_PLAYBOOK=/srv/ansible/playbook/perses-install.yml                 # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 OTEL_COLLECTOR_PLAYBOOK=/srv/ansible/playbook/otel-collector-install.yml # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 DEX_PLAYBOOK=/srv/ansible/playbook/dex-install.yml                       # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
+K3S_PLAYBOOK=/srv/ansible/playbook/k3s-install.yml                       # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 HARBOR_SECRETS_DIR=/srv/harbor/secrets
 LOCAL_HARBOR_CA_PATH=/srv/caddy/data/pki/authorities/local/root.crt # 本機裝 Harbor 時，caddy-proxy 的 CA——這不是裝機前簽好注入的東西，是 Caddy 自己用 tls internal 第一次處理 site 時才現場生成、寫進掛進去的 /data（見 caddy-proxy-install.yml），harbor.sh 要在 caddy-proxy-install.yml 跑完之後才會讀到這個檔案。路徑底下沒有多一層 caddy/——Caddyfile 的 `storage file_system /data` 就是直接指定 /data 本身當 storage 根目錄，不會再多一層；/data/caddy/ 這個目錄確實存在，但裡面只有 instance.uuid，跟這張 CA 無關，不要被名字騙了（caddy-proxy-install.yml 原本也多寫了這層，兩邊是同一個錯，一起修）
 LOCAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-local-harbor-ca.crt

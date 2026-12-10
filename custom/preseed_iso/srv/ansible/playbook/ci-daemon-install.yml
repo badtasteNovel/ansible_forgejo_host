@@ -114,8 +114,14 @@
     - /srv/ansible/var/ci-daemon.yaml
     - /srv/ansible/var/images.yaml # ci_daemon_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_ci_daemon_port
-    - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_peer_subnet
     - /srv/ansible/var/harbor.yaml # harbor_local_account
+    # wireguard_cluster_peer_subnet 不再從 var/global/wireguard.yaml 讀——
+    # 那份檔案裡的值是 build time 依 is_dev 猜好的字面值，這支 playbook
+    # 唯一用到它的地方只是最後印出來的那行說明文字，config.sh 的
+    # run_navigator() 現在會對每一支 playbook 無條件用 --extra-vars 蓋
+    # 這個值（現場查這台 VM 自己的 wg-cluster 介面，永遠正確），完全
+    # 不需要再掛這份 vars_files，見 config.sh 裡 wg_cluster_peer_subnet()
+    # 自己的完整說明
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────

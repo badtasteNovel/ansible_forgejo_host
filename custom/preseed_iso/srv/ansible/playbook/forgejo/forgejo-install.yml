@@ -105,8 +105,12 @@
     # 「自動掛 playbook 自己 dirname」那個機制影響。
     - /srv/ansible/var/forgejo.yaml
     - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
-    - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑過「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
+    # wireguard_cluster_vm_address 不再從 var/global/wireguard.yaml 讀——
+    # 那份檔案裡的值是 build time 依 is_dev 猜好的字面值，config.sh 的
+    # run_navigator() 現在對每一支 playbook 無條件用 --extra-vars 蓋這個
+    # 值（現場查這台 VM 自己的 wg-cluster 介面，永遠正確），不需要再掛這份
+    # vars_files，見 config.sh 裡 wg_gateway_ip() 自己的完整說明
     # forgejo_data_volume/forgejo_db_data_volume——這兩個 podman named
     # volume 的名字，拆成獨立檔案的理由見該檔案自己開頭的說明：這個不是
     # 機密、不是裝機時才渲染出來的，是跟著整棵 srv/ 樹原封不動搬進 ISO 的

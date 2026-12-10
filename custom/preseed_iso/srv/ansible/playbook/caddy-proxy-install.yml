@@ -153,7 +153,11 @@
     # 檔案。
     - /srv/ansible/var/caddy-proxy.yaml
     - /srv/ansible/var/images.yaml # caddy_proxy_image
-    - /srv/ansible/var/global/wireguard.yaml # wireguard_cluster_vm_address
+    # wireguard_cluster_vm_address 不再從 var/global/wireguard.yaml 讀——
+    # 那份檔案裡的值是 build time 依 is_dev 猜好的字面值，config.sh 的
+    # run_navigator() 現在對每一支 playbook 無條件用 --extra-vars 蓋這個
+    # 值（現場查這台 VM 自己的 wg-cluster 介面，永遠正確），不需要再掛這份
+    # vars_files，見 config.sh 裡 wg_gateway_ip() 自己的完整說明
     # 這五份只為了這支檔案自己 Network= 那一行要用到的六個埠號（見上面
     # 「這六個埠號現在要在這支 playbook 自己的 Network= 這一行就全部
     # 確定」那段的完整說明）——harbor_internal_http_port/
