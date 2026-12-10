@@ -140,6 +140,31 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 內部網域 TLD——每個服務的 hostname 預設值都是「服務名稱 + 這個
+	// TLD」拼出來的（harbor.<tld>、forgejo.<tld>……），只問這一次，不是
+	// 每個服務各自問一次。只影響預設值本身，使用者在每個服務自己的
+	// hostname 表單裡還是可以整個改掉（不受限於這個 TLD）。tld 本身不送進
+	// answers JSON——它只是用來算預設值的中間值，算完之後就已經烘焙進
+	// ans.XxxHostname 裡了，apply.sh 那條鏈不需要知道 tld 這個概念本身。
+	tld := "internal"
+
+	tldForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("內部網域 TLD（服務 hostname 的最後一段，例如 internal、local）").
+				Description("已經帶入預設值，直接 Enter 接受就好，或自己改。").
+				Value(&tld),
+		),
+	)
+	if err := tldForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(tld) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 TLD，不會做任何變更")
+		os.Exit(1)
+	}
+
 	if ans.InstallHarbor {
 		// 固定預設值，使用者可以直接接受或改掉——不需要去讀任何檔案當預設值：
 		// harbor.yml/harbor.caddy 這兩個樣板現在是 harbor-install.yml 在
@@ -149,7 +174,7 @@ func main() {
 		// --extra-vars 傳進 harbor-install.yml，直接變成 harbor.yml/
 		// harbor.caddy 渲染出來的真正內容，不會有脫鉤的問題——這個值從頭
 		// 到尾只有這裡這一個來源。
-		ans.HarborHostname = "harbor.internal"
+		ans.HarborHostname = "harbor." + tld
 
 		hostnameForm := huh.NewForm(
 			huh.NewGroup(
@@ -228,7 +253,7 @@ func main() {
 	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname 同一個
 	// 道理：forgejo.caddy 這個樣板是 forgejo-install.yml 在 VM 上才
 	// 渲染的，問的當下樣板根本還不存在，沒有「真實值」可以讀。
-	ans.ForgejoHostname = "forgejo.internal"
+	ans.ForgejoHostname = "forgejo." + tld
 
 	forgejoHostnameForm := huh.NewForm(
 		huh.NewGroup(
@@ -279,7 +304,7 @@ func main() {
 	// forgejo_hostname 同一個道理：rustfs.caddy 這個樣板是
 	// rustfs-install.yml 在 VM 上才渲染的，問的當下樣板根本還不存在，沒有
 	// 「真實值」可以讀。
-	ans.RustfsHostname = "rustfs.internal"
+	ans.RustfsHostname = "rustfs." + tld
 
 	rustfsHostnameForm := huh.NewForm(
 		huh.NewGroup(
@@ -322,7 +347,7 @@ func main() {
 	// 沒有「真實值」可以讀。預設值選 perses-host.internal（不是單純
 	// perses.internal）——特意標明「只監視主機」，之後真的有 k3s cluster
 	// 自己另外一套 Perses 時，兩個 hostname 不會看起來像同一種東西。
-	ans.PersesHostname = "perses-host.internal"
+	ans.PersesHostname = "perses-host." + tld
 
 	persesHostnameForm := huh.NewForm(
 		huh.NewGroup(
@@ -365,7 +390,7 @@ func main() {
 	// /var/projects/lg-laravel 的 argo-workflow-dex values.yaml 自己原本
 	// 的做法一致），等真的部署 Argo Workflows 時再手動回來改這一個欄位、
 	// 重啟 dex.service，見 var/dex.yaml 開頭的完整說明。
-	ans.DexHostname = "dex.internal"
+	ans.DexHostname = "dex." + tld
 
 	dexHostnameForm := huh.NewForm(
 		huh.NewGroup(
