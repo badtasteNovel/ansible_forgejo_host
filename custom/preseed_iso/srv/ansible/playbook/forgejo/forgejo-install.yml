@@ -259,7 +259,7 @@
       environment: "{{ rootless_podman_env }}"
       when: (forgejo_secret_check.results | selectattr('item', 'equalto', 'forgejo_secret_key') | first).rc != 0
       changed_when: true
-      no_log: false # TEMP debug，debug 完要改回 true
+      no_log: true
 
     - name: '建立 forgejo_db_password 這個 podman secret（直接用 stdin 餵一個這次現場生成的隨機值，不落地成任何檔案——跟 forgejo_secret_key 同一招，這組密碼純粹是 forgejo-db/forgejo 之間用的，不需要人填在 `.env`，見 var/forgejo.yaml 開頭的說明；已經存在就不會跑到這裡，裡面原本的值完全不受影響）'
       ansible.builtin.command: podman secret create forgejo_db_password -
@@ -271,7 +271,7 @@
       environment: "{{ rootless_podman_env }}"
       when: (forgejo_secret_check.results | selectattr('item', 'equalto', 'forgejo_db_password') | first).rc != 0
       changed_when: true
-      no_log: false # TEMP debug，debug 完要改回 true
+      no_log: true
 
     # ────────────────────────── compose.yml ──────────────────────────
     # 直接用 copy: content 寫整份 compose 檔案的內容，不是另外開一個 .j2
@@ -545,12 +545,12 @@
       delegate_to: ansible_runner_host
       register: forgejo_admin_secret
       changed_when: false
-      no_log: false # TEMP debug，debug 完要改回 true
+      no_log: true
 
     - name: '解析 forgejo_admin_password'
       ansible.builtin.set_fact:
         forgejo_admin_password: "{{ (forgejo_admin_secret.stdout | from_json).password }}"
-      no_log: false # TEMP debug，debug 完要改回 true
+      no_log: true
 
     # ────────────────────────── 建第一個 admin 帳號 ──────────────────────────
     # Forgejo/Gitea 沒有「設定檔裡寫一個密碼就自動建好 admin」這種機制
@@ -586,7 +586,7 @@
       register: forgejo_admin_create
       failed_when: forgejo_admin_create.rc != 0 and 'user already exists' not in forgejo_admin_create.stderr
       changed_when: forgejo_admin_create.rc == 0
-      no_log: false # TEMP debug，debug 完要改回 true # 指令列裡有 forgejo_admin_password 明文
+      no_log: true # 指令列裡有 forgejo_admin_password 明文
 
     # ────────────────────────── 收尾 ──────────────────────────
 

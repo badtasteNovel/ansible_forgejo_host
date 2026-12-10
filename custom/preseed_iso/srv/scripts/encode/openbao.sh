@@ -99,4 +99,9 @@ curl -fsS -H "X-Vault-Token: ${ROOT_TOKEN}" -X POST \
   -d "{\"data\": ${body}}" \
   "${BAO_ADDR}/v1/secret/data/${kv_path}" >/dev/null
 
+# 生成完直接印出剛寫入的資料，跟上面「已經存在」那條路徑的輸出格式一致
+# ——沒有這一行，第一次呼叫（真正生成新值）整支腳本不會印任何東西到
+# stdout，呼叫端（forgejo-install.yml 的 `.stdout | from_json` 之類）會
+# 拿到空字串、from_json 直接失敗或產生不可預期的結果。body 本身就是這次
+# 寫進 OpenBao 的那份資料，不需要再重新查一次 API。
 echo "$body"
