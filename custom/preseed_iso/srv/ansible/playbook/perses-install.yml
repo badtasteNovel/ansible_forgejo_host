@@ -43,12 +43,18 @@
 # 範例一致），這一輪沒有再另外重新驗證過官方文件（避免重複打同一個網站），
 # 如果實機撞到旗標名稱不對，看 podman logs 的啟動錯誤訊息應該會直接點名。
 #
-# persesdev/perses image 內部實際用哪個 UID 跑，這一輪沒有查到確認資訊——
-# {{ perses_data_dir }}（唯一需要寫入的目錄）加 :U 讓 podman 嘗試自動
-# chown，跟 prometheus-install.yml 對 Prometheus 官方 image 的假設一樣，
-# 都還沒有實機驗證過；config.yaml/provisioning 這兩個只需要讀取的掛載改成
-# 檔案本身開 0644、資料夾開 0751（o+x，不開 r，跟 rootless_podman_user_setup.yml
-# 的服務目錄慣例一致），不靠 :U 猜 UID，任何 UID 都讀得到。
+# persesdev/perses image 內部實際用哪個 UID 跑——後來用
+# `podman image inspect --format '{{.Config.User}}'` 查過，是 distroless
+# 慣用的 nonroot UID 65532，不是沒查到。原本這裡的設計是靠「provisioning
+# 資料夾只開 o+x、不開 r，檔案本身 0644 world-readable」來迴避猜 UID，
+# 實機裝起來後證實這招沒用：目錄本身要 readdir()（列出有哪些檔案）才需要
+# r，光 x 只能在「已經知道確切檔名」時用，Perses 要掃描資料夾找有哪些
+# YAML 檔案，完全列不出來，provisioning 永遠載入空的、而且完全不報錯
+# （podman logs 整段是空的，這個現象本身就很誤導人）。現在跟
+# dex-install.yml/rustfs-install.yml 一致，直接用下面 Quadlet 的
+# UserNS=keep-id:uid=65532,gid=65532，讓容器內的程序真的以 65532 的身份
+# 跑，config.yaml/{{ perses_data_dir }}/provisioning 這三個掛載點全部
+# 變成「容器內的呼叫者自己擁有」，不再需要猜任何權限位元組合。
 #
 # **第二個 dashboard——provisioning/harbor.yaml，條件性寫入**：使用者發現
 # 一開始只搬了 node-resources.yaml，k3s 版 perses chart 另外還有一個
@@ -659,11 +665,11 @@
                         $ref: "#/spec/panels/inodePanel"
       when: install_harbor | bool
 
-    - name: 'provisioning 資料夾本身額外加 o+x（Perses 容器內部實際用哪個 UID 跑還沒確認過，跟 rootless_podman_user_setup.yml 的服務目錄慣例一樣，只開「可以經過」，不開讀取；資料夾底下每個檔案本身已經是 0644，world-readable，不靠這一層開讀取權限）'
-      ansible.builtin.file:
-        path: "{{ perses_provisioning_dir }}"
-        state: directory
-        mode: "o+x"
+    # provisioning 資料夾原本這裡還有一個「額外加 o+x」的任務，想靠權限位元
+    # 迴避猜 UID——已經證實這招沒用（見上面 Quadlet UserNS= 那行自己的
+    # 完整說明：o+x 只能在已知確切檔名時用，Perses 要列出資料夾內容需要
+    # r，不是 x），拿掉了。現在直接靠 UserNS=keep-id:uid=65532,gid=65532
+    # 讓容器內的呼叫者本來就是這個資料夾的擁有者，不需要再動任何權限位元。
 
     # ────────────────────────── 渲染 perses.caddy ──────────────────────────
     # 跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2 同一個模式——
@@ -713,6 +719,17 @@
           [Container]
           ContainerName=perses
           Image={{ perses_image }}
+          # persesdev/perses 官方 image 內部固定用 distroless 的 nonroot
+          # 慣例 UID 65532 跑（podman image inspect --format '{{.Config.User}}'
+          # 實測確認過，不是猜的——這份檔案原本的設計是靠「把 provisioning
+          # 目錄弄成所有人都能讀」來迴避探測 UID 這件事（見本檔案開頭
+          # header 當時的說明，標成 unverified），實機真的裝起來後證實
+          # 沒有生效：目錄權限變成 drwxr-x--x，other 只有 x 沒有 r，Perses
+          # 用不相關的 subuid 身份完全列不出目錄內容，provisioning 永遠
+          # 載入空的、而且完全不報錯（podman logs 整段是空的）。跟
+          # dex-install.yml/rustfs-install.yml 同一招，直接指定成跟 image
+          # 內建帳號一樣的 65532:65532，不再靠猜權限位。
+          UserNS=keep-id:uid=65532,gid=65532
           Network=pasta:-T,{{ prometheus_port }}
           PublishPort=127.0.0.1:{{ perses_port }}:8080
           Volume={{ perses_home }}/config.yaml:/etc/perses/config.yaml:z,ro
