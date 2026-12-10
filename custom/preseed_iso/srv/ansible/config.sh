@@ -284,21 +284,16 @@ EXTERNAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-exter
 HARBOR_MIRROR_CREDENTIAL_PATH=/etc/credstore/harbor-mirror-auth.json
 MIRROR_CONF_PATH=/etc/containers/registries.conf.d/harbor-mirror.conf
 
-# harbor_registry（本機裝的 harbor_hostname:443，或外部既有的 HARBOR_URL）
-# 跟 INSTALL_HARBOR（true/false，本機裝還是外部既有）——harbor.sh 的
-# harbor_install() 算完就直接留在那個函式呼叫鏈自己的變數/環境空間裡，
-# 裝完就消失——持久化成一份獨立檔案：k3s-install.yml 是完全獨立的另一次
-# ansible-navigator 呼叫（操作者另外手動跑 k3s-install.sh，不在 apply.sh
-# 這條鏈裡），沒有任何管道拿得到那個 bash 變數/環境變數。DNS/
-# harbor_hostname 的 /etc/hosts 項目不是這個問題的答案——那只解決「這個
-# 字串連不連得到」，答案不了「這個字串本身是什麼」，不管內部裝的
-# hostname 還是外部填的 URL，另一個行程都無從查起，只能靠寫一份單一來源
-# 的檔案。兩個值一起用一份小 JSON（{"registry": "...", "install_harbor":
-# "true"}）存，不是兩個獨立檔案——這支 playbook 兩個值永遠一起用（要不要
-# 向 OpenBao 要 harbor/local-robot 這組 push 憑證，取決於是不是本機裝；
-# 本機裝的話還要用 registry 位置組 containerd 的 mirror endpoint），沒有
-# 只需要其中一個的消費情境。不是密碼，root:root 0644 即可——跟
-# HARBOR_SECRETS_DIR 底下 robot-name/robot-secret 的機密待遇刻意不同。
+# harbor_registry（本機裝的 harbor_hostname:443，或外部既有的 HARBOR_URL
+# ——harbor.sh 的 harbor_install() 算完就直接留在那個函式呼叫鏈自己的變數
+# 空間裡，裝完就消失）持久化成一份獨立檔案——k3s-install.yml 是完全獨立
+# 的另一次 ansible-navigator 呼叫（操作者另外手動跑 k3s-install.sh，不在
+# apply.sh 這條鏈裡），沒有任何管道拿得到那個 bash 變數。DNS/harbor_hostname
+# 的 /etc/hosts 項目不是這個問題的答案——那只解決「這個字串連不連得到」，
+# 答案不了「這個字串本身是什麼」，不管內部裝的 hostname 還是外部填的 URL，
+# 另一個行程都無從查起，只能靠寫一份單一來源的檔案。不是密碼，
+# root:root 0644 即可——跟 HARBOR_SECRETS_DIR 底下 robot-name/robot-secret
+# 的機密待遇刻意不同。
 HARBOR_REGISTRY_LOCATION_PATH=/srv/harbor/registry-location
 
 # 讓任何服務的 .sh 腳本（現在是 forgejo.sh，以後新服務一樣直接呼叫，
