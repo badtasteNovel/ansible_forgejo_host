@@ -188,27 +188,28 @@ fi
 # galaxy.ansible.com（2026-12-11 新增 kubernetes.core 這個依賴時，實機跑
 # build 真的撞到 TCP_DENIED，見下面這段說明本來就寫好的復原流程——這一條
 # 是靠實機驗證補上的，不是跟其他幾條一樣單靠閱讀 Containerfile 推出來的）。
-# ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com（不加前導點，只
-# 精確比對這一個主機名）是同一個 kubernetes.core 安裝流程裡，真正的
-# collection tarball 下載會走到的第二個網域——galaxy.ansible.com 自己
-# 只處理 API/metadata，實際檔案透過兩層 302 轉址轉到這個 AWS S3 bucket
-# 的 dualstack regional endpoint（.ansible.com 這條白名單規則完全不會
-# 匹配到它）。這一條也是靠實機撞到 TCP_DENIED 才補上的，而且第一次看到
-# 的症狀完全不像是白名單問題——squid 擋掉這個 CONNECT 時，EE container
-# 裡的 Python ssl 模組收到的錯誤是看起來像是 CA 本身壞掉的
-# "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Missing
-# Authority Key Identifier"，跟這份腳本自己兩次 CA extension 的 bug
-# （上面的 keyUsage/subjectKeyIdentifier）長得一模一樣，花了一輪實際連線
-# 測試（直接用 openssl s_client 檢查 CA 跟 galaxy.ansible.com 的 leaf
-# cert 本身都完全正常）才從 access.log 裡翻出真正被擋的是這個完全不同的
-# 網域，不是 CA 又壞了一次——**squid 擋掉 CONNECT 時回給用戶端的，不一定
-# 是乾淨的「連線被拒絕」，可能會呈現成看起來像憑證鏈壞掉的 TLS 錯誤，
-# 診斷時不要看到類似的 SSL 錯誤訊息就假設是 CA extension 的同類 bug，
-# 先查 access.log 的 TCP_DENIED 才是準的**。只用精確主機名、不用
-# `.amazonaws.com`：AWS S3 底下掛了無數不相關的 bucket/客戶，整個頂層
-# 網域開放的範圍太大，跟這份白名單其他每一條都是「這個廠商底下確實只有
-# 這幾個子網域會被用到」的情況不一樣；代價是如果 AWS 之後改用別的
-# regional/dualstack 變體網域，一樣要重複這個流程再加一條。
+# .amazonaws.com 是同一個 kubernetes.core 安裝流程裡，真正的 collection
+# tarball 下載會走到的第二個網域——galaxy.ansible.com 自己只處理
+# API/metadata，實際檔案透過兩層 302 轉址轉到一個 AWS S3 bucket 的
+# dualstack regional endpoint（第一次實機撞到的是
+# ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com，.ansible.com
+# 這條白名單規則完全不會匹配到它）。第一次看到的症狀完全不像是白名單
+# 問題——squid 擋掉這個 CONNECT 時，EE container 裡的 Python ssl 模組
+# 收到的錯誤是看起來像是 CA 本身壞掉的 "[SSL: CERTIFICATE_VERIFY_FAILED]
+# certificate verify failed: Missing Authority Key Identifier"，跟這份
+# 腳本自己兩次 CA extension 的 bug（上面的 keyUsage/subjectKeyIdentifier）
+# 長得一模一樣，花了一輪實際連線測試（直接用 openssl s_client 檢查 CA
+# 跟 galaxy.ansible.com 的 leaf cert 本身都完全正常）才從 access.log 裡
+# 翻出真正被擋的是這個完全不同的網域，不是 CA 又壞了一次——**squid 擋掉
+# CONNECT 時回給用戶端的，不一定是乾淨的「連線被拒絕」，可能會呈現成
+# 看起來像憑證鏈壞掉的 TLS 錯誤，診斷時不要看到類似的 SSL 錯誤訊息就
+# 假設是 CA extension 的同類 bug，先查 access.log 的 TCP_DENIED 才是
+# 準的**。這裡故意開整個 .amazonaws.com，不是只開上面那個精確主機名——
+# 2026-12-11 使用者明確選擇：怕 AWS 之後換 region/換成非 dualstack 端點
+# 又整個斷掉，寧可開大一點換穩定性，跟這份白名單其他每一條「這個廠商
+# 底下確實只有這幾個子網域會被用到」的情況不一樣——這裡是明確接受「EE
+# build container 可以連到任何人掛在 AWS 上的任何東西」這個比較大的
+# 範圍，不是沒想清楚。
 # 這幾個都不是猜的，是對著 Containerfile 實際的 FROM/RUN 內容推出來的，
 # 但沒有實機跑過完整 build 驗證過（Docker Hub 的 CDN 網域名稱尤其
 # 可能隨時間/地區改變，跟專案其他「依通用知識寫成、沒有實機驗證」的
@@ -228,7 +229,7 @@ if [ ! -f /etc/squid/allowed_domains.txt ]; then
 .github.com
 .githubusercontent.com
 .ansible.com
-ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com
+.amazonaws.com
 EOF
 fi
 
