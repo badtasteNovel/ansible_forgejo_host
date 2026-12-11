@@ -82,9 +82,14 @@
     # 問題）。
     proxy_map: "{{ lookup('file', harbor_home + '/proxy_map.json') | from_json }}"
     harbor_project_quota_bytes: 16106127360 # 15GiB；這個 quota 是系統預設值，新建的 project（包含下面 local 這個自製 image project）都會自動套用——9 個 project（8 個 proxy + 1 個 local）× 15GiB = 135GiB，留約 15GB 給 postgres/redis/trivy + 邊際（production 這顆碟整顆抓 150GB；dev 那顆只有 50GB，quota 只是上限不是預留空間，thin provisioning 下用不滿沒關係，見 var/hardware/debian-dev.yml 的說明）
-    robot_name: mirror-puller
     harbor_api_base: "http://127.0.0.1:{{ harbor_internal_http_port }}/api/v2.0" # 本機直連明文 HTTP，不透過 caddy-proxy——這支 playbook 本來就跑在 VM 自己身上，不需要繞一圈去過 TLS
-    harbor_secrets_dir: /srv/harbor/secrets # 執行期才生得出來的機密（robot secret）存這裡，root-only 可讀，對照這個專案 custom/.env 明文存機密的風格
+    # robot_name/harbor_secrets_dir 這兩個 vars 已經刪掉——mirror-puller
+    # robot 的建立整段搬到 apply.sh 的 post-openbao 區段（跟 local project
+    # 的 ci-daemon-push robot 同一個待遇、同一個理由，見下面「自製 image
+    # project（local）」那段的說明），secret 由 OpenBao 生成、出生就由
+    # OpenBao 持有；/srv/harbor/secrets 這整個「機密落地成檔案」的機制
+    # 2026-12-11 使用者下令整個消滅——任何機密只能活在 OpenBao 或單一
+    # 行程的記憶體裡，不落地成任何檔案。
 
   tasks:
     # ────────────────────────── rootless 使用者 ──────────────────────────
@@ -106,17 +111,12 @@
           - "{{ harbor_home }}" # harbor_installer_cache（{{ harbor_home }}/installer-cache）不用再獨立列一條——搬進 harbor_home 底下之後，這裡的 chown -R 已經會連帶處理到那個子目錄
 
     # ────────────────────────── admin 密碼：臨時值，之後交給 OpenBao 接管 ──────────────────────────
-    # harbor_admin_password 不是這支 playbook 自己生成的——改成 harbor.sh
+    # harbor_admin_password 不是這支 playbook 自己生成的——是 harbor.sh
     # 用 openssl 現場生成，透過 --extra-vars 傳進來（見該檔案 harbor_install()
-    # 的說明）。原本這裡用 ansible.builtin.password 生成、再寫進
-    # harbor_secrets_dir 底下的 admin-bootstrap-password 檔案，靠檔案當
-    # 「這支 playbook」跟「openbao-install.yml 那次完全獨立的 ansible-navigator
-    # 呼叫」之間的橋樑——使用者指出這違反「密碼只能存在 OpenBao」的原則
-    # （不該有任何密碼，即使是臨時值，落地在 OpenBao 以外的任何地方），改成
-    # 在 harbor.sh 這一個貫穿全程的 bash 行程裡生成/持有，export 給之後的
-    # openbao.sh 子行程，全程不落地任何檔案。這支 playbook 现在單純把
-    # extra-vars 傳進來的 harbor_admin_password 當成一般變數使用，不需要
-    # 再自己生成、也不需要再寫任何 admin-bootstrap-password 檔案。
+    # 的說明），只活在 harbor.sh/apply.sh 這一個 bash 行程的記憶體裡，
+    # 全程不落地任何檔案——「密碼只能存在 OpenBao（或單一行程的記憶體）」
+    # 是使用者定下的原則，任何臨時值都不准寫進檔案。這支 playbook 單純把
+    # extra-vars 傳進來的 harbor_admin_password 當成一般變數使用。
 
     # harbor_db_password 不走「臨時值→交給 OpenBao 接管」這套——這組密碼
     # 純粹是 Harbor 自己 docker-compose 內部 Postgres 用的，只有 Harbor
@@ -127,11 +127,6 @@
       ansible.builtin.set_fact:
         harbor_db_password: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
       no_log: true
-
-    # 這裡原本有一個提早建 harbor_secrets_dir 的 task + 把 harbor_admin_password
-    # 寫進 admin-bootstrap-password 檔案的 task——兩個都拿掉了，harbor_secrets_dir
-    # 第一次真正要用到是後面 robot-name/robot-secret 那一步，那裡自己有
-    # 一個同名的「確保目錄存在」task，不需要在這裡提早建一次。
 
     # ────────────────────────── 渲染 harbor.yml ──────────────────────────
     # 這個樣板裝機前故意沒有渲染（還留著 .j2 原始檔跟著整棵 srv/ 樹搬過來，
@@ -402,81 +397,20 @@
         status_code: [200]
       delegate_to: ansible_runner_host
 
-    - name: '查有沒有既有的 system-level robot 帳號（system robot 不能用 API 改權限，一律刪了重建，帶最新的 PROXY_MAP project 清單）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/robots?page_size=100"
-        url_username: admin
-        url_password: "{{ harbor_admin_password }}"
-        force_basic_auth: true
-      delegate_to: ansible_runner_host
-      register: harbor_existing_robots
-
-    - name: '刪掉既有的 robot 帳號（如果有）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/robots/{{ (harbor_existing_robots.json | selectattr('name', 'equalto', 'robot$' + robot_name) | first).id }}"
-        method: DELETE
-        url_username: admin
-        url_password: "{{ harbor_admin_password }}"
-        force_basic_auth: true
-        status_code: [200, 204]
-      delegate_to: ansible_runner_host
-      when: harbor_existing_robots.json | selectattr('name', 'equalto', 'robot$' + robot_name) | list | length > 0
-
-    - name: '組 robot 帳號的權限清單——每個 proxy project 一組固定的 access（pull + 非破壞性的 list/read，不給 delete）'
-      ansible.builtin.set_fact:
-        robot_permissions: "{{ robot_permissions | default([]) + [{
-          'kind': 'project',
-          'namespace': item.project,
-          'access': [
-            {'resource': 'repository', 'action': 'pull'},
-            {'resource': 'repository', 'action': 'list'},
-            {'resource': 'artifact', 'action': 'read'},
-            {'resource': 'artifact', 'action': 'list'},
-            {'resource': 'tag', 'action': 'list'},
-          ],
-        }] }}"
-      loop: "{{ proxy_map }}"
-      loop_control:
-        label: "{{ item.project }}"
-
-    - name: '建 robot 拉取帳號（每個 proxy project 的 pull + 非破壞性的 list/read，給 buildah/podman/containerd 拉圖用）'
-      ansible.builtin.uri:
-        url: "{{ harbor_api_base }}/robots"
-        method: POST
-        url_username: admin
-        url_password: "{{ harbor_admin_password }}"
-        force_basic_auth: true
-        body_format: json
-        body:
-          name: "{{ robot_name }}"
-          duration: -1
-          level: system
-          disable: false
-          description: "podman/buildah pull-through cache puller"
-          permissions: "{{ robot_permissions }}"
-        status_code: [201]
-      delegate_to: ansible_runner_host
-      register: harbor_robot_create
-
-    - name: "確保 {{ harbor_secrets_dir }} 存在（ansible.builtin.copy 不會自動建缺少的上層目錄，下面那個 task 沒有這行會直接失敗）"
-      ansible.builtin.file:
-        path: "{{ harbor_secrets_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0700"
-
-    - name: '把 robot 帳號的名稱/secret 存進本機檔案（root-only 可讀；跟這個專案 custom/.env 明文存機密的風格一致，見開頭說明）'
-      ansible.builtin.copy:
-        dest: "{{ harbor_secrets_dir }}/{{ item.name }}"
-        content: "{{ item.content }}"
-        owner: root
-        group: root
-        mode: "0600"
-      loop:
-        - { name: robot-name, content: "{{ harbor_robot_create.json.name }}" }
-        - { name: robot-secret, content: "{{ harbor_robot_create.json.secret }}" }
-      no_log: true
+    # ────────────────────────── mirror-puller robot：已搬到 apply.sh ──────────────────────────
+    # 原本這裡有一整段「查既有 robot → 刪除 → 組 proxy_map 權限清單 →
+    # POST 建 mirror-puller → 把 name/secret 寫進 /srv/harbor/secrets/
+    # 檔案」——2026-12-11 已經整段搬到 apply.sh 的 post-openbao 區段（跟
+    # 下面 local project robot 當年搬過去是同一個模式、疊加一個新理由）：
+    #   1. secret 必須由 OpenBao 生成、出生就由 OpenBao 持有——這支
+    #      playbook 執行的時間點 OpenBao 根本還不存在（裝機順序 harbor →
+    #      caddy → openbao），在這裡建 robot 就只能先發明一個臨時 secret，
+    #      而 openbao.sh 之前的 image-pull 視窗其實用 admin 的 bootstrap
+    #      密碼就夠（harbor_finalize() 的 podman login 現在就是用它），
+    #      不需要 mirror-puller 提早存在。
+    #   2. /srv/harbor/secrets/ 那套「機密落地成檔案」的機制使用者下令
+    #      整個消滅——robot-name/robot-secret 這兩個檔案跟著一起刪，任何
+    #      機密只能活在 OpenBao 或單一行程的記憶體裡。
 
     - name: '每週日 04:00 GC 排程（只回收 orphan blob，不刪 untagged manifest——digest-pull 的 base image 常態無 tag，刪 untagged 會每週整批清掉造成週期性 cache miss）'
       ansible.builtin.uri:
@@ -532,8 +466,7 @@
         msg:
           - "Harbor 已就緒：https://{{ harbor_hostname }}:{{ caddy_proxy_https_port }}（透過 caddy-proxy 連，不是 harbor_internal_http_port）"
           - "admin 密碼：目前還是現場生成的臨時值，apply.sh 呼叫完 openbao.sh 之後會立刻換成 OpenBao 管理的正式值，到時候向 OpenBao 要"
-          - "robot 拉取帳號存在 {{ harbor_secrets_dir }}/robot-name、{{ harbor_secrets_dir }}/robot-secret（root-only 可讀）"
-          - "local project robot 帳號（ci-daemon push 用）由 apply.sh 另外處理，密碼同樣交給 OpenBao 管理"
+          - "mirror-puller robot（pull-through cache 拉取用）跟 local project robot（ci-daemon push 用）都由 apply.sh 在 openbao.sh 之後建立，secret 由 OpenBao 生成並持有（secret/harbor/mirror-puller、secret/harbor/local-robot）"
 
     # 只刪 harbor-install.yml 自己：harbor.sh 的 harbor_install() 用這個
     # 檔案還存不存在判斷「要不要重裝」——不存在就代表上一輪已經成功裝過，

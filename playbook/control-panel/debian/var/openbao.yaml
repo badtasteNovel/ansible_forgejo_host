@@ -13,41 +13,43 @@
 # **跟 Harbor 的雞生蛋問題（以及解法）**：Harbor 必須最早裝（提供其他服務
 # image 的 pull-through cache），但 Harbor 自己的 admin 密碼現在要交給
 # OpenBao 管——OpenBao 根本還不存在的時候，Harbor 要怎麼有密碼可以用？解法
-# 是 harbor-install.yml 自己先用 `ansible.builtin.password` 現場生成一組
-# **臨時**密碼（整支 playbook 自己的 API 呼叫、harbor.yml 都先用這組），
-# 寫一份到 `{{ harbor_secrets_dir }}/admin-bootstrap-password`（root:root
-# 0600，跟同一個資料夾裡的 robot-name/robot-secret 待遇一致）。等
-# openbao-install.yml 真正裝起來之後，自己生一組**正式**密碼寫進 OpenBao
-# 的 KV，再讀那份臨時密碼檔案、用 Harbor 的「修改自己密碼」API
-# （`PUT /users/1/password`，old_password=臨時值）把 Harbor 的真實密碼改成
-# OpenBao 剛生的這組——從這一刻起，OpenBao 是唯一知道 Harbor 真實密碼的地方，
-# 那份臨時密碼檔案就被刪掉。完整流程見 openbao-install.yml 自己的說明。
+# 是 harbor.sh 用 openssl 現場生成一組**臨時** admin 密碼（只活在
+# apply.sh 這一個 bash 行程的記憶體裡，絕不落地成任何檔案——「機密只能
+# 存在 OpenBao 或單一行程的記憶體」是使用者定下的硬原則），harbor-install.yml
+# 的 API 呼叫、harbor_finalize() 寫 authfile 的 podman login 都先用這組。
+# 等 apply.sh 呼叫完 openbao.sh 之後，同一個行程直接生一組**正式**密碼進
+# OpenBao 的 KV，用 Harbor 的「修改自己密碼」API（`PUT /users/1/password`，
+# old_password=臨時值）把 Harbor 的真實密碼換成 OpenBao 這組——從這一刻起
+# OpenBao 是唯一知道 Harbor 真實密碼的地方。完整流程見 apply.sh
+# 「Harbor 帳密交給 OpenBao 管理」那段的說明。
 #
-# Harbor 的 push/pull robot 帳密（PUSH_ACCOUNT/PUSH_PASSWORD，var/harbor.yaml
-# 的 harbor_local_account/harbor_local_password）刻意**不**套用上面這套
-# 生成+交接的流程——這組密碼本來就是人自己選的（var/harbor.yaml 裡有完整
-# 理由），沒有要「生成」的必要，openbao-install.yml 只是把 `.env` 裡這組
-# 既有的值原封不動存一份進 OpenBao 的 KV 當備存查詢（跟 docker_account/
-# docker_pat 同一個待遇——OpenBao 存一份，但不是權威來源、也不會改這兩個值
-# 本身），讓之後 ci-daemon 要用的話，現場向 OpenBao 要就有，不用再透過
-# `.env` 烘焙進 ISO。
+# Harbor 的兩個 robot 帳號（local project 的 ci-daemon push 用、
+# mirror-puller 的 pull-through cache 拉取用）都比 admin 更乾淨：robot
+# 本身就是 harbor-secret-encode.yml（apply.sh 在 openbao.sh 之後呼叫的
+# 專責 playbook，見該檔案開頭的說明）建立的，secret 先由 OpenBao 生成
+# （encode.sh）、再拿去建 robot——出生
+# 那一刻 OpenBao 就是唯一真值來源，連臨時值都不存在。**兩個分支一視同仁**
+# （2026-12-11 使用者定案）：接外部既有 Harbor 的 VM 也在對方 Harbor 上
+# 建自己專屬的 robot（名稱帶 HARBOR_LOCAL_PROJECT_NAME 前綴保證多 VM
+# 不撞名），runtime.env 的 admin 等級憑證只在記憶體裡當 API 通行證，
+# 絕不寫進 OpenBao——root 登入只有真正跑 Harbor 伺服器的那台 VM 才持有
+# （secret/harbor/admin）。
 #
 # Forgejo（forgejo_admin_password）/RustFS（rustfs_access_key/secret_key）
-# 則是乾淨的情況——這兩個服務都排在 OpenBao 之後才裝，openbao-install.yml
-# 自己生成這幾個值、寫進 KV，Forgejo/RustFS 的 install playbook 在執行期
-# 現場向 OpenBao 要，從此這幾個值整個離開 `.env`。
+# 則是乾淨的情況——這兩個服務都排在 OpenBao 之後才裝，各自的 install
+# playbook 在執行期呼叫 encode.sh 現場生成/讀回，從此這幾個值整個離開
+# `.env`。
 #
 # OpenBao 自己也有同樣性質的「開瓶」問題：第一次 `bao operator init` 會
 # 產生 root_token/unseal_key，這組值沒有任何上層系統能幫忙保護（OpenBao
-# 還沒開瓶，不能拿它自己保護自己的開瓶鑰匙）——這是整個系統裡唯一一份
-# 「只能靠檔案權限保護、沒有任何 vault 替它加密」的機密，寫進
-# {{ openbao_secrets_dir }}/init.json，root:root、0600——跟 Harbor 自己
-# 的 admin-bootstrap-password/robot-secret 同一個待遇（這些檔案都是靠
-# harbor-install.yml/openbao-install.yml 裡「沒有 delegate_to 的 task 在
-# EE 容器裡其實是用真正的 root 身份跑」這個既有事實，才能安全地設成
-# root:root 0600——EE 容器本身是 apply.sh 這條完全以 root 身份執行的鏈路
-# 啟動的，不是 rootless podman，--user=0 在這裡是貨真價實的 root，見
-# openbao-install.yml/harbor-install.yml 自己的說明）。之後任何 playbook
+# 還沒開瓶，不能拿它自己保護自己的開瓶鑰匙）——這是整個系統裡**唯一一份**
+# 「只能靠檔案權限保護、沒有任何 vault 替它加密」的機密，也是唯一被允許
+# 落地成檔案的機密，寫進 {{ openbao_secrets_dir }}/init.json，root:root、
+# 0600（能安全成立靠的是「openbao-install.yml 裡沒有 delegate_to 的 task
+# 在 EE 容器裡其實是用真正的 root 身份跑」這個既有事實——EE 容器本身是
+# apply.sh 這條完全以 root 身份執行的鏈路啟動的，不是 rootless podman，
+# --user=0 在這裡是貨真價實的 root，見 openbao-install.yml 自己的說明）。
+# 之後任何 playbook
 # （openbao-install.yml 自己、forgejo-install.yml、rustfs-install.yml）要
 # 讀 OpenBao 的內容，一律是「非 delegate_to 的 task 直接讀這個 root:root
 # 檔案拿到 token」+「delegate_to: ansible_runner_host 的 uri task 實際打

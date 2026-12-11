@@ -270,7 +270,7 @@ PERSES_PLAYBOOK=/srv/ansible/playbook/perses-install.yml                 # 跟 r
 OTEL_COLLECTOR_PLAYBOOK=/srv/ansible/playbook/otel-collector-install.yml # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 DEX_PLAYBOOK=/srv/ansible/playbook/dex-install.yml                       # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 K3S_PLAYBOOK=/srv/ansible/playbook/k3s-install.yml                       # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
-HARBOR_SECRETS_DIR=/srv/harbor/secrets
+HARBOR_SECRET_ENCODE_PLAYBOOK=/srv/ansible/playbook/harbor-secret-encode.yml # Harbor 憑證交接/建立的專責 playbook（不是某個服務的 install playbook，跑完**不自刪**——重跑冪等靠 OpenBao guard，也留給之後手動輪替用），apply.sh 在 openbao.sh 之後呼叫，見該檔案開頭的完整說明
 LOCAL_HARBOR_CA_PATH=/srv/caddy/data/pki/authorities/local/root.crt # 本機裝 Harbor 時，caddy-proxy 的 CA——這不是裝機前簽好注入的東西，是 Caddy 自己用 tls internal 第一次處理 site 時才現場生成、寫進掛進去的 /data（見 caddy-proxy-install.yml），harbor.sh 要在 caddy-proxy-install.yml 跑完之後才會讀到這個檔案。路徑底下沒有多一層 caddy/——Caddyfile 的 `storage file_system /data` 就是直接指定 /data 本身當 storage 根目錄，不會再多一層；/data/caddy/ 這個目錄確實存在，但裡面只有 instance.uuid，跟這張 CA 無關，不要被名字騙了（caddy-proxy-install.yml 原本也多寫了這層，兩邊是同一個錯，一起修）
 LOCAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-local-harbor-ca.crt
 EXTERNAL_CA_TRUST_PATH=/usr/local/share/ca-certificates/bootstrap-services-external-harbor-ca.crt
@@ -292,8 +292,9 @@ MIRROR_CONF_PATH=/etc/containers/registries.conf.d/harbor-mirror.conf
 # 的 /etc/hosts 項目不是這個問題的答案——那只解決「這個字串連不連得到」，
 # 答案不了「這個字串本身是什麼」，不管內部裝的 hostname 還是外部填的 URL，
 # 另一個行程都無從查起，只能靠寫一份單一來源的檔案。不是密碼，
-# root:root 0644 即可——跟 HARBOR_SECRETS_DIR 底下 robot-name/robot-secret
-# 的機密待遇刻意不同。
+# root:root 0644 即可——機密（robot secret 等）從來不落地成檔案，一律
+# 只活在 OpenBao 或單一行程的記憶體裡，見 apply.sh mirror-puller 那段
+# 的說明。
 HARBOR_REGISTRY_LOCATION_PATH=/srv/harbor/registry-location
 
 # 讓任何服務的 .sh 腳本（現在是 forgejo.sh，以後新服務一樣直接呼叫，

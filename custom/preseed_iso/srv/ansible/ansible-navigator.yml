@@ -223,6 +223,16 @@ ansible-navigator:
       - src: /home/dex
         dest: /home/dex
         options: rw
+      # harbor-secret-encode.yml 的「寫 authfile」task 要寫
+      # /etc/credstore/harbor-mirror-auth.json——那個 task 沒有 delegate_to
+      # （在 EE 容器裡以真正的 root 身份跑，跟 openbao-install.yml 寫
+      # init.json 同一個既有事實），沒有這條掛載它寫到的只會是 EE 容器
+      # 自己的 overlay（CLAUDE.md 檢查清單 #2 點名的同一類 bug）。目錄
+      # 由 apply.sh 的集中 mkdir 先建好（ansible-navigator 啟動前驗證
+      # 全部來源路徑存在）。
+      - src: /etc/credstore
+        dest: /etc/credstore
+        options: rw
       # harbor_home（/srv/harbor）、caddy_proxy_home（/srv/caddy）都在這裡
       # 底下——late_command 裝機當下已經把 harbor.yml/憑證/vhost conf 這些
       # 東西直接放進最終位置了（見 control-panel/debian/debian.yml），harbor-install.yml/

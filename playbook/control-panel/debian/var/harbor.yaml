@@ -67,18 +67,17 @@ harbor_internal_http_port: 45443
 # 獨立消費者，分兩組只是多一組密碼要管，沒有實際安全收益，所以合併成一組、
 # 直接給 push+pull 權限。
 #
-# **這組密碼跟 harbor_admin_password 待遇完全一致，整個離開 `.env`、也
-# 不落地任何檔案**——使用者否決了「讓人自己決定、填在 .env」的做法：這組
-# 憑證本來就只給 ci-daemon 用，沒有理由要人手動決定值；後來也否決了
-# 「harbor-install.yml 生成臨時值、寫進 harbor_secrets_dir 底下的檔案，
-# 當跟 openbao-install.yml 之間的橋樑」這個原始設計——那違反「密碼只能
-# 存在 OpenBao」的原則。現在是 harbor.sh 自己用 openssl 現場生成這組
-# **臨時**secret（見 harbor_ensure_local_robot() 的說明），只活在
-# apply.sh 這一個行程的記憶體/環境變數空間裡，export 給之後的
-# openbao.sh；openbao-install.yml 再生一組**正式**值寫進 OpenBao 的
-# KV，呼叫 Harbor 的「刷新 robot secret」API（`PATCH /robots/{robot_id}`）
-# 把這個 robot 的真實 secret 換成那組值。之後 ci-daemon 要用這組憑證，
-# 向 OpenBao 要就有。
+# **這組密碼整個離開 `.env`、也不落地任何檔案，而且連臨時值都不存在**
+# ——使用者否決了「讓人自己決定、填在 .env」的做法（這組憑證本來就只給
+# ci-daemon 用，沒有理由要人手動決定值），也否決了「生成臨時值、寫進
+# 檔案當跨行程橋樑」的原始設計（違反「密碼只能存在 OpenBao 或單一行程
+# 記憶體」的原則）。現在的做法：robot 本身就是 apply.sh 在 openbao.sh
+# 之後才建立的——secret 先由 OpenBao 生成（encode.sh harbor/local-robot
+# secret=generate），再拿這個值直接 POST 建 robot，出生那一刻 OpenBao
+# 就是唯一真值來源。之後 ci-daemon 要用這組憑證，向 OpenBao 要就有
+# （ci-daemon-install.yml 透過 openbao-cli.sh 讀，存成 podman secret）。
+# mirror-puller（pull-through cache 拉取用的 system robot）也是同一個
+# 模式，見 apply.sh 同一段。
 #
 # 這個常數本身只是帳號名稱的固定尾碼（描述用途，不是識別用）——完整帳號
 # 名稱是 harbor.sh 組出來的「{{ 使用者填的 project 名稱 }}-ci-daemon-push」，

@@ -19,6 +19,11 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 if [ -f "$DEX_PLAYBOOK" ]; then
+  # image 透過 Harbor pull-through cache 拉（跟 forgejo.sh/openbao.sh
+  # 同一個模式，完整理由見 openbao.sh 的說明；ghcr.io 的上游走
+  # proxy_map.json 既有的 ghcr-proxy project）
+  dex_image=$(yq '.dex_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$dex_image" /srv/podman-svc/images/dex.tar
   echo "==> 開始安裝 Dex（ansible-navigator run dex-install.yml）..." >&2
   run_navigator "$DEX_PLAYBOOK" --extra-vars "dex_hostname=$DEX_HOSTNAME"
 else

@@ -26,14 +26,15 @@
 # **root_token/unseal_key 是整個系統裡唯一一份「沒有任何上層系統能保護
 # 它」的機密**——OpenBao 還沒開瓶之前，沒辦法拿 OpenBao 自己保護它自己的
 # 開瓶鑰匙，只能靠檔案權限：{{ openbao_secrets_dir }}/init.json，
-# root:root、0600，待遇跟 harbor_secrets_dir 底下 admin-bootstrap-password/
-# robot-secret 這些檔案一致。這能安全成立的前提是：這支 playbook裡「沒有
-# delegate_to」的 task，在 ansible-navigator 的 EE 容器裡其實是用真正的
-# root 身份跑（EE 容器是 apply.sh 這條以 root 身份啟動的鏈路自己
-# `podman run` 出來的，不是 rootless podman，ansible-navigator.yml 的
-# container-options 帶 --user=0——這點已經在 harbor-install.yml 自己寫
-# root:root 0600 的 harbor_secrets_dir 檔案時驗證過，這裡沿用同一個事實，
-# 不是新的假設）。這支自己要讀這個檔案拿 token，就是沒有 delegate_to 的
+# root:root、0600——這是整個系統裡**唯一**被允許落地成檔案的機密（其他
+# 所有機密一律只活在 OpenBao 或單一行程的記憶體裡，2026-12-11 使用者
+# 定下的原則；當年 harbor 那套 /srv/harbor/secrets/ 機密檔案已經整個
+# 消滅，見 apply.sh mirror-puller 那段的說明）。這能安全成立的前提是：
+# 這支 playbook裡「沒有 delegate_to」的 task，在 ansible-navigator 的
+# EE 容器裡其實是用真正的 root 身份跑（EE 容器是 apply.sh 這條以 root
+# 身份啟動的鏈路自己 `podman run` 出來的，不是 rootless podman，
+# ansible-navigator.yml 的 container-options 帶 --user=0）。
+# 這支自己要讀這個檔案拿 token，就是沒有 delegate_to 的
 # task 直接讀（靠上面這個事實、也靠 {{ openbao_secrets_dir }} 已經明確
 # 列進 ansible-navigator.yml 的 volume-mounts）；Forgejo/RustFS/ci-daemon
 # 不需要自己重複這段邏輯——它們改成呼叫 /srv/scripts/encode/openbao.sh
@@ -179,8 +180,8 @@
           api_addr      = "{{ openbao_addr }}"
           cluster_addr  = "https://127.0.0.1:8201"
 
-    - name: 'pull OpenBao image'
-      ansible.builtin.command: podman pull {{ openbao_image }}
+    - name: 'podman load /srv/podman-svc/images/openbao.tar（openbao.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這份 tar——這裡只是讀進 openbao 自己的 storage，服務使用者自己完全不連任何 registry，跟 forgejo-install.yml 同一個模式，見 openbao.sh 自己的說明）'
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/openbao.tar
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ openbao_user }}"

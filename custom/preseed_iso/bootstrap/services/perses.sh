@@ -15,6 +15,10 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 if [ -f "$PERSES_PLAYBOOK" ]; then
+  # image 透過 Harbor pull-through cache 拉（跟 forgejo.sh/openbao.sh
+  # 同一個模式，完整理由見 openbao.sh 的說明）
+  perses_image=$(yq '.perses_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$perses_image" /srv/podman-svc/images/perses.tar
   echo "==> 開始安裝 Perses（ansible-navigator run perses-install.yml）..." >&2
   # install_harbor：INSTALL_HARBOR 是 apply.sh 已經 export 的環境變數（這支
   # 腳本被 apply.sh 當子行程執行，直接繼承得到），perses.sh 排在呼叫鏈最

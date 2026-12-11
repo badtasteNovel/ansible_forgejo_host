@@ -150,18 +150,25 @@ harbor_install() {
     # 環境變數傳進來，這支不重新問、不重新算。
     harbor_registry="${HARBOR_HOSTNAME}:${CADDY_PROXY_HTTPS_PORT}"
 
-    # 不要再手動補 robot$ 前綴——實機撞過 "invalid username/password"：
-    # harbor-install.yml 寫進 robot-name 檔案的那個值，來自 Harbor API
-    # 建立 robot 之後回傳的 .json.name，Harbor 自己（src/controller/
-    # robot/controller.go：robot.Name = fmt.Sprintf("%s%s",
-    # config.RobotPrefix(ctx), r.Name)，RobotNamePrefix 預設值就是
-    # "robot$"）早就把這個前綴加上去了，檔案裡存的已經是完整的
-    # "robot$mirror-puller"，不是裸名字 "mirror-puller"。這裡再手動加
-    # 一次 robot\$，兩個前綴疊在一起變成 "robot$robot$mirror-puller"，
-    # 帳號名稱整個是錯的，podman login 自然回報帳密錯誤（不是密碼真的
-    # 錯，是使用者名稱就對不上任何存在的帳號）。
-    harbor_username=$(cat "$HARBOR_SECRETS_DIR/robot-name")
-    harbor_password=$(cat "$HARBOR_SECRETS_DIR/robot-secret")
+    # 這裡的登入身份是 admin（bootstrap 臨時密碼），不是 mirror-puller——
+    # 2026-12-11 重構：mirror-puller robot 的建立整段搬到 apply.sh 的
+    # post-openbao 區段（secret 由 OpenBao 生成、出生就由 OpenBao 持有，
+    # 不再有 /srv/harbor/secrets/ 底下的 robot-name/robot-secret 檔案），
+    # 所以 harbor_finalize() 執行的這個時間點 mirror-puller 根本還不存在。
+    # 這個 authfile 在 openbao.sh 之前唯一的消費者是 OpenBao 自己的 image
+    # pull（pull_and_save_via_harbor），admin 本來就能拉任何 project，用
+    # 已經在記憶體裡的 bootstrap 臨時密碼撐過這個視窗就夠——不需要為
+    # mirror-puller 再發明一個平行的臨時值。apply.sh 之後呼叫的
+    # harbor-secret-encode.yml 建完 pull robot 之後會用它的正式值收斂這份
+    # authfile（admin 密碼在同一支 playbook 開頭也會被輪替成 OpenBao
+    # 正式值，這份 admin 臨時登入反正即將失效）。
+    #
+    # 重跑情境（harbor_admin_bootstrap_password 是空的——Harbor 早就裝過，
+    # harbor_install() 沒有生成新的臨時值）：跳過登入。authfile 上一輪
+    # 已經被 harbor-secret-encode.yml 收斂成 pull robot 的正式值了，動它
+    # 反而會弄壞。
+    harbor_username="admin"
+    harbor_password="$harbor_admin_bootstrap_password"
   else
     if [ -z "$HARBOR_URL" ] || [ -z "$HARBOR_USERNAME" ] || [ -z "$HARBOR_PASSWORD" ]; then
       echo "錯誤：外部 Harbor 的網址/帳密沒填完整" >&2
@@ -242,16 +249,26 @@ harbor_finalize() {
   # harbor-reverse-proxy.yml 處理（caddy.sh 跑之前就渲染好，不需要在這裡
   # 事後重啟 caddy-proxy），見該函式自己的說明，這裡不用再做任何事。
 
-  echo "==> podman login ${harbor_registry}..."
-  mkdir -p "$(dirname "$HARBOR_MIRROR_CREDENTIAL_PATH")"
-  printf '%s' "$harbor_password" | podman login --authfile "$HARBOR_MIRROR_CREDENTIAL_PATH" --username "$harbor_username" --password-stdin "$harbor_registry"
-  # root-only，不開任何群組——這份函式本身的工作到這裡就結束了，不會自己
-  # 去 pull 任何 image。之後任何服務要用這份憑證拉 image，是透過
-  # config.sh 的 pull_and_save_via_harbor()（systemd-run + LoadCredential=），
-  # 不是直接讀這個檔案，所以不需要、也不該開放給任何使用者的 UID 直接讀，
-  # 見該函式自己的說明。
-  chown root:root "$HARBOR_MIRROR_CREDENTIAL_PATH"
-  chmod 600 "$HARBOR_MIRROR_CREDENTIAL_PATH"
+  # harbor_password 空字串 = 重跑情境（本機裝分支、Harbor 早就裝過，
+  # harbor_install() 沒有生成新的 admin 臨時密碼）——跳過登入，authfile
+  # 上一輪已經被 harbor-secret-encode.yml 收斂成 pull robot 的正式值，
+  # 動它反而會弄壞。
+  # 外部 Harbor 分支的 harbor_password 一律非空（runtime.env 的常設值），
+  # 永遠會走到登入。
+  if [ -n "$harbor_password" ]; then
+    echo "==> podman login ${harbor_registry}（身份：${harbor_username}——兩個分支都是 admin 等級的過渡登入，只為了撐過 openbao.sh 自己的 image pull，harbor-secret-encode.yml 之後會把 authfile 收斂成 pull-only robot 的正式值）..."
+    mkdir -p "$(dirname "$HARBOR_MIRROR_CREDENTIAL_PATH")"
+    printf '%s' "$harbor_password" | podman login --authfile "$HARBOR_MIRROR_CREDENTIAL_PATH" --username "$harbor_username" --password-stdin "$harbor_registry"
+    # root-only，不開任何群組——這份函式本身的工作到這裡就結束了，不會自己
+    # 去 pull 任何 image。之後任何服務要用這份憑證拉 image，是透過
+    # config.sh 的 pull_and_save_via_harbor()（systemd-run + LoadCredential=），
+    # 不是直接讀這個檔案，所以不需要、也不該開放給任何使用者的 UID 直接讀，
+    # 見該函式自己的說明。
+    chown root:root "$HARBOR_MIRROR_CREDENTIAL_PATH"
+    chmod 600 "$HARBOR_MIRROR_CREDENTIAL_PATH"
+  else
+    echo "==> 跳過 podman login（重跑情境：admin 臨時密碼不存在，authfile 已經是上一輪 harbor-secret-encode.yml 收斂好的 pull robot 正式值）..."
+  fi
 
   # 把 proxy_map.json 的每一條上游對照，寫成 registries.conf.d 的 mirror 設定
   # ——寫完之後，任何 rootless 使用者 podman pull docker.io/... 之類的指令，

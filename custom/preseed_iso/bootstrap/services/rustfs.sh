@@ -17,6 +17,10 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 if [ -f "$RUSTFS_PLAYBOOK" ]; then
+  # image 透過 Harbor pull-through cache 拉（跟 forgejo.sh/openbao.sh
+  # 同一個模式，完整理由見 openbao.sh 的說明）
+  rustfs_image=$(yq '.rustfs_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$rustfs_image" /srv/podman-svc/images/rustfs.tar
   echo "==> 開始安裝 RustFS（ansible-navigator run rustfs-install.yml）..." >&2
   run_navigator "$RUSTFS_PLAYBOOK" --extra-vars "rustfs_hostname=$RUSTFS_HOSTNAME"
 else

@@ -21,6 +21,19 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 if [ -f "$OTEL_COLLECTOR_PLAYBOOK" ]; then
+  # otelcol 本體的 image 透過 Harbor pull-through cache 拉（跟 forgejo.sh/
+  # openbao.sh 同一個模式，完整理由見 openbao.sh 的說明）。
+  # bucket-exporter 是本機 podman build 的，它 Dockerfile 的兩個 FROM
+  # base image（digest 釘住的 golang:alpine、gcr.io 的 distroless/static）
+  # 這一輪**還沒**改走這條路——digest 釘住的 FROM 參照經過 podman save/
+  # load 之後 manifest digest 不保證還對得上（docker-archive 格式會丟
+  # manifest digest），「先 pull_and_save 再 load 進 otel-collector 的
+  # storage、讓 build 用本地現成的」這招對 digest 參照不成立，build 時
+  # 的 pull 目前仍然是「試 mirror → 401 → 靜默 fallback 直連上游」，
+  # 已知缺口，之後要補要先解 digest 保留問題（oci-archive 格式或改用
+  # tag 參照），不是加一行 pull_and_save 就完事。
+  otel_collector_image=$(yq '.otel_collector_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$otel_collector_image" /srv/podman-svc/images/otel-collector.tar
   echo "==> 開始安裝 otel-collector（ansible-navigator run otel-collector-install.yml）..." >&2
   run_navigator "$OTEL_COLLECTOR_PLAYBOOK"
 else

@@ -27,6 +27,10 @@ source /srv/ansible/config.sh
 # 傳這個值的理由一致。
 
 if [ -f "$CI_DAEMON_PLAYBOOK" ]; then
+  # image 透過 Harbor pull-through cache 拉（跟 forgejo.sh/openbao.sh
+  # 同一個模式，完整理由見 openbao.sh 的說明）
+  ci_daemon_image=$(yq '.ci_daemon_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$ci_daemon_image" /srv/podman-svc/images/ci-daemon.tar
   echo "==> 開始安裝 ci-daemon（ansible-navigator run ci-daemon-install.yml）..." >&2
   run_navigator "$CI_DAEMON_PLAYBOOK" --extra-vars "install_harbor=$INSTALL_HARBOR"
 else

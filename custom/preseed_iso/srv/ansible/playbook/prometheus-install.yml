@@ -107,16 +107,16 @@
 
     # ────────────────────────── 起服務 ──────────────────────────
 
-    - name: 'pull Prometheus/node-exporter image'
-      ansible.builtin.command: "podman pull {{ item }}"
+    - name: 'podman load Prometheus/node-exporter image（prometheus.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這兩份 tar——這裡只是讀進 prometheus 自己的 storage，服務使用者自己完全不連任何 registry，跟 forgejo-install.yml 同一個模式）'
+      ansible.builtin.command: "podman load -i {{ item }}"
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ prometheus_user }}"
       environment: "{{ rootless_podman_env }}"
       changed_when: true
       loop:
-        - "{{ prometheus_image }}"
-        - "{{ node_exporter_image }}"
+        - /srv/podman-svc/images/prometheus.tar
+        - /srv/podman-svc/images/node-exporter.tar
 
     - name: '寫 prometheus.yml（scrape config：自己 + node-exporter + otel-collector + rustfs-bucket-exporter——後三個都是透過 Prometheus 自己的 pasta -T 轉送摸到的 127.0.0.1 端點，見上面的完整說明）'
       ansible.builtin.copy:

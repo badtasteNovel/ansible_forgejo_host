@@ -149,8 +149,8 @@
 
     # ────────────────────────── 起服務 ──────────────────────────
 
-    - name: 'pull buildkit image'
-      ansible.builtin.command: podman pull {{ ci_daemon_image }}
+    - name: 'podman load /srv/podman-svc/images/ci-daemon.tar（ci-daemon.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這份 tar——這裡只是讀進 ci-daemon 自己的 storage，服務使用者自己完全不連任何 registry，跟 forgejo-install.yml 同一個模式）'
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/ci-daemon.tar
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ ci_daemon_user }}"
@@ -275,6 +275,44 @@
       become_user: "{{ ci_daemon_user }}"
       environment: "{{ rootless_podman_env }}"
       when: (install_harbor | default(false) | bool) and ci_daemon_harbor_push_credential_check.rc != 0
+      changed_when: true
+      no_log: true
+
+    # ────────────────────────── mirror-puller 拉取憑證 ──────────────────────────
+    # 2026-12-11 使用者要求：puller 憑證也要交給 ci-daemon——buildkitd
+    # build 時拉 base image 要透過 Harbor mirror 認證用。跟上面
+    # harbor_push_credential 同一個「先備好、實際接線是之後 buildkitd
+    # registry 設定的範圍」待遇、同一個單一 JSON podman secret 模式。
+    # 不像 push 憑證 gate 在 install_harbor 上——secret/harbor/mirror-puller
+    # 兩個分支都存在（harbor-secret-encode.yml 在本機裝跟外部既有 Harbor
+    # 上都建一個這台 VM 專屬的 pull-only robot，secret 由 OpenBao 生成並
+    # 持有），無條件讀得到。
+    - name: '向 OpenBao 要 Harbor 的 mirror-puller 拉取憑證'
+      ansible.builtin.command: "sudo -u openbao /srv/scripts/decode/openbao-cli.sh harbor/mirror-puller"
+      delegate_to: ansible_runner_host
+      register: ci_daemon_harbor_pull_secret
+      changed_when: false
+      no_log: true
+
+    - name: '查 harbor_pull_credential 這個 podman secret 是否已經存在（ci-daemon 自己的 rootless secret store）'
+      ansible.builtin.command: podman secret exists harbor_pull_credential
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ ci_daemon_user }}"
+      environment: "{{ rootless_podman_env }}"
+      register: ci_daemon_harbor_pull_credential_check
+      failed_when: false
+      changed_when: false
+
+    - name: '建立 harbor_pull_credential 這個 podman secret（內容就是 openbao-cli.sh 原封不動的 JSON 輸出，{"account":...,"secret":...}）'
+      ansible.builtin.command: podman secret create harbor_pull_credential -
+      args:
+        stdin: "{{ ci_daemon_harbor_pull_secret.stdout }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ ci_daemon_user }}"
+      environment: "{{ rootless_podman_env }}"
+      when: ci_daemon_harbor_pull_credential_check.rc != 0
       changed_when: true
       no_log: true
 

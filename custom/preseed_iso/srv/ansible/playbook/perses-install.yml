@@ -992,8 +992,8 @@
 
     # ────────────────────────── 起服務 ──────────────────────────
 
-    - name: 'pull Perses image'
-      ansible.builtin.command: podman pull {{ perses_image }}
+    - name: 'podman load /srv/podman-svc/images/perses.tar（perses.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這份 tar——這裡只是讀進 perses 自己的 storage，服務使用者自己完全不連任何 registry，跟 forgejo-install.yml 同一個模式）'
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/perses.tar
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ perses_user }}"

@@ -20,6 +20,17 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 if [ -f "$OPENBAO_PLAYBOOK" ]; then
+  # image 改走 Harbor pull-through cache（2026-12-11 使用者要求：除了
+  # Harbor 自己（offline installer，沒有 pull）跟 caddy-proxy（TLS 反代
+  # 還沒起來前就得先拉自己，見 caddy-proxy-install.yml 的說明）之外，
+  # 所有服務的 image 一律透過 Harbor 拉）——跟 forgejo.sh 同一個模式：
+  # ansible-runner 身份 + root-only authfile（pull_and_save_via_harbor），
+  # 存成 tar，playbook 只 podman load，服務使用者自己完全不碰網路/憑證。
+  # 注意這個時間點 authfile 裡還是 harbor_finalize() 寫的 admin 臨時登入
+  # （mirror-puller robot 要等 apply.sh 在這之後的 post-openbao 區段才
+  # 建立），admin 一樣拉得動任何 project，不影響。
+  openbao_image=$(yq '.openbao_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$openbao_image" /srv/podman-svc/images/openbao.tar
   echo "==> 開始安裝 OpenBao（ansible-navigator run openbao-install.yml）..." >&2
   run_navigator "$OPENBAO_PLAYBOOK"
 else

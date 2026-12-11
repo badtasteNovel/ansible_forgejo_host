@@ -100,7 +100,11 @@ ensure_ee_image
 # 強制功能，沒有條件分支會跳過，但集中建好的理由跟 harbor 一樣：
 # ansible-navigator 驗證的是掛載清單裡*全部*的路徑，不分散到各自 .sh
 # 自己顧自己的比較不會漏。
-mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao /home/prometheus /home/perses /home/otel-collector /home/dex
+# /etc/credstore 跟著一起建——ansible-navigator 容器啟動前驗證 volume-mounts
+# 清單裡*全部*的來源路徑存在（上面同一個教訓），harbor-secret-encode.yml
+# 要寫 authfile 需要這個目錄被掛進 EE 容器，第一次 run_navigator 之前就
+# 得存在，不能等 harbor_finalize() 的 mkdir -p。
+mkdir -p /home/harbor /home/caddy-proxy /home/forgejo /home/rustfs /home/ci-daemon /home/openbao /home/prometheus /home/perses /home/otel-collector /home/dex /etc/credstore
 
 # 先宣告成空字串，純粹是給人看的文件（標示「這支腳本最後會用到這個變數」），
 # 不影響行為——harbor_setup 執行完之後會直接覆寫成真正的值，沒有加這行
@@ -126,155 +130,48 @@ harbor_finalize
 "$SCRIPT_DIR/openbao.sh"
 
 # ────────────────────────── Harbor 帳密交給 OpenBao 管理 ──────────────────────────
-# 這整段故意不寫進 harbor-install.yml 或 openbao-install.yml 任何一邊的
-# playbook——這是跨 Harbor/OpenBao 兩個服務的事，不屬於任何一個服務自己
-# 的安裝範疇，放進任何一邊的 playbook 都會讓那支 playbook 多扛一個跟它
-# 自己職責無關的責任。apply.sh 本來就是唯一同時知道兩個服務存不存在、
-# 呼叫順序的地方，直接在這裡用 bash + curl/encode.sh 處理，不假手任何
-# Ansible playbook。
+# 實際的交接/建立邏輯整段搬進 harbor-secret-encode.yml（2026-12-11 使用者
+# 要求：這段不要用 bash 寫在這裡，獨立成專責的 playbook，跟服務的
+# install playbook 也徹底分開——除了 k3s-install.yml 因為要寫 containerd
+# 的 registries.yaml auth 而自己讀 OpenBao 之外，其他 playbook 不再內嵌
+# 任何 Harbor/OpenBao 憑證邏輯）。
 #
-# 這裡有兩組不一樣的東西，不要混在一起：
-# 1. 「拿去認證、授權呼叫 Harbor API 的 admin 密碼」——$harbor_api_pass，
-#    不管本機裝還是外部既有都一定要有，純粹是通行證，從頭到尾不存進
-#    OpenBao。
-# 2. 「新建的 ci-daemon robot 帳號自己的 secret」——這才是真正要交給
-#    OpenBao 的東西，而且 OpenBao 從建立那一刻就是唯一真值來源：先問
-#    OpenBao 要（它會生成並存好），拿到的值直接拿去建立 Harbor robot
-#    帳號，不需要先建臨時值再事後輪替。
+# apply.sh 在這裡只剩一個責任：它是唯一持有那幾個**只活在記憶體裡的值**
+# 的行程（harbor_admin_bootstrap_password 是 harbor.sh 在這個行程裡現場
+# 生成的、HARBOR_USERNAME/PASSWORD 是 runtime.env 匯進來的環境變數、
+# harbor_registry/harbor_port 是 harbor_install() 算出來留在這個作用域
+# 的），用 --extra-vars 把它們傳進 playbook——這是唯一能跨過「bash 行程
+# → ansible-navigator EE 容器」邊界又不落地檔案的管道，跟 harbor.sh 傳
+# harbor_admin_password 給 harbor-install.yml 是同一個已接受的做法
+# （引數在 /proc 短暫可見，跟 sshpass -e 同級的低風險取捨）。用 jq -n
+# 組一包 JSON 當單一 --extra-vars 引數——逐一 key=value 的寫法會被值裡
+# 的空白/引號弄壞，JSON 由 jq 正確轉義，什麼字元都安全。
 #
-# ENCODE_OPENBAO 固定路徑——跟 ci-daemon-install.yml/k3s-install.yml 呼叫
-# 同一支腳本。這裡用 sudo -u openbao（這支腳本要讀 openbao 這個使用者
-# 擁有的 /srv/openbao/secrets/init.json）——apply.sh 自己已經是 root
-# （最前面已經檢查過 id -u == 0），root 切到任何使用者本來就不需要額外
-# 的 sudoers 授權，跟 ansible-runner 需要 ALL=(root) NOPASSWD 那組授權
-# 是不同情境（那是給非 root 使用者的 delegate_to 呼叫用的）。
-ENCODE_OPENBAO=/srv/scripts/encode/openbao.sh
-
-# 先查 secret/harbor/local-robot 是否已經存在——這是比「每個子步驟各自
-# 判斷」更可靠的「這整段流程是否已經做完」依據。實機撞過的真正問題：
-# 本機裝分支重跑時，$harbor_admin_bootstrap_password 是空的（Harbor 早就
-# 裝過），所以改向 OpenBao 要現有的正式密碼來用——這組密碼拿去authenticate
-# 沒問題，但如果 project 存在、robot 不存在（例如上一輪執行到一半被中斷），
-# 下面 ci-daemon 那段會直接 exit 1，導致整支 apply.sh 從此無法重跑：不管
-# 重跑幾次，都會在同一個地方卡住，因為「project 已存在、robot 不存在」這
-# 個狀態本身不會自己消失。加這一層查詢之後，只要 secret/harbor/local-robot
-# 已經確實存在（代表上一輪真的完整跑完這整段——admin 密碼交接 + robot
-# 建立都做完了），整段直接跳過，不會再去動 admin 密碼、也不會再嘗試建立
-# robot；只有在這個 secret 真的還不存在時，才會進到下面的邏輯。
-openbao_root_token=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
-harbor_local_robot_registered=$(curl -fsS -H "X-Vault-Token: ${openbao_root_token}" "http://127.0.0.1:${OPENBAO_API_PORT}/v1/secret/data/harbor/local-robot" 2>/dev/null) || true
-
-if [ -n "$harbor_local_robot_registered" ]; then
-  echo "==> secret/harbor/local-robot 已經存在，Harbor 帳密已經交給 OpenBao 管理過了，跳過整段（不重新换 admin 密碼、不重新建立 robot）..." >&2
-else
-  if [ "$INSTALL_HARBOR" = "true" ]; then
-    harbor_api_base="http://127.0.0.1:${harbor_port}/api/v2.0"
-    harbor_api_user="admin"
-    harbor_api_pass="$harbor_admin_bootstrap_password"
-
-    # $harbor_admin_bootstrap_password 只有「這次真的新裝了 Harbor」才非空
-    # ——如果是重跑、Harbor 早就裝過，這裡沒有能力（也不該假設）知道目前
-    # 真正的 admin 密碼是什麼；上面已經先排除過「secret/harbor/local-robot
-    # 已存在」這個「整段早就做完」的情況，這裡會走到 else 分支，通常只發生
-    # 在「admin 密碼已經交接過，但 robot 還沒建好就中斷」這種窄窗口。
-    if [ -n "$harbor_api_pass" ]; then
-      echo "==> 把 Harbor admin 密碼換成 OpenBao 管理的正式值..." >&2
-      harbor_admin_password_real=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/admin username=admin password=generate | jq -r '.password')
-      curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X PUT "${harbor_api_base}/users/1/password" \
-        -H 'Content-Type: application/json' \
-        -d "{\"old_password\":\"${harbor_api_pass}\",\"new_password\":\"${harbor_admin_password_real}\"}" >/dev/null
-
-      # 换完之後，接下來所有呼叫都要改用正式值認證——舊的臨時值這個時間點
-      # 已經失效，Harbor 不會再接受它。
-      harbor_api_pass="$harbor_admin_password_real"
-    else
-      echo "==> Harbor admin 密碼這次沒有新的臨時值（重跑、admin 密碼早就交接過），改向 OpenBao 要現有的正式值..." >&2
-      # 沒有臨時值，但下面「ci-daemon push 帳號」那一段還是需要一組能認證
-      # 的 admin 密碼——這個時間點 OpenBao 裡已經是正式值了（上一輪成功
-      # 執行過），直接問 OpenBao 要現有的值就有（encode.sh 本身是「不存在
-      # 才生成，已存在就直接回傳現有值」，不會因為再呼叫一次而换掉）。
-      harbor_api_pass=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/admin username=admin password=generate | jq -r '.password')
-    fi
-  else
-    harbor_api_base="https://${harbor_registry}/api/v2.0"
-    harbor_api_user="$HARBOR_USERNAME"
-    harbor_api_pass="$HARBOR_PASSWORD"
-  fi
-
-  # ────────────────────────── ci-daemon push 帳號：建立 + 交給 OpenBao ──────────────────────────
-  # project（$HARBOR_LOCAL_PROJECT_NAME，bootstrap-services 表單問出來的）
-  # 是使用者自己填的名稱，不是自動湊的尾碼——外部既有 Harbor 可能同時被
-  # 多台 VM 接上，使用者自己決定要用的名字，比程式自動湊一個合不合適的
-  # 尾碼更直接。robot 帳號名稱是這個 project 名稱再加上 harbor_local_account
-  # （var/harbor.yaml 的固定字面值，描述用途，不是識別用）這個固定尾碼——
-  # project 名稱本身已經保證全域唯一，不需要再疊一層識別碼。
-  #
-  # 檢查順序故意先查 robot、再查 project，不是反過來：robot 帳號名稱已經
-  # 唯一，是真正可靠的等冪性判斷依據——理論上重跑這段時，上面
-  # secret/harbor/local-robot 的查詢就會先擋掉，不會跑到這裡；這裡仍然
-  # 保留這層檢查，是處理「admin 密碼已經交接過、但 robot 建立到一半被
-  # 中斷，secret/harbor/local-robot 因此還不存在」這個窄窗口。只有在
-  # robot 真的不存在、project 卻已經存在時，才代表狀態真的不明（這個
-  # 名字可能已經被別的 VM 用掉，或者就是上面說的中斷情境），不該靜默
-  # 沿用，直接 exit 1，請使用者重新跑 bootstrap-services 填一個沒人用過
-  # 的名字（跟直接拿同一份 JSON 重跑 apply.sh 不一樣，同一個名字重跑
-  # 一定再撞一次，必須換名字、必須整支表單重新跑過，見
-  # bootstrap-services/main.go 那一題的說明）。
-  harbor_local_account_base=$(yq '.harbor_local_account' /srv/ansible/var/harbor.yaml)
-  harbor_local_account="${HARBOR_LOCAL_PROJECT_NAME}-${harbor_local_account_base}"
-  harbor_local_robot_name="robot\$${harbor_local_account}"
-
-  echo "==> 確認 Harbor（${harbor_api_base}）上有 local project robot 帳號（${harbor_local_robot_name}）..." >&2
-  harbor_existing_robots=$(curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" "${harbor_api_base}/robots?page_size=100")
-  if jq -e --arg n "$harbor_local_robot_name" '[.[] | select(.name == $n)] | length > 0' <<<"$harbor_existing_robots" >/dev/null; then
-    echo "==> ${harbor_local_robot_name} 已經存在，跳過建立..." >&2
-  else
-    echo "==> ${harbor_local_robot_name} 不存在，確認 local project（${HARBOR_LOCAL_PROJECT_NAME}）的狀態..." >&2
-    harbor_existing_projects=$(curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" "${harbor_api_base}/projects?page_size=100")
-    if jq -e --arg n "$HARBOR_LOCAL_PROJECT_NAME" '[.[] | select(.name == $n)] | length > 0' <<<"$harbor_existing_projects" >/dev/null; then
-      echo "錯誤：project「${HARBOR_LOCAL_PROJECT_NAME}」已經存在，但對應的 robot 帳號「${harbor_local_robot_name}」不存在——這個名字可能已經被接到同一個 Harbor 的別的 VM 用過，或是上次建立到一半被中斷。請用 sudo ~/bootstrap/bootstrap-services 重新填一個沒人用過的 local project 名稱，不要直接拿同一份 JSON 重跑 apply.sh（名字不變一定會再撞一次）" >&2
-      exit 1
-    fi
-
-    echo "==> local project 不存在，建立（自製 image 用，不是 proxy-cache）..." >&2
-    curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X POST "${harbor_api_base}/projects" \
-      -H 'Content-Type: application/json' \
-      -d "{\"project_name\":\"${HARBOR_LOCAL_PROJECT_NAME}\",\"metadata\":{\"public\":\"false\",\"auto_scan\":\"true\"}}" >/dev/null
-
-    echo "==> 向 OpenBao 要 ${harbor_local_robot_name} 的正式 secret..." >&2
-    harbor_local_robot_secret=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/local-robot account="$harbor_local_robot_name" secret=generate | jq -r '.secret')
-
-    echo "==> 建立 ${harbor_local_robot_name}（repository push/pull/list + artifact/tag create，push+pull 共用一組——確認過這個 project 只有 ci-daemon 會碰，沒有另一個只需要唯讀的獨立消費者，分兩組沒有實際安全收益）..." >&2
-    harbor_local_robot_create_body=$(jq -n \
-      --arg name "$harbor_local_account" \
-      --arg secret "$harbor_local_robot_secret" \
-      --arg ns "$HARBOR_LOCAL_PROJECT_NAME" \
-      '{
-        name: $name,
-        secret: $secret,
-        duration: -1,
-        level: "project",
-        disable: false,
-        description: "local project image push/pull account (ci-daemon)",
-        permissions: [{
-          kind: "project",
-          namespace: $ns,
-          access: [
-            {resource: "repository", action: "pull"},
-            {resource: "repository", action: "push"},
-            {resource: "repository", action: "list"},
-            {resource: "artifact", action: "create"},
-            {resource: "artifact", action: "read"},
-            {resource: "artifact", action: "list"},
-            {resource: "tag", action: "create"},
-            {resource: "tag", action: "list"}
-          ]
-        }]
-      }')
-    curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X POST "${harbor_api_base}/robots" \
-      -H 'Content-Type: application/json' -d "$harbor_local_robot_create_body" >/dev/null
-  fi
-fi
+# install_harbor 也一起傳——不管它是 true 還是 false 都要建 pull robot
+# （使用者定案：每台 VM 都有自己獨立的 pull/push 憑證），但 admin 交接
+# 只有本機裝分支要做（root 登入只存在於真正跑 Harbor 伺服器的那台 VM 的
+# OpenBao），playbook 裡面還是需要這個值分流。
+#
+# harbor_port 只有本機裝分支有值（harbor_install() 的 if 分支才算），
+# 外部分支傳空字串（playbook 的 harbor_api_base 只在本機分支用到它）。
+harbor_secret_encode_vars=$(jq -n \
+  --arg install_harbor "$INSTALL_HARBOR" \
+  --arg harbor_registry "$harbor_registry" \
+  --arg harbor_port "${harbor_port:-}" \
+  --arg bootstrap "$harbor_admin_bootstrap_password" \
+  --arg ext_user "$HARBOR_USERNAME" \
+  --arg ext_pass "$HARBOR_PASSWORD" \
+  --arg project "$HARBOR_LOCAL_PROJECT_NAME" \
+  '{
+    install_harbor: $install_harbor,
+    harbor_registry: $harbor_registry,
+    harbor_port: $harbor_port,
+    harbor_admin_bootstrap_password: $bootstrap,
+    external_admin_username: $ext_user,
+    external_admin_password: $ext_pass,
+    harbor_local_project_name: $project
+  }')
+run_navigator "$HARBOR_SECRET_ENCODE_PLAYBOOK" --extra-vars "$harbor_secret_encode_vars"
 
 # 這裡曾經多一支 rclone.sh（apply.sh 在這條鏈裡順便寫一次
 # /etc/rclone/rclone.conf）——已經整個拿掉了，不是遺漏：NAS 密碼現在完全

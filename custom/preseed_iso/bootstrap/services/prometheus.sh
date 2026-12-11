@@ -17,6 +17,12 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 if [ -f "$PROMETHEUS_PLAYBOOK" ]; then
+  # 兩個 image 都透過 Harbor pull-through cache 拉（跟 forgejo.sh/
+  # openbao.sh 同一個模式，完整理由見 openbao.sh 的說明）
+  prometheus_image=$(yq '.prometheus_image' /srv/ansible/var/images.yaml)
+  node_exporter_image=$(yq '.node_exporter_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$prometheus_image" /srv/podman-svc/images/prometheus.tar
+  pull_and_save_via_harbor "$node_exporter_image" /srv/podman-svc/images/node-exporter.tar
   echo "==> 開始安裝 Prometheus（ansible-navigator run prometheus-install.yml）..." >&2
   run_navigator "$PROMETHEUS_PLAYBOOK"
 else

@@ -139,6 +139,21 @@
 
     # ────────────────────────── 渲染 config.yaml ──────────────────────────
 
+    # issuer 用 dex_service_alias（固定別名），不是 dex_hostname（操作者
+    # 表單填的、隨時可能改的值）——2026-12-11 使用者糾正：ci.yaml.gotmpl
+    # 的 argo-workflows release 已經把 server.sso.issuer 寫死成
+    # "https://dex.svc.internal"（跟這裡用的是同一個 dex_service_alias
+    # 字面值），OIDC spec 要求 client 拿去打 discovery 的 issuer URL 跟
+    # IdP 自己回報的 issuer 欄位必須逐字相同，兩邊不一致會讓 argo-server
+    # 的 OIDC discovery 直接判定 mismatch、整個 SSO 流程失敗。這裡改成
+    # 跟 ci.yaml.gotmpl 對齊，單一事實來源永遠是 service-aliases.yaml。
+    # 已知但現在不處理的後續影響：Dex 的 discovery 文件裡
+    # authorization_endpoint 也會跟著用這個別名組出來，而那個 URL是給
+    # 人類瀏覽器導向用的——dex.svc.internal 只在 k3s 叢集內（透過
+    # node-local-dns）能解析，瀏覽器解析不到。這個問題只有在真的部署
+    # Argo Workflows（目前 redirectURIs 還是 PLACEHOLDER）才會真正浮現，
+    # 留到那時候一起處理，跟這個專案一路以來「還不存在的消費者不先猜答案」
+    # 的慣例一致。
     - name: '寫 config.yaml（issuer/storage/web/staticPasswords/staticClients）'
       ansible.builtin.copy:
         dest: "{{ dex_home }}/config.yaml"
@@ -146,7 +161,7 @@
         group: "{{ dex_user }}"
         mode: "0600" # 跟 openbao-install.yml 的 config.hcl 同一個待遇——這份檔案內容直接含 password hash/client secret，不是像 perses 的 config.yaml 那樣純公開設定，不能 world-readable
         content: |
-          issuer: "https://{{ dex_hostname }}"
+          issuer: "https://{{ dex_service_alias }}"
           storage:
             type: sqlite3
             config:
@@ -183,8 +198,8 @@
 
     # ────────────────────────── 起服務 ──────────────────────────
 
-    - name: 'pull Dex image'
-      ansible.builtin.command: podman pull {{ dex_image }}
+    - name: 'podman load /srv/podman-svc/images/dex.tar（dex.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這份 tar——這裡只是讀進 dex 自己的 storage，服務使用者自己完全不連任何 registry，跟 forgejo-install.yml 同一個模式）'
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/dex.tar
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ dex_user }}"
