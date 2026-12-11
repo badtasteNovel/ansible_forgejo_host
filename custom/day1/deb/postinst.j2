@@ -115,14 +115,31 @@ chmod 750 /srv/podman-svc/images
 ### await/ 是被動輪詢用的腳本，內容本身就是給任何服務使用者看的，沒有
 ### 敏感度顧慮，整個開放成 podman-svc 可讀＋可執行：目錄 g+x、檔案
 ### g+rx（不給 g+w）——跟上面 /srv/podman-svc 那組 chgrp/chmod 同一個
-### 模式。/srv/scripts 底下其他資料夾（encode/decode/jobs/podman）維持
-### 原樣不動。
+### 模式。/srv/scripts 底下其他資料夾（encode/decode/podman）維持原樣
+### 不動。
 chgrp podman-svc /srv/scripts
 chmod 710 /srv/scripts
 
 chgrp -R podman-svc /srv/scripts/await
 find /srv/scripts/await -type d -exec chmod 710 {} +
 find /srv/scripts/await -type f -exec chmod 750 {} +
+
+### /srv/scripts/jobs/backups/——這兩支腳本實際執行時都不是 root 身份：
+### forgejo-volume-sync.sh 由 rustfs 的 systemd --user unit 透過
+### `sudo -u forgejo` 執行（真正 execve() 的 euid 是 forgejo，不是幫忙
+### 切換身份的 sudo 本身那個已提升的 root）；trigger-rustfs-backup.sh
+### 是 rustfs 自己的 systemd --user unit 直接 ExecStart，euid 本來就是
+### rustfs。兩者都不是 root，在維持 root:root 0700（day1.deb payload
+### 解壓出來的預設值，理由同上）的狀況下，核心的 execve() 權限檢查
+### 看到的擁有者/權限位兩個都對不上，兩個 unit 都會直接
+### "Permission denied"/code=203——跟 sudoers 授權範圍無關（sudoers 只管
+### 「能不能切換身份」，不管「切換過去那個身份能不能摸到檔案」，跟上面
+### openbao.sh 那組 chown 評論是同一個教訓）。這兩支腳本內容本身跟
+### await/ 一樣沒有敏感度顧慮（真正的密碼都是執行時才向 OpenBao/
+### nas-clone 現取，不在腳本裡），所以用跟 await/ 完全一樣的模式開放：
+### podman-svc 可讀＋可執行（forgejo、rustfs 都是 podman-svc 成員）。
+chgrp podman-svc /srv/scripts/jobs/backups/forgejo-volume-sync.sh /srv/scripts/jobs/backups/trigger-rustfs-backup.sh
+chmod 750 /srv/scripts/jobs/backups/forgejo-volume-sync.sh /srv/scripts/jobs/backups/trigger-rustfs-backup.sh
 
 ### home/{{ vm_user }}/bootstrap、home/{{ vm_user }}/scripts——dpkg 已經
 ### 把檔案放到位，這裡補擁有者（.deb 裡的檔案預設是 root:root）。

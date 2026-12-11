@@ -257,6 +257,38 @@
         - "{{ rustfs_s3_port }}"
         - "{{ rustfs_console_port }}"
 
+    # ────────────────────────── 排程備份：forgejo_data/forgejo_db_data 兩個 bucket 的擁有者改成 forgejo ──────────────────────────
+    # 這兩個 bucket 資料夾本身跟其他 bucket 一樣，是裝機時 late_command
+    # 通用磁碟迴圈建的，擁有者預設是 rustfs（這顆分割區的 owner，見本檔案
+    # 開頭「rootless_service_dirs 故意傳空清單」那段的說明）、0751。但實際
+    # 寫入這兩個資料夾的不是 rustfs 自己，是 forgejo-volume-sync.sh——整支
+    # 腳本以 forgejo 身份跑（見下面 forgejo-volume-sync.service 的
+    # ExecStart），要在這兩個資料夾底下 mkdir 當天的日期子資料夾、
+    # podman cp 把 dump 檔案放進去。rustfs:rustfs 0751 底下 forgejo 只有
+    # execute（可以穿越，不能寫入），dev-range VM 上實測撞過：
+    # `forgejo dump` 本身成功，但後續 `podman cp` 寫回 host 時整個失敗
+    # ——`podman cp` 的 copier 嘗試把目的地資料夾 chmod 成可寫，forgejo
+    # 不是那個資料夾的擁有者，`chmod` 需要的擁有權不符，直接
+    # "operation not permitted"。
+    #
+    # 修法跟上面 /srv/scripts/encode、decode 那組 openbao.sh 的 chown
+    # 同一個道理（postinst.j2 自己的註解：「只改擁有者，不改權限位」）：
+    # 把這兩個資料夾的擁有者從 rustfs 改成 forgejo，模式維持 0751 不變。
+    # trigger-rustfs-backup.sh（以 rustfs 身份跑，rsync 讀這兩個資料夾）
+    # 不受影響——0751 的 other 本來就有 execute，rsync 只需要能穿越＋讀
+    # 裡面的檔案，檔案本身是 forgejo-volume-sync.sh 自己建立的，預設
+    # mode 不會把 other 的讀權限收掉。
+    - name: '把 forgejo_data/forgejo_db_data 這兩個 bucket 資料夾的擁有者從 rustfs 改成 forgejo（forgejo-volume-sync.sh 要用 forgejo 身份寫入）'
+      ansible.builtin.file:
+        path: "{{ vm_rustfs_storage_mount_path }}/{{ item }}"
+        state: directory
+        owner: "{{ forgejo_user }}"
+        group: "{{ forgejo_user }}"
+        mode: "0751"
+      loop:
+        - "{{ forgejo_volumes.forgejo_data_volume }}"
+        - "{{ forgejo_volumes.forgejo_db_data_volume }}"
+
     # ────────────────────────── 排程備份 ──────────────────────────
     # 原本（day0/day1 兩階段重寫前的舊版 preseed.cfg.j2）是 root 的
     # 系統 unit——重寫時整個被漏掉沒有搬過去（舊版的「見 preseed.cfg.j2」
