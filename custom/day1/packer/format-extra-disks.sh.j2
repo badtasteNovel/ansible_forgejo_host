@@ -44,13 +44,26 @@ mkfs.ext4 -F /dev/{{ dev }}{{ loop.index }}
 mkdir -p {{ part.mount_path }}
 echo "UUID=$(blkid -s UUID -o value /dev/{{ dev }}{{ loop.index }}) {{ part.mount_path }} ext4 defaults,nofail 0 2" >> /etc/fstab
 mount /dev/{{ dev }}{{ loop.index }} {{ part.mount_path }}
+chown {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ part.mount_path }}
+chmod 0751 {{ part.mount_path }}
 {% if part.bucket_names is defined %}
 {% for bucket in part.bucket_names %}
-mkdir -p {{ part.mount_path }}/{{ bucket }}
+{# bucket 自己的 owner 可以覆蓋掉分割區預設的 owner——RustFS 自己寫入的
+   bucket 沒設就照舊跟分割區走（rustfs），但 forgejo_data/forgejo_db_data
+   這兩個 bucket 實際寫入的是 forgejo（forgejo-volume-sync.sh 整支以
+   forgejo 身份跑，見 rustfs-install.yml 開頭的說明），分割區統一 chown
+   完才長出來的 bucket 資料夾如果繼承 rustfs，forgejo 對自己要寫入的
+   bucket 只有 execute、沒有 write，podman cp 寫回 host 時會在「把目的地
+   chmod 成可寫」那一步直接 operation not permitted（dev-range VM 上
+   實測撞過）。這裡在每個 bucket 各自 chown 一次，比起之前曾經在
+   rustfs-install.yml 裡用一個額外的 Ansible task 事後補 chown，這台 VM
+   從真正第一次開機、這個 bucket 資料夾被建出來那一刻起就是對的，不需要
+   等某支 playbook 執行到那一行才補救。 #}
+mkdir -p {{ part.mount_path }}/{{ bucket.name }}
+chown {{ bucket.owner | default(part.owner) | default('root') }}:{{ bucket.owner | default(part.owner) | default('root') }} {{ part.mount_path }}/{{ bucket.name }}
+chmod 0751 {{ part.mount_path }}/{{ bucket.name }}
 {% endfor %}
 {% endif %}
-chown{{ ' -R' if part.bucket_names is defined else '' }} {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ part.mount_path }}
-chmod 0751 {{ part.mount_path }}
 {% endfor %}
 {% endfor %}
 
