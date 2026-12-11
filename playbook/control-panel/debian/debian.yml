@@ -789,5 +789,5 @@
       ansible.builtin.debug:
         msg:
           - "is_dev=true，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容）。"
-          - "接下來跑 task range:deploy——會直接在 WSL2 本機用 QEMU 開機（passt 當使用者空間網路後端 + port-forward 轉發 SSH/WireGuard 埠，見 playbook/range/deploy.yml 的說明），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
+          - "接下來跑 task range:up ——會直接在 WSL2 本機用 QEMU 開機（passt 當使用者空間網路後端 + port-forward 轉發 SSH/WireGuard 埠，見 playbook/range/deploy.yml 的說明），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
       when: is_dev
