@@ -183,7 +183,11 @@ fi
 # 完全不相容，harbor-install.yml 用的 `del(...)`/`.services[].x = {...}`
 # 這種語法只有 Go 版才支援）二進位檔要用的——GitHub release 的實際檔案是從
 # objects.githubusercontent.com 這個 CDN 網域送出來的，跟 release 頁面本身
-# 的 github.com 是兩個不同網域，要一起開。
+# 的 github.com 是兩個不同網域，要一起開；.ansible.com 是
+# ansible-galaxy collection install kubernetes.core 要連的
+# galaxy.ansible.com（2026-12-11 新增 kubernetes.core 這個依賴時，實機跑
+# build 真的撞到 TCP_DENIED，見下面這段說明本來就寫好的復原流程——這一條
+# 是靠實機驗證補上的，不是跟其他幾條一樣單靠閱讀 Containerfile 推出來的）。
 # 這幾個都不是猜的，是對著 Containerfile 實際的 FROM/RUN 內容推出來的，
 # 但沒有實機跑過完整 build 驗證過（Docker Hub 的 CDN 網域名稱尤其
 # 可能隨時間/地區改變，跟專案其他「依通用知識寫成、沒有實機驗證」的
@@ -202,6 +206,7 @@ if [ ! -f /etc/squid/allowed_domains.txt ]; then
 .files.pythonhosted.org
 .github.com
 .githubusercontent.com
+.ansible.com
 EOF
 fi
 
