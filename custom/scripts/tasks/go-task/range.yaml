@@ -78,7 +78,7 @@ tasks:
 
         echo "" >&2
         echo "靶場用的最終磁碟已經產好（custom/range/generated/iso/${vm_name}/${vm_name}-system.qcow2），已經裝好 day-0+day-1 全部內容。" >&2
-        echo "接下來跑 task range:deploy，會直接在 WSL2 本機用 QEMU 開機。" >&2
+        echo "接下來跑 task range:up，會直接在 WSL2 本機用 QEMU 開機。" >&2
 
   up:
     desc: "直接在 WSL2 本機用 QEMU 把 task range:build 產出的磁碟開機（不碰 Windows/Hyper-V）——每次都對這份磁碟現場建一張全新的 COW overlay 掛給 VM，效果跟速度對齊以前 Vagrant 的 linked_clone + destroy/up，實際流程見 playbook/range/deploy.yml（原本整段寫在這裡的 bash，改寫成那支 playbook，理由見它自己的開頭說明——這裡只留最外層的使用者前置檢查）。如果 custom/range/generated/snapshots/ 底下已經有存過的快照（見 task range:snapshot），會先讓你用 gum choose 選要不要從某一個快照繼續（不用每次都重跑 20 分鐘的 bootstrap-services），沒有任何快照的話完全不會問、維持原本的行為"
