@@ -103,12 +103,25 @@ if [ ! -f "$SSL_CERT_DIR/squidCA.pem" ]; then
   # 從來沒經過 squid（EE 容器原本用 --network=host 直接打外網，繞過
   # squid 的稽核），這輪改成走 http_proxy/https_proxy 經過 squid 之後，
   # 才第一次真的用嚴格驗證的用戶端去檢查這張自簽 CA。
+  # 下面這兩條 -addext（subjectKeyIdentifier/authorityKeyIdentifier）：
+  # 實機撞過第二個同類 bug——這次是 EE build container 裡
+  # `ansible-galaxy collection install kubernetes.core` 連
+  # galaxy.ansible.com 噴 "[SSL: CERTIFICATE_VERIFY_FAILED] certificate
+  # verify failed: Missing Authority Key Identifier"。跟上面 Key Usage
+  # 那次是同一個根因模式：`openssl req -x509` 不帶 -addext 時，這台機器
+  # 的 openssl 版本不會自動幫自簽 CA 補上 Subject Key Identifier，squid
+  # 動態簽發的葉證書因此也沒有可以指回這張 CA 的 Authority Key
+  # Identifier，較新版 openssl 的嚴格鏈驗證（Python ssl 模組會踩到，
+  # curl/openssl 預設比較寬容）直接判定這條鏈不可信。修法一樣是明確補上
+  # 這兩個 extension，不是等上游哪天改預設值。
   openssl req -new -newkey rsa:4096 -sha256 -days 3650 -nodes -x509 \
     -keyout "$SSL_CERT_DIR/squidCA.key" \
     -out "$SSL_CERT_DIR/squidCA.crt" \
     -subj "/CN=debian-vm squid full-bump CA (EE build only)" \
     -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign"
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -addext "subjectKeyIdentifier=hash" \
+    -addext "authorityKeyIdentifier=keyid:always,issuer:always"
   cat "$SSL_CERT_DIR/squidCA.key" "$SSL_CERT_DIR/squidCA.crt" >"$SSL_CERT_DIR/squidCA.pem"
 fi
 # proxy 不是這支腳本自己建的使用者——它是 Debian 的 base-passwd 套件在
