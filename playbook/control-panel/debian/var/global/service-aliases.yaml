@@ -1,0 +1,33 @@
+# 5 個走 Caddy Host-based 路由的服務的固定內部別名——跟 harbor_hostname/
+# forgejo_hostname/rustfs_hostname/perses_hostname/dex_hostname（操作者
+# 在 bootstrap-services 表單填的、隨時可能改掉的值）完全獨立。2026-12-11
+# 使用者提出的原則：這個專案的 DNS（hostname）是可以給操作者自己改的，
+# 不能是任何東西（尤其 k3s 側）拿來識別「這是哪一個服務」唯一的依據——
+# 這幾個值寫死在這裡，不經過表單、不受 tld 影響，Caddy 的 site block
+# 同時比對這個跟 `_hostname` 兩個名字（見各自 sites.d/*.caddy.j2 的
+# site address 那一行），k3s 側（目前是 node-local-dns 的 customDomains，
+# 見 custom/preseed_iso/srv/k3s/helmfile/values/network/
+# node-local-dns.yaml.gotmpl）只認這個，從頭到尾不碰 `_hostname`。
+#
+# 只有這 5 個——OpenBao/ci-daemon 走固定 port（caddy_proxy_openbao_port/
+# caddy_proxy_ci_daemon_port，專案常數，操作者改不了，Caddy 根本不用比對
+# Host header 就能決定轉去哪個後端）、Prometheus/otel-collector 純內部
+# 從來沒有對外（更沒有對 k3s）曝露過、caddy-proxy 自己是路由器本身不是
+# 「被路由到的後端」——這 5 個原本就沒有「DNS 被改掉會連不到」這個問題，
+# 不需要另外補別名，見 CLAUDE.md 2026-12-11 的說明。
+#
+# 放在 var/global/ 不是放進各服務自己的 var/<service>.yaml：跟
+# var/global/wireguard.yaml 同一個理由——這是「這台 VM 上不只一個消費者
+# 要讀的常數」（每個服務自己的 *-install.yml 要讀去渲染 Caddy site，
+# k3s-install.yml 也要讀去餵 node-local-dns），集中放一個地方，不要讓
+# k3s-install.yml 還要額外多掛 5 個服務各自的 var 檔案才能拿到這幾個值。
+#
+# 命名規則固定是 <service>.svc.internal——跟 harbor_hostname 預設值
+# "harbor.internal" 刻意用不同的中段（.svc.）區分開，即使操作者把 tld
+# 從 internal 改成別的值，這幾個別名也完全不受影響（寫死的字面值，不是
+# 用 tld 這個變數組出來的）。
+harbor_service_alias: "harbor.svc.internal"
+forgejo_service_alias: "forgejo.svc.internal"
+rustfs_service_alias: "rustfs.svc.internal"
+perses_service_alias: "perses.svc.internal"
+dex_service_alias: "dex.svc.internal"

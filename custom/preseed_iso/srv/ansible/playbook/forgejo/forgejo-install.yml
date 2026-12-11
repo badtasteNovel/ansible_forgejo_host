@@ -106,6 +106,7 @@
     - /srv/ansible/var/forgejo.yaml
     - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑過「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
+    - /srv/ansible/var/global/service-aliases.yaml # forgejo_service_alias——渲染 forgejo.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
     # wireguard_cluster_vm_address 不再從 var/global/wireguard.yaml 讀——
     # 那份檔案裡的值是 build time 依 is_dev 猜好的字面值，config.sh 的
     # run_navigator() 現在對每一支 playbook 無條件用 --extra-vars 蓋這個

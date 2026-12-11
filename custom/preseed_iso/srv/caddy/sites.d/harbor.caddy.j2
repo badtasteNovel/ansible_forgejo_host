@@ -1,4 +1,9 @@
-{{ harbor_hostname }}:{{ caddy_proxy_internal_port }} {
+# harbor_service_alias（var/global/service-aliases.yaml 的固定常數，不受
+# harbor_hostname/tld 影響）跟 harbor_hostname 同時掛在這個 site block
+# 上——人類瀏覽器還是打 harbor_hostname，但 k3s 側（node-local-dns 的
+# customDomains）只認這個不會變的別名，見該檔案開頭「DNS 不能是服務的
+# 唯一識別值」那段完整說明。2026-12-11 新增。
+{{ harbor_hostname }}:{{ caddy_proxy_internal_port }}, {{ harbor_service_alias }}:{{ caddy_proxy_internal_port }} {
 	tls internal
 {% if install_harbor %}
 	reverse_proxy 127.0.0.1:{{ harbor_internal_http_port }}

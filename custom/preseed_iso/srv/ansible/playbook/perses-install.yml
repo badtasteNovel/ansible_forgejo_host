@@ -96,6 +96,7 @@
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
     - /srv/ansible/var/harbor.yaml # vm_harbor_mount_path——只在 install_harbor=true 時渲染 harbor.yaml 這個 dashboard 才用得到，但這份檔案本身是無條件複製進來的永久共用基礎設施（跟 harbor-install.yml 自己載入它同一個道理），不需要額外用 when 包住這個 vars_files 項目
     - /srv/ansible/var/rustfs.yaml # vm_rustfs_storage_mount_path——RustFS 跟 caddy-proxy/WireGuard 同一層級，是強制安裝的服務，不像 Harbor 那樣有 install_harbor 這種「本機裝還是接外部既有的」分支，所以下面渲染 provisioning/rustfs.yaml 這個 dashboard 不需要任何 when 條件，永遠會寫
+    - /srv/ansible/var/global/service-aliases.yaml # perses_service_alias——渲染 perses.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
 
   # install_harbor 這個變數（下面「渲染 provisioning/harbor.yaml」那個 task
   # 的 when 條件）沒有在這裡給預設值，是 perses.sh 用 --extra-vars 傳進來

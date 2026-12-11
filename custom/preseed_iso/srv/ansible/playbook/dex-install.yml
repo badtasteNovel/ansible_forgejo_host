@@ -88,6 +88,7 @@
     - /srv/ansible/var/dex.yaml
     - /srv/ansible/var/images.yaml # dex_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user——重啟 caddy-proxy 讓它吃到剛渲染的 dex.caddy 要用，跟 perses-install.yml/forgejo-install.yml 同一個理由
+    - /srv/ansible/var/global/service-aliases.yaml # dex_service_alias——渲染 dex.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
 
   # dex_hostname 沒有在這裡給預設值，是 dex.sh 用 --extra-vars 傳進來的
   # 必填值（跟 harbor_hostname 待遇一樣），見上面開頭的完整說明。

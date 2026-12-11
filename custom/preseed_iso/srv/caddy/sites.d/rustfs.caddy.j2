@@ -29,7 +29,12 @@
 # 具名 podman network，後來發現那個方向在 rootless 多使用者隔離下原理上
 # 就走不通，已經整個改回來，完整說明見 podman-network.sh「為什麼沒有第三
 # 個具名網路」。
-{{ rustfs_hostname }}:{{ caddy_proxy_internal_port }} {
+# rustfs_service_alias（var/global/service-aliases.yaml 的固定常數，不受
+# rustfs_hostname/tld 影響）跟 rustfs_hostname 同時掛在這個 site block
+# 上——人類瀏覽器還是打 rustfs_hostname，但 k3s 側（node-local-dns 的
+# customDomains）只認這個不會變的別名，見該檔案開頭「DNS 不能是服務的
+# 唯一識別值」那段完整說明。2026-12-11 新增。
+{{ rustfs_hostname }}:{{ caddy_proxy_internal_port }}, {{ rustfs_service_alias }}:{{ caddy_proxy_internal_port }} {
 	tls internal
 	reverse_proxy 127.0.0.1:{{ rustfs_console_port }}
 }

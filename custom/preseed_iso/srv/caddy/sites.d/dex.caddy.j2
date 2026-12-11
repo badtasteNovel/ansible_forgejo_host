@@ -13,7 +13,13 @@
 # 現在是 pasta:-T,...（精準轉送單一埠，見 caddy-proxy-install.yml 自己的
 # 完整說明），容器內部打 127.0.0.1:{{ dex_port }} 會被 pasta 轉送到 host
 # 真正的同一個埠。
-{{ dex_hostname }} {
+# dex_service_alias（var/global/service-aliases.yaml 的固定常數，不受
+# dex_hostname/tld 影響）跟 dex_hostname 同時掛在這個 site block 上——
+# 人類瀏覽器還是打 dex_hostname，但 k3s 側（node-local-dns 的
+# customDomains，argo-workflows 的 OIDC issuer 之後也會改成用這個）只認
+# 這個不會變的別名，見該檔案開頭「DNS 不能是服務的唯一識別值」那段完整
+# 說明。2026-12-11 新增。
+{{ dex_hostname }}, {{ dex_service_alias }} {
 	tls internal
 	reverse_proxy 127.0.0.1:{{ dex_port }}
 }

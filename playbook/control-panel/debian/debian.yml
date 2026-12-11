@@ -525,6 +525,12 @@
         dest: "{{ day1_payload_dir }}/srv/ansible/var/global/wireguard.yaml"
         mode: "0600"
 
+    - name: '複製 var/global/service-aliases.yaml 進 day1_payload_dir/srv/ansible/var/global/（純字面值，沒有 Jinja 運算式要解析，跟 wireguard.yaml 不一樣，直接 copy 就好，不需要 template）'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/var/global/service-aliases.yaml"
+        dest: "{{ day1_payload_dir }}/srv/ansible/var/global/service-aliases.yaml"
+        mode: "0600"
+
     - name: '寫 runtime.env（docker_account/docker_pat/nas_host/nas_username/nas_password）'
       ansible.builtin.copy:
         dest: "{{ day1_payload_dir }}/srv/ansible/runtime.env"

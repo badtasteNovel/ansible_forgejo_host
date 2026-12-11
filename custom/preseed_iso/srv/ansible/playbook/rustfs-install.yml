@@ -92,6 +92,7 @@
     - /srv/ansible/var/forgejo.yaml # forgejo_user——forgejo-volume-sync.service 的 ExecStart 要用（這支 service 整個是在備份 Forgejo 的 volume，本來就得知道 Forgejo 那邊的身份）
     - /srv/ansible/var/otel-collector.yaml # otel_collector_otlp_http_port——RustFS 推 OTLP metrics 給 otel-collector 要用，見下面「推 OTLP metrics 給 otel-collector」那段的完整說明
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port/caddy_proxy_https_port——原本在下面 vars: 用字面值寫死，使用者質疑「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上從 harbor-install.yml copy-paste 下來的慣例，而且這個慣例在 pasta -T 遷移那一輪把這份 vars_files 整個移除時漏補字面值，實機上直接噴過 'caddy_proxy_user' is undefined——var/caddy-proxy.yaml 本來就是這三個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
+    - /srv/ansible/var/global/service-aliases.yaml # rustfs_service_alias——渲染 rustfs.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
 
   vars:
     # rustfs_s3_port/rustfs_console_port 現在從 var/rustfs.yaml（上面
