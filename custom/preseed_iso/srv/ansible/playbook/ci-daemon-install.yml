@@ -104,17 +104,18 @@
   gather_facts: false
 
   vars_files:
-    # 這五份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # 這幾份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
     # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
-    # 檔案。var/harbor.yaml 只是為了 harbor_local_account 這個寫死常數
-    # （不是密碼）才列進來，裡面的 docker_account/docker_pat/
-    # harbor_internal_http_port 這支 playbook 完全不會引用，留著沒用也
-    # 無害。
+    # 檔案。var/harbor.yaml 原本只是為了 harbor_local_account 這個寫死
+    # 常數才列進來（組 Harbor local-robot 帳號名稱用）——改用
+    # decode/openbao-cli.sh 純讀取既有憑證之後，這支 playbook 已經完全
+    # 不需要知道帳號名稱本身（openbao-cli.sh 回傳的就是既有的
+    # account/secret 整組），所以把這份 vars_files 拿掉，不留一個其實
+    # 沒有任何值被用到的 include。
     - /srv/ansible/var/ci-daemon.yaml
     - /srv/ansible/var/images.yaml # ci_daemon_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_ci_daemon_port
-    - /srv/ansible/var/harbor.yaml # harbor_local_account
     # wireguard_cluster_peer_subnet 不再從 var/global/wireguard.yaml 讀——
     # 那份檔案裡的值是 build time 依 is_dev 猜好的字面值，這支 playbook
     # 唯一用到它的地方只是最後印出來的那行說明文字，config.sh 的
@@ -214,11 +215,15 @@
     # ci-daemon 之前的裝機步驟完成 Harbor 的 admin/local-robot 交接，把
     # 正式值寫進 secret/harbor/local-robot 了（見該檔案開頭的說明）；外部
     # 既有的 Harbor 不是這個專案管理的範圍，install_harbor=false 時這整段
-    # 直接跳過，不會跟著生出一組「對不上任何真正 Harbor robot 帳號」的
-    # 假憑證——這組憑證不是這支呼叫新生成的，是向既有的值要（account 欄位
-    # 填的值只在「這個路徑真的不存在」時才會被拿來當新值用，見
-    # encode.sh 自己的說明；實務上這個路徑一定早就存在了，這裡呼叫等於
-    # 單純的「要既有值」）。
+    # 直接跳過。
+    #
+    # 這裡純粹是「要一個已知一定存在的既有值」，不是生成新的——原本借用
+    # /srv/scripts/encode/openbao.sh（account=...secret=generate）湊出來，
+    # 那組參數從頭到尾都不會真的被用到（這個路徑早就存在），卻還是得照
+    # 它「沒有就生成」的語法填好看起來像是會寫入新值的參數，名實不符。
+    # 改用專門的 /srv/scripts/decode/openbao-cli.sh（純讀取、不會生成或
+    # 寫入任何東西，見該檔案自己的說明）——這支就是為了補上「playbook 要
+    # 讀一個已知路徑卻沒有對應的純讀取腳本」這個缺口才新增的。
     #
     # 這組憑證存成 podman secret，不落地成任何檔案——跟
     # forgejo-install.yml 的 forgejo_secret_key/forgejo_db_password 同一個
@@ -226,9 +231,9 @@
     # 檔案」那段的完整說明）：明文寫進 env 檔案等於密碼長期以明文形式躺在
     # 檔案系統上，podman secret 才是這個專案對「要餵給容器的密碼」的
     # 一致做法。account/secret 存成**一個**secret（harbor_push_credential，
-    # 內容是 encode.sh 回傳的原始 JSON），不是兩個——這兩個值本來就只會
-    # 一起被用到（認證永遠是帳號+密碼一組），拆成兩個獨立的 secret 沒有
-    # 任何好處，只是多一次 create、多一個檔案。buildkitd 容器本身目前
+    # 內容是 openbao-cli.sh 回傳的原始 JSON），不是兩個——這兩個值本來就
+    # 只會一起被用到（認證永遠是帳號+密碼一組），拆成兩個獨立的 secret
+    # 沒有任何好處，只是多一次 create、多一個檔案。buildkitd 容器本身目前
     # 還沒有掛這個 secret 做任何事——buildctl client 推 image 到 Harbor
     # 時目前是自己帶認證資訊，不是由這個常駐的 buildkitd daemon 處理
     # 登入，這裡先讓憑證能被這個 rootless 使用者自己的 secret store 讀到，
@@ -236,7 +241,7 @@
     # podman secret create 的目標就已經備好，不是這次的範圍。
 
     - name: '向 OpenBao 要 Harbor 的 local-robot push 憑證'
-      ansible.builtin.command: "sudo -u openbao /srv/scripts/encode/openbao.sh harbor/local-robot account=robot${{ harbor_local_account }} secret=generate" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 同一個呼叫同一個理由
+      ansible.builtin.command: "sudo -u openbao /srv/scripts/decode/openbao-cli.sh harbor/local-robot" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 呼叫 encode.sh 同一個理由
       delegate_to: ansible_runner_host
       register: ci_daemon_harbor_push_secret
       changed_when: false

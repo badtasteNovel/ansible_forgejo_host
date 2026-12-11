@@ -67,10 +67,28 @@ nas_password: "{{ lookup('env', 'NAS_PASSWORD') }}"
 # 以後要「哪個 bucket 備份哪個 volume」不需要另外維護一張對照表。
 forgejo_volumes: "{{ lookup('file', playbook_dir + '/../../../custom/preseed_iso/srv/ansible/playbook/forgejo/var/volumes.yaml') | from_yaml }}"
 # 目前已知要用到的 bucket——每一個在裝機時就會在 {{ vm_rustfs_storage_mount_path }}
-# 底下建好對應的同名資料夾（見 preseed.cfg.j2）。這兩個是 Forgejo 唯一需要
-# 備份的兩塊狀態：forgejo_data（本身的 git repo/設定）跟 forgejo_db_data
-# （forgejo-db 的 postgres PGDATA）。之後其他服務要備份，直接在這份清單
-# 加一個名字就好（不一定要跟上面兩個一樣繞 lookup，單純字串也可以）。
+# 底下建好對應的同名資料夾（見 format-extra-disks.sh.j2）。這兩個是 Forgejo
+# 唯一需要備份的兩塊狀態：forgejo_data（本身的 git repo/設定）跟
+# forgejo_db_data（forgejo-db 的 postgres PGDATA）。之後其他服務要備份，
+# 直接在這份清單加一項就好（不一定要跟上面兩個一樣繞 lookup，單純字串當
+# name 也可以）。
+#
+# 每一項是 {name, owner} 的 dict，不是單純字串——owner 明確指定
+# forgejo_user，因為這兩個 bucket 雖然長在 RustFS 自己的分割區底下，實際
+# 寫入的卻是 forgejo（forgejo-volume-sync.sh 整支以 forgejo 身份跑，見
+# rustfs-install.yml 開頭的說明），不是 rustfs 自己。如果不指定，
+# format-extra-disks.sh.j2 預設會讓 bucket 資料夾跟分割區本身一樣歸
+# rustfs——對這兩個 bucket 來說是錯的（forgejo 對 rustfs:rustfs 0751 底下
+# 的資料夾只有 execute、沒有 write，podman cp 把備份檔案寫回 host 時會在
+# 「把目的地 chmod 成可寫」那一步直接 operation not permitted，dev-range
+# VM 上實測撞過）。這個 owner 曾經改成在 rustfs-install.yml 裡用一個額外
+# 的 Ansible task 事後補 chown——使用者明確要求改掉：分割區/bucket 的擁有者
+# 本來就該在裝機當下（format-extra-disks.sh）一次決定好，不該等某支
+# playbook 執行到那一行才補救，跟 harbor_user/vm_harbor_mount_path 那組
+# owner 本來就是裝機時直接決定、不等 harbor-install.yml 執行期才 chown
+# 是同一個道理。
 vm_rustfs_bucket_names:
-  - "{{ forgejo_volumes.forgejo_data_volume }}"
-  - "{{ forgejo_volumes.forgejo_db_data_volume }}"
+  - name: "{{ forgejo_volumes.forgejo_data_volume }}"
+    owner: "{{ forgejo_user }}"
+  - name: "{{ forgejo_volumes.forgejo_db_data_volume }}"
+    owner: "{{ forgejo_user }}"
