@@ -234,6 +234,64 @@ harbor_install() {
   fi
 }
 
+# caddy-proxy 的 image 也走 Harbor 拉——2026-12-11 使用者點出這個「例外」
+# 其實不成立：原本的理由是「pull-through cache 的 TLS 前端就是 caddy-proxy
+# 自己，不能透過還不存在的自己拉自己」，但那只對「經過 TLS 前端」成立——
+# 這個函式執行的時間點（apply.sh 在 harbor_install 之後、caddy.sh 之前
+# 呼叫）：本機分支 Harbor 的 nginx 已經在 127.0.0.1:${harbor_port} 用明文
+# HTTP 服務（healthcheck 剛過），admin bootstrap 密碼就在記憶體裡；外部
+# 分支 https 可達、CA 已信任、runtime.env 憑證在手——兩個分支都能直接向
+# Harbor 拉，完全不需要 TLS 前端。拉下來 retag 成 caddy_proxy_image、存
+# tar，caddy-proxy-install.yml 只 podman load（跟其他服務同一個待遇）。
+#
+# 不用 pull_and_save_via_harbor()——那個走 authfile（mirror-puller），這個
+# 時間點 authfile 根本還沒寫（harbor_finalize 都還沒跑），而且本機分支要
+# 打的是明文 loopback 埠（--tls-verify=false），不是 mirror 改寫路徑。
+#
+# 重跑窄窗口：tar 已存在直接跳過（上一輪拉好的）。tar 不存在但 admin
+# bootstrap 密碼是空的（Harbor 早裝過、這一步卻沒做完就中斷過）——這個
+# 窄窗口沒有任何可用憑證（OpenBao 這個時間點還沒裝，mirror-puller 還不
+# 存在），退回直連上游拉一次並印警告，不讓整條 bootstrap 卡死在一個
+# 罕見的重跑路徑上。
+harbor_pull_caddy_image() {
+  local dest_tar=/srv/podman-svc/images/caddy-proxy.tar
+  local image mirror_project mirror_path src
+  image=$(yq '.caddy_proxy_image' /srv/ansible/var/images.yaml)
+
+  if [ -f "$dest_tar" ]; then
+    echo "==> ${dest_tar} 已存在（上一輪拉好的），跳過重拉 caddy-proxy image..."
+    return 0
+  fi
+
+  # caddy_proxy_image 是 docker.io 上游（var/images.yaml），對應的
+  # proxy-cache project 從 proxy_map.json 查，不寫死——跟
+  # harbor_finalize() 寫 mirror 設定讀同一份對照。
+  mirror_project=$(jq -r '.[] | select(.registry_host == "docker.io") | .project' "$PROXY_MAP_PATH")
+  mirror_path="${image#docker.io/}"
+
+  if [ "$INSTALL_HARBOR" = "true" ]; then
+    if [ -z "$harbor_admin_bootstrap_password" ]; then
+      echo "⚠️  警告：重跑窄窗口（Harbor 早裝過、caddy image tar 卻不存在）——這個時間點沒有任何可用的 Harbor 憑證（OpenBao 還沒裝），caddy-proxy image 這一次退回直連上游拉取" >&2
+      podman pull "$image"
+    else
+      src="127.0.0.1:${harbor_port}/${mirror_project}/${mirror_path}"
+      echo "==> 透過本機 Harbor 的 loopback 明文埠拉 caddy-proxy image（${src}，admin bootstrap 憑證）..."
+      podman pull --tls-verify=false --creds "admin:${harbor_admin_bootstrap_password}" "$src"
+      podman tag "$src" "$image"
+      podman rmi "$src"
+    fi
+  else
+    src="${harbor_registry}/${mirror_project}/${mirror_path}"
+    echo "==> 透過外部 Harbor 拉 caddy-proxy image（${src}）..."
+    podman pull --creds "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" "$src"
+    podman tag "$src" "$image"
+    podman rmi "$src"
+  fi
+
+  podman save -o "$dest_tar" "$image"
+  podman rmi "$image"
+}
+
 harbor_finalize() {
   if [ "$INSTALL_HARBOR" = "true" ]; then
     # 要等這裡才能信任本機 Harbor 的 CA——caddy-proxy 這時候（apply.sh 已經

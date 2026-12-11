@@ -116,6 +116,12 @@ echo "==> 處理 Harbor（本機安裝或接外部既有的）..."
 source "$SCRIPT_DIR/harbor.sh"
 harbor_install
 
+# caddy-proxy 的 image 在這裡先透過 Harbor 拉好存 tar（caddy-proxy-install.yml
+# 只 podman load）——必須在 caddy.sh 之前（它要用）、harbor_install 之後
+# （Harbor 要先 healthy、admin bootstrap 密碼要在記憶體裡），見
+# harbor.sh 裡這個函式自己的完整說明。
+harbor_pull_caddy_image
+
 "$SCRIPT_DIR/caddy.sh"
 
 harbor_finalize

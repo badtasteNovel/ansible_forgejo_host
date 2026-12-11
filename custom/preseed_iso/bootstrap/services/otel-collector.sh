@@ -23,17 +23,26 @@ source /srv/ansible/config.sh
 if [ -f "$OTEL_COLLECTOR_PLAYBOOK" ]; then
   # otelcol 本體的 image 透過 Harbor pull-through cache 拉（跟 forgejo.sh/
   # openbao.sh 同一個模式，完整理由見 openbao.sh 的說明）。
-  # bucket-exporter 是本機 podman build 的，它 Dockerfile 的兩個 FROM
-  # base image（digest 釘住的 golang:alpine、gcr.io 的 distroless/static）
-  # 這一輪**還沒**改走這條路——digest 釘住的 FROM 參照經過 podman save/
-  # load 之後 manifest digest 不保證還對得上（docker-archive 格式會丟
-  # manifest digest），「先 pull_and_save 再 load 進 otel-collector 的
-  # storage、讓 build 用本地現成的」這招對 digest 參照不成立，build 時
-  # 的 pull 目前仍然是「試 mirror → 401 → 靜默 fallback 直連上游」，
-  # 已知缺口，之後要補要先解 digest 保留問題（oci-archive 格式或改用
-  # tag 參照），不是加一行 pull_and_save 就完事。
   otel_collector_image=$(yq '.otel_collector_image' /srv/ansible/var/images.yaml)
   pull_and_save_via_harbor "$otel_collector_image" /srv/podman-svc/images/otel-collector.tar
+
+  # bucket-exporter 是本機 build 的（唯一一個不是拉現成 image 的服務）——
+  # 它 Dockerfile 的兩個 FROM base image（digest 釘住的 golang:alpine、
+  # gcr.io 的 distroless/static）原本由 rootless 服務使用者 build 時自己
+  # 拉：沒憑證、打 mirror 401、靜默 fallback 直連上游。改成在這裡（root）
+  # 用 build_and_save_via_harbor() 建——同一個 storage 裡 pull→build，
+  # 完全繞開「digest 釘住的 FROM 經過 save/load 會丟 manifest digest」
+  # 的問題，FROM 的拉取經 mirror 改寫 + mirror-puller authfile 認證走
+  # Harbor（docker.io→dockerhub-proxy、gcr.io→gcr-proxy，proxy_map.json
+  # 都有），見 config.sh 該函式自己的完整說明。otel-collector.sh 排在
+  # harbor-secret-encode.yml 之後，authfile 這個時間點已經是 mirror-puller
+  # 正式值。tar 已存在就跳過（go build 不便宜，重跑不用重建）。
+  rustfs_bucket_exporter_image=$(yq '.rustfs_bucket_exporter_image' /srv/ansible/var/images.yaml)
+  if [ ! -f /srv/podman-svc/images/rustfs-bucket-exporter.tar ]; then
+    build_and_save_via_harbor /srv/otel-collector/bucket-exporter "$rustfs_bucket_exporter_image" /srv/podman-svc/images/rustfs-bucket-exporter.tar
+  else
+    echo "==> rustfs-bucket-exporter.tar 已存在（上一輪 build 好的），跳過重建..." >&2
+  fi
   echo "==> 開始安裝 otel-collector（ansible-navigator run otel-collector-install.yml）..." >&2
   run_navigator "$OTEL_COLLECTOR_PLAYBOOK"
 else

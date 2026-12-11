@@ -356,3 +356,32 @@ pull_and_save_via_harbor() {
       podman rmi "$1"
     ' _ "$image" "$dest_tar"
 }
+
+# 跟上面 pull_and_save_via_harbor() 同一族的「build 版」——給唯一一個
+# 本機建置（不是從 registry 拉現成 image）的服務用：otel-collector 的
+# rustfs-bucket-exporter（見 otel-collector.sh 的呼叫端說明）。存在的
+# 理由：它 Dockerfile 的兩個 FROM base image（digest 釘住的
+# docker.io golang:alpine、gcr.io 的 distroless/static，上游分別對應
+# proxy_map.json 的 dockerhub-proxy/gcr-proxy）原本是 build 時由 rootless
+# 服務使用者自己拉——沒有憑證、打 mirror 401、靜默 fallback 直連上游。
+# 「先 pull_and_save 再 load 進服務使用者的 storage、讓 build 用現成的」
+# 這招對 digest 釘住的 FROM 不成立（docker-archive 的 save/load 不保留
+# manifest digest，load 回來的 image 對不上 FROM name@digest 的參照）；
+# 改成**在同一個 storage 裡 pull→build**就完全沒有這個問題：這裡以 root
+# 身份（呼叫端 apply.sh 鏈本來就是 root，root 直接 podman build 的先例
+# 是 ensure_ee_image()）帶 REGISTRY_AUTH_FILE 跑 build，FROM 的拉取經過
+# registries.conf.d 的 mirror 改寫 + mirror-puller 認證，digest 原封不動
+# 由 Harbor proxy-cache 以同一個 digest 向上游取（proxy-cache 的
+# digest-pull 行為沒有實機驗證過，跟這個專案的 Unverified 慣例一致）。
+# build 完存 tar、刪掉建出來的 tag——服務的 install playbook 只 podman
+# load，跟其他服務的 tar 同一個待遇；base image 留在 root 的 storage
+# 當 build cache，不清。RUN 步驟自己的對外連線（go mod download）行為
+# 跟原本 rootless build 一樣是直連，這個函式不改變它，也不假裝解決它。
+build_and_save_via_harbor() {
+  local context_dir="$1"
+  local image_ref="$2"
+  local dest_tar="$3"
+  REGISTRY_AUTH_FILE="$HARBOR_MIRROR_CREDENTIAL_PATH" podman build -t "$image_ref" "$context_dir"
+  podman save -o "$dest_tar" "$image_ref"
+  podman rmi "$image_ref"
+}

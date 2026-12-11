@@ -18,22 +18,23 @@
 # node-exporter 同一個模式（都是輕量的監控基礎設施，沒有理由各自開一個
 # 使用者）。
 #
-# **rustfs-bucket-exporter 的 image 不是從任何 registry 拉的，是這支
-# playbook 自己在 VM 上現場 podman build 出來的本地 image**——這是這個
-# 專案第一次有服務用這種方式取得 image（Harbor/Forgejo/RustFS/ci-daemon/
-# OpenBao/Prometheus/Perses 全部都是從公開 registry 拉現成的 image）。
-# 原始碼（main.go/go.mod/go.sum/Dockerfile）逐位元組複製自
+# **rustfs-bucket-exporter 的 image 不是從任何 registry 拉現成的，是本機
+# build 出來的**——這是這個專案唯一一個這樣取得 image 的服務。原始碼
+# （main.go/go.mod/go.sum/Dockerfile）逐位元組複製自
 # /var/projects/lg-laravel/services/rustfs-bucket-exporter（k3s 時代的
 # 同一支程式，沒有改一行邏輯），放在
 # custom/preseed_iso/srv/otel-collector/bucket-exporter/ 底下，跟著整棵
-# srv/ 樹裝機前就 ship 進 day1.deb（不是另外的下載/下載快取），這支
-# playbook 執行期直接對這個已經在磁碟上的目錄跑 podman build。go mod
-# download 需要連外網——用的是 otel-collector 這個 rootless 使用者自己的
-# podman 預設網路，不經過 squid：這個專案「所有對外連線都要過 squid 稽核」
-# 的要求，查過只套用在 root 身份、EE image build 用的 ee-build-network
-# 這個特定情境（見 config.sh 的 ensure_ee_image()），Harbor/Forgejo/
-# RustFS 自己拉 image 從來都不經過 squid，這裡沿用同一個既有慣例，不是
-# 這次才破例。
+# srv/ 樹 ship 進 day1.deb。**build 不在這支 playbook 裡做**（2026-12-11
+# 改的）：otel-collector.sh（root）先用 config.sh 的
+# build_and_save_via_harbor() 建好——FROM 的兩個 base image（digest 釘住
+# 的 golang:alpine、gcr.io 的 distroless/static）經 mirror 改寫 +
+# mirror-puller authfile 認證走 Harbor，不再是 rootless 使用者 build 時
+# 401 靜默 fallback 直連上游——存成 tar，這支 playbook 只 podman load。
+# go mod download（RUN 步驟自己的對外連線）維持原樣直連，不經 squid：
+# 「所有對外連線都要過 squid 稽核」查過只套用在 root 身份、EE image
+# build 用的 ee-build-network 這個特定情境（見 config.sh 的
+# ensure_ee_image()），這裡沿用 Harbor/Forgejo 等「拉 image 不經 squid」
+# 的既有慣例，不是這次才破例。
 #
 # **跨 rootless 使用者的 loopback 存取，一律用 pasta 的 -T（--tcp-ns，見
 # pasta(1) man page「Handling of local traffic in pasta」一節），精準
@@ -88,7 +89,7 @@
       vars:
         rootless_user_name: "{{ otel_collector_user }}"
         rootless_service_dirs:
-          - "{{ otel_collector_home }}" # 遞迴 chown——連同底下的 bucket-exporter/ 原始碼子目錄一起變成這個使用者擁有，podman build 才能讀得到（day1.deb payload 解壓出來預設是 root:root 0700，見 debian.yml 那個整包 /srv/ 複製任務的說明）
+          - "{{ otel_collector_home }}" # 遞迴 chown——連同底下的 bucket-exporter/ 原始碼子目錄一起變成這個使用者擁有（day1.deb payload 解壓出來預設是 root:root 0700，見 debian.yml 那個整包 /srv/ 複製任務的說明）。build 已經改由 otel-collector.sh 以 root 做（root 本來就讀得到），這個 chown 對 build 不再是必要條件，留著是讓這個服務使用者對自己 home 下的東西維持一致的擁有權
 
     # ────────────────────────── 向 OpenBao 要憑證 ──────────────────────────
 
@@ -205,23 +206,18 @@
 
     # ────────────────────────── rustfs-bucket-exporter ──────────────────────────
 
-    - name: '檢查 rustfs-bucket-exporter image 是不是已經 build 過（冪等——每次這支 playbook 重跑都重新 build 會浪費時間，不是必要的）'
-      ansible.builtin.command: podman image exists {{ rustfs_bucket_exporter_image }}
+    # build 已經不在這裡做——otel-collector.sh（root）先用 config.sh 的
+    # build_and_save_via_harbor() 建好存 tar（FROM base image 經 mirror +
+    # mirror-puller 認證走 Harbor，digest 釘住的參照在同一個 storage 裡
+    # pull→build 不會有 save/load 丟 manifest digest 的問題，見該函式
+    # 自己的完整說明）——這裡只 load，跟 otelcol 本體同一個待遇，
+    # otel-collector 這個服務使用者自己完全不碰網路/build。
+    - name: 'podman load /srv/podman-svc/images/rustfs-bucket-exporter.tar（otel-collector.sh 已經用 root 身份透過 Harbor build 好、存成這份 tar）'
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/rustfs-bucket-exporter.tar
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ otel_collector_user }}"
       environment: "{{ rootless_podman_env }}"
-      register: rustfs_bucket_exporter_image_check
-      failed_when: false
-      changed_when: false
-
-    - name: 'podman build rustfs-bucket-exporter image（本地建置，不經過任何 registry——見本檔案開頭的完整說明）'
-      ansible.builtin.command: podman build -t {{ rustfs_bucket_exporter_image }} {{ otel_collector_home }}/bucket-exporter
-      delegate_to: ansible_runner_host
-      become: true
-      become_user: "{{ otel_collector_user }}"
-      environment: "{{ rootless_podman_env }}"
-      when: rustfs_bucket_exporter_image_check.rc != 0
       changed_when: true
 
     - name: '把 metrics-reader 的 access/secret key 寫進一個獨立的 env 檔案，不直接寫進 Quadlet 的 Environment=——跟 rustfs-install.yml 寫 rustfs.env 同一個理由（Quadlet 檔案本身是 0644，世界可讀；EnvironmentFile= 指到的這個檔案另外設成 0600，只有 otel-collector 自己讀得到）'

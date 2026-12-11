@@ -218,8 +218,17 @@
     # 設定（例如 harbor.caddy）則是分別由各自的安裝 playbook 在 runtime
     # 渲染進 {{ caddy_proxy_sites_dir }}，這支完全不用知道裡面有什麼。
 
-    - name: 'pull Caddy image'
-      ansible.builtin.command: podman pull {{ caddy_proxy_image }}
+    # caddy-proxy 的 image 也走 Harbor——這裡一度被當成「所有服務 image
+    # 一律透過 Harbor 拉」原則唯一物理上無解的例外（理由：pull-through
+    # cache 的 TLS 前端就是 caddy-proxy 自己），2026-12-11 使用者點出那個
+    # 理由只對「經過 TLS 前端」成立：apply.sh 在呼叫 caddy.sh 之前，
+    # harbor.sh 的 harbor_pull_caddy_image() 已經直接向 Harbor 拉好
+    # （本機分支走 127.0.0.1 明文埠 + admin bootstrap 憑證；外部分支走
+    # 已信任 CA 的 https + runtime.env 憑證，都不需要 TLS 前端）、存成
+    # 這份 tar——這裡只 podman load，跟其他服務同一個待遇，見該函式
+    # 自己的完整說明。
+    - name: 'podman load /srv/podman-svc/images/caddy-proxy.tar（harbor.sh 的 harbor_pull_caddy_image() 已經透過 Harbor 拉下來、存成這份 tar——服務使用者自己完全不連任何 registry）'
+      ansible.builtin.command: podman load -i /srv/podman-svc/images/caddy-proxy.tar
       delegate_to: ansible_runner_host
       become: true
       become_user: "{{ caddy_proxy_user }}"
