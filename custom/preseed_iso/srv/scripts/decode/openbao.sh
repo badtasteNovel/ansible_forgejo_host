@@ -37,14 +37,22 @@ fi
 
 ROOT_TOKEN=$(openbao_root_token)
 
-category=$(printf '%s\n' harbor forgejo rustfs docker | gum choose --header "選擇類別：")
+# 2026-12-11 清單補齊：nas（use_nas=true 的 VM 才有值，false 的 VM 查
+# 到 404 是正常的）、dex（dex-install.yml 的 argo-workflow 那組）、
+# harbor 多了 mirror-puller（harbor-secret-encode.yml 建的 pull robot）、
+# rustfs 多了 metrics-reader（otel-collector 的 bucket-exporter 用）——
+# 原本的清單停在四類，後來新增的 KV 路徑在這裡查不到，看起來像「沒存」
+# 其實只是選單過時。k3s/cluster-token 也存在，等 k3s 那批一起補進來。
+category=$(printf '%s\n' harbor forgejo rustfs docker nas dex | gum choose --header "選擇類別：")
 [ -z "$category" ] && exit 0
 
 case "$category" in
-  harbor) key=$(printf '%s\n' admin local-robot | gum choose --header "選擇 secret：") ;;
+  harbor) key=$(printf '%s\n' admin local-robot mirror-puller | gum choose --header "選擇 secret：") ;;
   forgejo) key=admin ;;
-  rustfs) key=root ;;
+  rustfs) key=$(printf '%s\n' root metrics-reader | gum choose --header "選擇 secret：") ;;
   docker) key=hub ;;
+  nas) key=rclone ;;
+  dex) key=argo-workflow ;;
   *) echo "錯誤：不認得的類別 ${category}" >&2; exit 1 ;;
 esac
 [ -z "${key:-}" ] && exit 0

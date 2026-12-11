@@ -380,6 +380,23 @@
       delegate_to: ansible_runner_host
       no_log: true
 
+    # 存之前先擋「env 傳遞鏈斷掉」——nas_host/nas_username/nas_password 是
+    # lookup('env', 'NAS_*')，一路靠 runtime.env → run_navigator 的 set -a
+    # → ansible-navigator.yml 的 environment-variables.pass 清單傳進 EE
+    # 容器，哪一環斷了 lookup 都只會安靜地回空字串，然後下面的 task 把
+    # 三個空值存進 OpenBao——路徑存在、decode 查得到、內容卻是空的，要
+    # 等到凌晨排程真的跑 /usr/local/bin/nas-clone 才會用一個不知所云的
+    # rclone 錯誤炸出來。在這裡先驗，斷鏈當場失敗、訊息直指原因。
+    - name: '確認 NAS 三個欄位都真的有值（env 傳遞鏈完整性檢查，見上面的說明）'
+      ansible.builtin.assert:
+        that:
+          - nas_host | length > 0
+          - nas_username | length > 0
+          - nas_password | length > 0
+        fail_msg: "use_nas=true 但 NAS_HOST/NAS_USERNAME/NAS_PASSWORD 有空值——檢查 /srv/ansible/runtime.env 的內容跟 ansible-navigator.yml 的 environment-variables.pass 清單，env 傳遞鏈斷了"
+      no_log: true
+      when: use_nas | bool
+
     - name: '把 NAS 連線資訊存進 OpenBao（只有 use_nas=true 才有意義——外部憑證，OpenBao 沒辦法生成，只是存一份備查；/usr/local/bin/nas-clone 每次真的要備份時才會讀這份值，不是裝機/bootstrap 時讀一次就定案，見該腳本自己的說明）'
       ansible.builtin.uri:
         url: "{{ openbao_addr }}/v1/secret/data/nas/rclone"
@@ -394,6 +411,21 @@
             password: "{{ nas_password }}"
         status_code: [200]
       delegate_to: ansible_runner_host
+      no_log: true
+      when: use_nas | bool
+
+    # 存完用消費端同一條讀取路徑讀一次當驗證——openbao-cli.sh 跟
+    # /usr/local/bin/nas-clone 讀的是同一個 KV 路徑、同一種讀法，路徑
+    # 不存在/讀不到時它會以非 0 退出、這個 task 直接失敗，等於在安裝期
+    # 就確認了「之後每次備份的 live readback 一定讀得到東西」。刻意
+    # **沒有**逐欄比對讀回值跟剛存的值（2026-12-11 使用者拿掉）：寫入
+    # 的 uri 已經檢查 status_code 200、入口又有空值 assert 擋著，事後
+    # 逐欄比對是多餘的疑心，讀得到就夠了。
+    - name: '讀回 nas/rclone 驗證（跟 nas-clone 消費端同一條讀取路徑）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/decode/openbao-cli.sh nas/rclone
+      delegate_to: ansible_runner_host
+      register: nas_rclone_readback
+      changed_when: false
       no_log: true
       when: use_nas | bool
 
