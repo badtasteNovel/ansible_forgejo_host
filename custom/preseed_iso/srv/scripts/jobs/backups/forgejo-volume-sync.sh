@@ -15,10 +15,16 @@ set -euo pipefail
 #   volume 的真實掛載路徑。rsync 對正在被讀寫的檔案沒有任何原子性保證，
 #   附件上傳中、或 git push 進行到一半（物件寫完但 ref 還沒更新）那個
 #   瞬間被掃到，有機會撈到不一致的中間狀態——跟 forgejo_db_data 的風險
-#   等級不同，但不是零風險。改用 Forgejo 官方自己的 `forgejo dump
-#   --skip-db` 指令（--skip-db 因為資料庫那半交給下面 pg_dump，Forgejo
-#   自己內建的 Postgres 匯出已知有長期存在的 bug，不能依賴），由 Forgejo
-#   自己決定怎麼安全地把 repo/attachment 打包成一個檔案。
+#   等級不同，但不是零風險。改用 Forgejo 官方自己的 `forgejo dump` 指令，
+#   由 Forgejo 自己決定怎麼安全地把 repo/attachment 打包成一個檔案。
+#   原本想加 `--skip-db`（資料庫那半交給下面 pg_dump，Forgejo 自己內建的
+#   Postgres 匯出已知有長期存在的 bug，不能依賴）——實測對這個版本
+#   （forgejo:17.0.2-rootless，`forgejo dump --help` 的完整輸出為準）
+#   根本沒有這個參數，傳了直接 `Incorrect Usage` 整支腳本中斷，兩個
+#   bucket 都備份不到。這個版本的 dump 本身也沒有任何等價的「跳過資料庫」
+#   選項，拿掉 --skip-db 後 forgejo dump 的輸出裡還是會多帶一份它自己的
+#   DB 匯出——跟下面 pg_dump 重複，但無害（只是多佔一點空間），真正要
+#   還原資料庫時還是用 pg_dump 那份，不依賴這份內建的。
 #
 # - forgejo_db_data（forgejo-db 的 PGDATA）——維持 pg_dump -Fc 邏輯備份，
 #   跟改寫前一樣（這部分本來就是對的，不是 rsync，不會有上面那個問題）。
@@ -48,7 +54,7 @@ TODAY=$(date +%Y-%m-%d)
 DATA_DAY_DIR="${STORAGE_ROOT}/${DATA_VOLUME}/${TODAY}"
 mkdir -p "$DATA_DAY_DIR"
 
-podman exec -w /tmp forgejo forgejo dump --skip-db --file /tmp/forgejo-dump.tar.gz --type tar.gz
+podman exec -w /tmp forgejo forgejo dump --file /tmp/forgejo-dump.tar.gz --type tar.gz
 podman cp forgejo:/tmp/forgejo-dump.tar.gz "${DATA_DAY_DIR}/forgejo-dump.tar.gz"
 podman exec forgejo rm -f /tmp/forgejo-dump.tar.gz
 
