@@ -42,6 +42,15 @@ set -euo pipefail
 # 無條件建好（見 var/rustfs.yaml 的 vm_rustfs_bucket_names 說明），這支腳本
 # 假設 VM 是照這個專案的標準流程裝出來的。
 
+# 直接以 root（或任何非 forgejo 身份）執行會讓下面的 podman exec 查到
+# root 自己的 rootless container storage（裡面沒有 forgejo/forgejo-db），
+# 報 "no container with name or ID forgejo found"——不是容器真的不存在，
+# 是查詢的身份不對，及早擋下來，不要讓錯誤訊息誤導成容器本身有問題。
+if [ "$(id -un)" != "forgejo" ]; then
+  echo "錯誤：請用 sudo -u forgejo $(readlink -f "$0") 執行這支程式" >&2
+  exit 1
+fi
+
 cd / # 避免呼叫端 cwd 在 forgejo 進不去的目錄（跟 /srv/scripts/podman/ps.sh 撞過的同一個問題）
 
 STORAGE_ROOT="/var/lib/rustfs"
