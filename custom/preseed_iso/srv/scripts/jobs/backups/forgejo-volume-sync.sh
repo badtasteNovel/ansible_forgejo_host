@@ -60,6 +60,14 @@ RETENTION=2
 TODAY=$(date +%Y-%m-%d)
 
 # ────────────────────────── forgejo_data：forgejo dump --skip-db ──────────────────────────
+
+# /var/lib/gitea/git/repositories 是 Forgejo/Gitea 自己 lazy 建立的——只有
+# 真的建立過第一個 repository 才會出現，全新安裝、還沒有任何 repo 時這個
+# 目錄根本不存在。forgejo dump 打包時直接假設它存在，缺了就整個中斷
+# （"Failed to include repositories: ... no such file or directory"）。
+# 不在這裡自己 mkdir 補一個空目錄——那只是讓 dump 指令騙過去，不代表
+# Forgejo 真的已經可以備份；直接擋下來讓使用者知道要先建立第一個 repo。
+
 DATA_DAY_DIR="${STORAGE_ROOT}/${DATA_VOLUME}/${TODAY}"
 mkdir -p "$DATA_DAY_DIR"
 
@@ -76,7 +84,7 @@ done
 DB_DAY_DIR="${STORAGE_ROOT}/${DB_VOLUME}/${TODAY}"
 mkdir -p "$DB_DAY_DIR"
 
-podman exec forgejo-db pg_dump -U forgejo -Fc forgejo > "${DB_DAY_DIR}/forgejo.dump"
+podman exec forgejo-db pg_dump -U forgejo -Fc forgejo >"${DB_DAY_DIR}/forgejo.dump"
 
 ls -1dt "${STORAGE_ROOT}/${DB_VOLUME}"/*/ 2>/dev/null | tail -n "+$((RETENTION + 1))" | while IFS= read -r old_dir; do
   echo "刪掉 forgejo_db_data 過舊的備份：${old_dir}" >&2
