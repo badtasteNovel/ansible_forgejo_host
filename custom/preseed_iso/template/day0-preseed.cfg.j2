@@ -405,15 +405,34 @@ d-i preseed/late_command string \
   echo 'Type=oneshot' >> /target/etc/systemd/system/software-install.service; \
   echo 'User={{ vm_user }}' >> /target/etc/systemd/system/software-install.service; \
   echo 'Group={{ vm_user }}' >> /target/etc/systemd/system/software-install.service; \
-  echo 'RuntimeDirectory=software-install' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=/srv/init/software-install.sh ${RUNTIME_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/task /usr/local/bin/task' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/gum /usr/local/bin/gum' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=+/usr/bin/mv ${RUNTIME_DIRECTORY}/yq /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
+  echo 'CacheDirectory=software-install' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=/srv/init/software-install.sh ${CACHE_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/task /usr/local/bin/task' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/gum /usr/local/bin/gum' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/yq /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/chmod +x /usr/local/bin/yq' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=+/usr/bin/dpkg -i ${RUNTIME_DIRECTORY}/rustfs-cli.deb' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/dpkg -i ${CACHE_DIRECTORY}/rustfs-cli.deb' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/pipx install --global ansible-navigator' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=+/bin/rm -rf ${RUNTIME_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/helm /usr/local/bin/helm' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/helmfile /usr/local/bin/helmfile' >> /target/etc/systemd/system/software-install.service; \
+### helm-diff（helm plugin）故意不是「下載 tarball 再 mv」——`helm plugin
+### install` 這個指令本身就是下載＋安裝一次做完，而且一定要先有上面那行
+### 把 helm mv 進 /usr/local/bin 才能跑，見 software-install.sh 開頭的
+### 說明。HELM_PLUGINS 明確用 env 指定成這個系統共用路徑（不是讓它落在
+### 預設值，預設值依 $HOME 而定——這幾行 ExecStart 带 + 號會跳過 User=
+### 直接用 root 身份跑，但 $HOME 在這種情境下解析到哪裡沒有被驗證過，
+### 不要去賭它剛好等於 /root），這樣不管之後是哪個使用者、哪個 $HOME
+### 去呼叫 helm/helmfile，只要同樣讀這個環境變數就找得到同一份 plugin，
+### 不會因為呼叫者的身份不同而「裝了但用不到」。
+  echo 'ExecStart=+/usr/bin/mkdir -p /usr/local/share/helm/plugins' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/env HELM_PLUGINS=/usr/local/share/helm/plugins /usr/local/bin/helm plugin install https://github.com/databus23/helm-diff --version v3.15.16' >> /target/etc/systemd/system/software-install.service; \
+### 寫進 /etc/environment（PAM 在每個使用者登入時都會讀，charlie 手動
+### 跑 helmfile 時不用自己記得 export）——跟上面 ExecStart 裡明確帶
+### HELM_PLUGINS=... 是兩條互補的路徑，不是其中一條多餘：ExecStart 這裡
+### 的 env 只保證「這一行指令自己看到的環境變數」，不會讓系統上其他
+### 行程（例如之後 charlie 登入的 shell）也看到同一個值。
+  echo 'ExecStart=+/bin/sh -c "echo HELM_PLUGINS=/usr/local/share/helm/plugins >> /etc/environment"' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/bin/rm -rf ${CACHE_DIRECTORY}' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/mkdir -p /srv/done' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/touch /srv/done/software-installed.done' >> /target/etc/systemd/system/software-install.service; \
   echo 'RemainAfterExit=yes' >> /target/etc/systemd/system/software-install.service; \

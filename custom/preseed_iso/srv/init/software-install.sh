@@ -13,10 +13,17 @@ set -euo pipefail
 # 就需要 root，直接交給 unit 裡那一行帶 + 號的 ExecStart 處理，不屬於這支
 # 腳本的工作範圍。
 #
-# 暫存目錄不是這支腳本自己用 mktemp 開的，是 unit 裡的 RuntimeDirectory=
-# software-install 讓 systemd 自己建好（/run/software-install，ownership
-# 自動設成 User=/Group= 指定的帳號，所以這支腳本寫得進去）、再透過
-# ${RUNTIME_DIRECTORY} 參數展開傳成這支腳本的 $1——systemd 的每一行
+# 暫存目錄不是這支腳本自己用 mktemp 開的，是 unit 裡的 CacheDirectory=
+# software-install 讓 systemd 自己建好（/var/cache/software-install，
+# ownership 自動設成 User=/Group= 指定的帳號，所以這支腳本寫得進去）、再
+# 透過 ${CACHE_DIRECTORY} 參數展開傳成這支腳本的 $1——2026-12-11 從
+# RuntimeDirectory=（/run tmpfs）改過來的：tmpfs 大小是 RAM 的一成
+# （2048MB 的 day0 build VM 只有約 196M），k3s 線把 helm（解開約 50MB）
+# ＋helmfile（約 90MB）加進這份工具清單之後，所有執行檔累積在同一個
+# staging 目錄（要留到 unit 後面 root 階段的 mv 才能清），總量直接撐爆
+# tmpfs——實機撞到 helmfile 解壓時 "tar: Wrote only 9216 of 10240
+# bytes"，service 直接失敗、Packer 的 done-檔案輪詢永遠等不到。
+# /var/cache 在系統碟上（30GB），沒有這個天花板——systemd 的每一行
 # ExecStart= 都是各自獨立 fork 出來的 process，彼此不共享 shell 變數，靠
 # systemd 自己管理這個路徑（不管是這支腳本、還是 unit 裡後面幾行帶 + 號的
 # ExecStart）比手動 mktemp 再兩邊各自硬寫同一個前綴字串更不會對不起來。
@@ -44,9 +51,11 @@ set -euo pipefail
 
 STAGE_DIR="$1"
 
-# 解壓完立刻刪掉 tar.gz（跟下面 gum 那段一樣）——實機撞過：
-# $STAGE_DIR 是 RuntimeDirectory=（/run 底下的 tmpfs），大小是系統開機時
-# 照實體記憶體比例分配的，不是這個專案自己能控制的固定值；這個靶場的
+# 解壓完立刻刪掉 tar.gz（跟下面 gum 那段一樣）——實機撞過（當年
+# $STAGE_DIR 還是 RuntimeDirectory=、/run 底下的 tmpfs 時）：tmpfs 大小
+# 是系統開機時照實體記憶體比例分配的，不是這個專案自己能控制的固定值；
+# 現在 staging 已改到磁碟上的 CacheDirectory=（見開頭說明），這個「及早
+# 刪壓縮檔」的習慣仍然保留——省空間沒有壞處，歷史教訓如下。這個靶場的
 # range VM 只有 452Mi 記憶體，/run 因此只分到 90M。task.tar.gz 解壓完
 # 不刪、gum.tar.gz 解壓完也不刪的話，三個工具的壓縮檔＋解壓出來的執行檔
 # 全部同時堆在這 90M 裡，輪到裝 yq（單一 binary，沒有 tar.gz 可以晚點
@@ -104,4 +113,45 @@ if ! command -v rc >/dev/null 2>&1; then
   echo "06d5bae1b616fcc6586837d0ea666bb0aba5bd5687098d8e9e8beb29d43b13a7  $STAGE_DIR/rustfs-cli.deb" | sha256sum -c -
 fi
 
-echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"
+# helm/helmfile——k3s-install.yml（custom/preseed_iso/srv/ansible/
+# playbook/k3s-install.yml）自己不再檢查/安裝這兩個工具，改成當作「這台
+# VM 既有的基礎設施」直接使用，跟 task/gum/yq 同一個道理：k3s 本身雖然
+# 不在 day0/day1 的範圍內（手動裝，見 k3s-install.sh 開頭的說明），但
+# helm/helmfile 是通用的操作者工具，不是某個 podman 服務專屬的東西，裝一次、
+# 每台 VM 都有，不需要等到真的要裝 k3s 那一刻才現場裝。版本號釘住理由跟
+# 檔案開頭說明一致：v3.22.2 是撰寫這段時 helm 官方最新的 3.x 穩定版（這個
+# 時間點官方最新其實已經是 4.x，但這個專案沒有在任何環境驗證過 v4 跟後面
+# 要用到的 CLI 旗標/OCI chart 行為是否相容，刻意不跳主版本）。
+if ! command -v helm >/dev/null 2>&1; then
+  echo "==> 裝 helm（v3.22.2）..."
+  helm_tarball="$STAGE_DIR/helm-v3.22.2-linux-amd64.tar.gz"
+  curl -fsSL --retry 10 --retry-delay 3 --retry-all-errors -o "$helm_tarball" \
+    https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz
+  echo "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd  $helm_tarball" | sha256sum -c -
+  tar -xzf "$helm_tarball" -C "$STAGE_DIR" linux-amd64/helm
+  mv "$STAGE_DIR/linux-amd64/helm" "$STAGE_DIR/helm"
+  rm -rf "$helm_tarball" "$STAGE_DIR/linux-amd64"
+fi
+
+if ! command -v helmfile >/dev/null 2>&1; then
+  echo "==> 裝 helmfile（v1.8.7）..."
+  helmfile_tarball="$STAGE_DIR/helmfile_1.8.7_linux_amd64.tar.gz"
+  curl -fsSL --retry 10 --retry-delay 3 --retry-all-errors -o "$helmfile_tarball" \
+    https://github.com/helmfile/helmfile/releases/download/v1.8.7/helmfile_1.8.7_linux_amd64.tar.gz
+  echo "33ce9d7507fb631a59361fb78878e48050932326f26b8a1e3946d774b6623bc2  $helmfile_tarball" | sha256sum -c -
+  tar -xzf "$helmfile_tarball" -C "$STAGE_DIR" helmfile
+  rm -f "$helmfile_tarball"
+fi
+
+# helm-diff（helm plugin，不是獨立執行檔）故意不在這裡（rootless 階段）
+# 處理——helmfile 的 apply/diff 指令本身硬性要求這個 plugin 存在才能跑，
+# 但「裝 plugin」這個動作用的是 `helm plugin install <url>`，這個指令
+# 自己會連網路下載對應平台的 release tarball、解壓進 $HELM_PLUGINS 指到
+# 的目錄——跟這支腳本其他工具「curl 下載→自己驗 checksum→晚點讓 root
+# 階段的 ExecStart 做 mv」的模式整個對不上（沒有獨立的 tarball 可以讓這支
+# 腳本先下載驗證，`helm plugin install` 本身就是下載＋安裝一次做完），
+# 而且一定要先有 helm 二進位檔在 /usr/local/bin 裡才能跑這個指令，所以
+# 這一步放到 preseed.cfg.j2 那個 unit 後面帶 + 號、在 helm 已經 mv 進
+# /usr/local/bin 之後才執行的那幾行 ExecStart，不是這支腳本的事。
+
+echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc/helm/helmfile 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"
