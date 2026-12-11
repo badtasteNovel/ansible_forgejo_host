@@ -202,76 +202,78 @@ else
   fi
 
   # ────────────────────────── ci-daemon push 帳號：建立 + 交給 OpenBao ──────────────────────────
-# project（$HARBOR_LOCAL_PROJECT_NAME，bootstrap-services 表單問出來的）
-# 是使用者自己填的名稱，不是自動湊的尾碼——外部既有 Harbor 可能同時被
-# 多台 VM 接上，使用者自己決定要用的名字，比程式自動湊一個合不合適的
-# 尾碼更直接。robot 帳號名稱是這個 project 名稱再加上 harbor_local_account
-# （var/harbor.yaml 的固定字面值，描述用途，不是識別用）這個固定尾碼——
-# project 名稱本身已經保證全域唯一，不需要再疊一層識別碼。
-#
-# 檢查順序故意先查 robot、再查 project，不是反過來：robot 帳號名稱已經
-# 唯一，是真正可靠的等冪性判斷依據——重跑這段時，如果上次已經成功建立
-# 過，這裡一定會查到同名 robot，直接跳過，完全不會再去碰 project 那一段。
-# 只有在 robot 真的不存在（代表這是第一次真的要建立，或上次執行到一半
-# 被中斷）時，才會往下查 project——這個時間點如果 project 已經存在，不是
-# 正常的重跑情境，代表這個名字已經被別的 VM 用掉，或者上次建立到一半被
-# 中斷，兩種情況都不該靜默沿用一個狀態不明的 project，直接 exit 1，請
-# 使用者重新跑 bootstrap-services 填一個沒人用過的名字（跟直接拿同一份
-# JSON 重跑 apply.sh 不一樣，同一個名字重跑一定再撞一次，必須換名字、
-# 必須整支表單重新跑過，見 bootstrap-services/main.go 那一題的說明）。
-harbor_local_account_base=$(yq '.harbor_local_account' /srv/ansible/var/harbor.yaml)
-harbor_local_account="${HARBOR_LOCAL_PROJECT_NAME}-${harbor_local_account_base}"
-harbor_local_robot_name="robot\$${harbor_local_account}"
+  # project（$HARBOR_LOCAL_PROJECT_NAME，bootstrap-services 表單問出來的）
+  # 是使用者自己填的名稱，不是自動湊的尾碼——外部既有 Harbor 可能同時被
+  # 多台 VM 接上，使用者自己決定要用的名字，比程式自動湊一個合不合適的
+  # 尾碼更直接。robot 帳號名稱是這個 project 名稱再加上 harbor_local_account
+  # （var/harbor.yaml 的固定字面值，描述用途，不是識別用）這個固定尾碼——
+  # project 名稱本身已經保證全域唯一，不需要再疊一層識別碼。
+  #
+  # 檢查順序故意先查 robot、再查 project，不是反過來：robot 帳號名稱已經
+  # 唯一，是真正可靠的等冪性判斷依據——理論上重跑這段時，上面
+  # secret/harbor/local-robot 的查詢就會先擋掉，不會跑到這裡；這裡仍然
+  # 保留這層檢查，是處理「admin 密碼已經交接過、但 robot 建立到一半被
+  # 中斷，secret/harbor/local-robot 因此還不存在」這個窄窗口。只有在
+  # robot 真的不存在、project 卻已經存在時，才代表狀態真的不明（這個
+  # 名字可能已經被別的 VM 用掉，或者就是上面說的中斷情境），不該靜默
+  # 沿用，直接 exit 1，請使用者重新跑 bootstrap-services 填一個沒人用過
+  # 的名字（跟直接拿同一份 JSON 重跑 apply.sh 不一樣，同一個名字重跑
+  # 一定再撞一次，必須換名字、必須整支表單重新跑過，見
+  # bootstrap-services/main.go 那一題的說明）。
+  harbor_local_account_base=$(yq '.harbor_local_account' /srv/ansible/var/harbor.yaml)
+  harbor_local_account="${HARBOR_LOCAL_PROJECT_NAME}-${harbor_local_account_base}"
+  harbor_local_robot_name="robot\$${harbor_local_account}"
 
-echo "==> 確認 Harbor（${harbor_api_base}）上有 local project robot 帳號（${harbor_local_robot_name}）..." >&2
-harbor_existing_robots=$(curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" "${harbor_api_base}/robots?page_size=100")
-if jq -e --arg n "$harbor_local_robot_name" '[.[] | select(.name == $n)] | length > 0' <<<"$harbor_existing_robots" >/dev/null; then
-  echo "==> ${harbor_local_robot_name} 已經存在，跳過建立..." >&2
-else
-  echo "==> ${harbor_local_robot_name} 不存在，確認 local project（${HARBOR_LOCAL_PROJECT_NAME}）的狀態..." >&2
-  harbor_existing_projects=$(curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" "${harbor_api_base}/projects?page_size=100")
-  if jq -e --arg n "$HARBOR_LOCAL_PROJECT_NAME" '[.[] | select(.name == $n)] | length > 0' <<<"$harbor_existing_projects" >/dev/null; then
-    echo "錯誤：project「${HARBOR_LOCAL_PROJECT_NAME}」已經存在，但對應的 robot 帳號「${harbor_local_robot_name}」不存在——這個名字可能已經被接到同一個 Harbor 的別的 VM 用過，或是上次建立到一半被中斷。請用 sudo ~/bootstrap/bootstrap-services 重新填一個沒人用過的 local project 名稱，不要直接拿同一份 JSON 重跑 apply.sh（名字不變一定會再撞一次）" >&2
-    exit 1
+  echo "==> 確認 Harbor（${harbor_api_base}）上有 local project robot 帳號（${harbor_local_robot_name}）..." >&2
+  harbor_existing_robots=$(curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" "${harbor_api_base}/robots?page_size=100")
+  if jq -e --arg n "$harbor_local_robot_name" '[.[] | select(.name == $n)] | length > 0' <<<"$harbor_existing_robots" >/dev/null; then
+    echo "==> ${harbor_local_robot_name} 已經存在，跳過建立..." >&2
+  else
+    echo "==> ${harbor_local_robot_name} 不存在，確認 local project（${HARBOR_LOCAL_PROJECT_NAME}）的狀態..." >&2
+    harbor_existing_projects=$(curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" "${harbor_api_base}/projects?page_size=100")
+    if jq -e --arg n "$HARBOR_LOCAL_PROJECT_NAME" '[.[] | select(.name == $n)] | length > 0' <<<"$harbor_existing_projects" >/dev/null; then
+      echo "錯誤：project「${HARBOR_LOCAL_PROJECT_NAME}」已經存在，但對應的 robot 帳號「${harbor_local_robot_name}」不存在——這個名字可能已經被接到同一個 Harbor 的別的 VM 用過，或是上次建立到一半被中斷。請用 sudo ~/bootstrap/bootstrap-services 重新填一個沒人用過的 local project 名稱，不要直接拿同一份 JSON 重跑 apply.sh（名字不變一定會再撞一次）" >&2
+      exit 1
+    fi
+
+    echo "==> local project 不存在，建立（自製 image 用，不是 proxy-cache）..." >&2
+    curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X POST "${harbor_api_base}/projects" \
+      -H 'Content-Type: application/json' \
+      -d "{\"project_name\":\"${HARBOR_LOCAL_PROJECT_NAME}\",\"metadata\":{\"public\":\"false\",\"auto_scan\":\"true\"}}" >/dev/null
+
+    echo "==> 向 OpenBao 要 ${harbor_local_robot_name} 的正式 secret..." >&2
+    harbor_local_robot_secret=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/local-robot account="$harbor_local_robot_name" secret=generate | jq -r '.secret')
+
+    echo "==> 建立 ${harbor_local_robot_name}（repository push/pull/list + artifact/tag create，push+pull 共用一組——確認過這個 project 只有 ci-daemon 會碰，沒有另一個只需要唯讀的獨立消費者，分兩組沒有實際安全收益）..." >&2
+    harbor_local_robot_create_body=$(jq -n \
+      --arg name "$harbor_local_account" \
+      --arg secret "$harbor_local_robot_secret" \
+      --arg ns "$HARBOR_LOCAL_PROJECT_NAME" \
+      '{
+        name: $name,
+        secret: $secret,
+        duration: -1,
+        level: "project",
+        disable: false,
+        description: "local project image push/pull account (ci-daemon)",
+        permissions: [{
+          kind: "project",
+          namespace: $ns,
+          access: [
+            {resource: "repository", action: "pull"},
+            {resource: "repository", action: "push"},
+            {resource: "repository", action: "list"},
+            {resource: "artifact", action: "create"},
+            {resource: "artifact", action: "read"},
+            {resource: "artifact", action: "list"},
+            {resource: "tag", action: "create"},
+            {resource: "tag", action: "list"}
+          ]
+        }]
+      }')
+    curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X POST "${harbor_api_base}/robots" \
+      -H 'Content-Type: application/json' -d "$harbor_local_robot_create_body" >/dev/null
   fi
-
-  echo "==> local project 不存在，建立（自製 image 用，不是 proxy-cache）..." >&2
-  curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X POST "${harbor_api_base}/projects" \
-    -H 'Content-Type: application/json' \
-    -d "{\"project_name\":\"${HARBOR_LOCAL_PROJECT_NAME}\",\"metadata\":{\"public\":\"false\",\"auto_scan\":\"true\"}}" >/dev/null
-
-  echo "==> 向 OpenBao 要 ${harbor_local_robot_name} 的正式 secret..." >&2
-  harbor_local_robot_secret=$(sudo -u openbao "$ENCODE_OPENBAO" harbor/local-robot account="$harbor_local_robot_name" secret=generate | jq -r '.secret')
-
-  echo "==> 建立 ${harbor_local_robot_name}（repository push/pull/list + artifact/tag create，push+pull 共用一組——確認過這個 project 只有 ci-daemon 會碰，沒有另一個只需要唯讀的獨立消費者，分兩組沒有實際安全收益）..." >&2
-  harbor_local_robot_create_body=$(jq -n \
-    --arg name "$harbor_local_account" \
-    --arg secret "$harbor_local_robot_secret" \
-    --arg ns "$HARBOR_LOCAL_PROJECT_NAME" \
-    '{
-      name: $name,
-      secret: $secret,
-      duration: -1,
-      level: "project",
-      disable: false,
-      description: "local project image push/pull account (ci-daemon)",
-      permissions: [{
-        kind: "project",
-        namespace: $ns,
-        access: [
-          {resource: "repository", action: "pull"},
-          {resource: "repository", action: "push"},
-          {resource: "repository", action: "list"},
-          {resource: "artifact", action: "create"},
-          {resource: "artifact", action: "read"},
-          {resource: "artifact", action: "list"},
-          {resource: "tag", action: "create"},
-          {resource: "tag", action: "list"}
-        ]
-      }]
-    }')
-  curl -fsS -u "${harbor_api_user}:${harbor_api_pass}" -X POST "${harbor_api_base}/robots" \
-    -H 'Content-Type: application/json' -d "$harbor_local_robot_create_body" >/dev/null
 fi
 
 # 這裡曾經多一支 rclone.sh（apply.sh 在這條鏈裡順便寫一次
