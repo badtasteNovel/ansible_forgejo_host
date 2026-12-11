@@ -22,14 +22,20 @@ set -euo pipefail
 # admin/local-robot 兩個 key 在 install_harbor=false 時查不到值，curl 會
 # 印出 OpenBao 的 404 JSON——這是預期行為，不是這支腳本的 bug，使用者看
 # 得出來是「這個分類沒有東西」不是「腳本壞了」。
+#
+# BAO_ADDR/root_token 的讀取邏輯搬進同目錄的 config.sh 了——這支
+# （互動式，給人手動執行）跟 decode/openbao-cli.sh（非互動式，給
+# playbook/其他腳本當呼叫用，見該檔案自己的說明）共用同一份，不是各自
+# 維護一份。
+
+source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/scripts/decode/openbao.sh）" >&2
   exit 1
 fi
 
-ROOT_TOKEN=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
-BAO_ADDR="http://127.0.0.1:8200"
+ROOT_TOKEN=$(openbao_root_token)
 
 category=$(printf '%s\n' harbor forgejo rustfs docker | gum choose --header "選擇類別：")
 [ -z "$category" ] && exit 0
