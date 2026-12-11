@@ -30,6 +30,7 @@
   vars_files:
     - /srv/ansible/var/harbor.yaml # harbor_internal_http_port（只有 install_harbor=true 的分支會真的用到）
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
+    - /srv/ansible/var/global/service-aliases.yaml # harbor_service_alias——渲染 harbor.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明。harbor-install.yml 自己也掛了同一份，但這支獨立 playbook（見檔案開頭說明：install_harbor 不管 true/false 都要跑這支，不是 include_tasks 進 harbor-install.yml）是真正渲染 harbor.caddy.j2 的地方，兩邊都要掛，缺這份會直接噴 'harbor_service_alias' is undefined（實機撞過）
 
   tasks:
     - name: '渲染 harbor.caddy'
