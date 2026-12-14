@@ -343,6 +343,16 @@ HARBOR_REGISTRY_LOCATION_PATH=/srv/harbor/registry-location
 # 時機」（這裡不經過 EE 容器），兩個根因目前看起來都不適用，但這個函式
 # 本身仍然沒有在實機完整驗證過，如果之後又撞到其中任何一個症狀，再補
 # 對應的修法。
+# 內部從 podman pull/save/rmi 三連發換成單一 skopeo copy（2026-12-14，
+# 使用者提議）：skopeo 跟 podman 共用 containers/image 函式庫，一樣讀
+# registries.conf.d 的 mirror 改寫、一樣吃 REGISTRY_AUTH_FILE，但
+# docker-archive:<路徑>:<參照> 直接把 blob 串流落地成帶正式名字的 tar
+# ——不經過 ansible-runner 的 containers-storage（瞬時磁碟占用砍半、
+# 中斷零殘留、不用 rmi 清理），也不解壓 layer 到檔案系統（當年 forgejo
+# image 某層的 /etc/shadow 擁有者 0:42 造成 ansible-runner 需要
+# subuid/subgid 的那類 lchown 問題，對這條路徑整個消失——subuid 配置
+# 本身保留，setup-rootless-users.sh 不動，多配無害）。systemd-run +
+# LoadCredential 的最小權限架構不變，只換裡面的指令。
 pull_and_save_via_harbor() {
   local image="$1"
   local dest_tar="$2"
@@ -351,9 +361,7 @@ pull_and_save_via_harbor() {
     /bin/bash -c '
       set -euo pipefail
       export REGISTRY_AUTH_FILE="$CREDENTIALS_DIRECTORY/harbor-auth"
-      podman pull "$1"
-      podman save -o "$2" "$1"
-      podman rmi "$1"
+      skopeo copy "docker://$1" "docker-archive:$2:$1"
     ' _ "$image" "$dest_tar"
 }
 
