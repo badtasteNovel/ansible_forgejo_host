@@ -32,8 +32,18 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF_PATH="$SCRIPT_DIR/wg-cluster.conf"
 PRIVATE_KEY_FILE=/etc/wireguard/cluster/wg-cluster.key
-SUBNET_PREFIX=10.105.0
 LISTEN_PORT=51820
+
+# 網段前綴從這份 .conf 自己的 Address 行（VM 自己的位址，固定是網段的
+# .1/24）現場推導，不寫死——wg-cluster 的網段現在是 build 表單現場填的
+# （10.0.0.0/8 內的任一 /24），這台 VM 用哪個網段，唯一的權威來源就是
+# 這份 .conf 本身。（修掉一個既有 bug：原本寫死 SUBNET_PREFIX=10.105.0，
+# 那是靶場的慣例網段，production 的 VM 上直接就是錯的。）
+SUBNET_PREFIX=$(grep -oP '^Address *= *\K[0-9]+\.[0-9]+\.[0-9]+' "$CONF_PATH" || true)
+if [ -z "$SUBNET_PREFIX" ]; then
+  echo "錯誤：從 ${CONF_PATH} 的 Address 行解析不出網段前綴（格式應該像 Address = 10.106.0.1/24）" >&2
+  exit 1
+fi
 
 # Endpoint 可以用第一個參數覆蓋，沒給的話自動偵測「連到公開 DNS 時，這台
 # 主機會用哪個來源位址」當猜測值——這是這台主機自己對外看起來的位址，

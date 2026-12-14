@@ -13,7 +13,7 @@ version: '3'
 
 tasks:
   default:
-    desc: "SSH 進正式的 debian-vm（走 WireGuard，10.106.0.1:52222，charlie 身分）"
+    desc: "SSH 進正式的 debian-vm（走 WireGuard、VM 位址從 known_hosts 解析出來，charlie 身分）"
     silent: true
     cmds:
       - |
@@ -24,12 +24,22 @@ tasks:
           echo "錯誤：找不到 $known_hosts 或 $identity，請先跑 task add-peer 把這台機器加進 WireGuard（會順便產生這兩個檔案）" >&2
           exit 1
         fi
+        # VM 的 WireGuard 位址不再是全專案固定的 10.106.0.1（網段改成
+        # build 表單現場填的，見 var/global/wireguard.yaml 的說明）——
+        # connect.yml 寫 known_hosts 時就是用那個位址開頭（格式固定是
+        # [<位址>]:52222 <host key>，單獨一行），直接從這裡解析回來，
+        # 不用再問使用者、也不用多維護一個「最後連過哪台」的狀態檔。
+        vm_wg_address=$(sed -nE 's/^\[([0-9.]+)\]:.*/\1/p' "$known_hosts" | head -n1)
+        if [ -z "$vm_wg_address" ]; then
+          echo "錯誤：從 $known_hosts 解析不出 VM 的 WireGuard 位址（格式應該是 [<位址>]:52222 開頭），請重跑 task add-peer 重建這個檔案" >&2
+          exit 1
+        fi
         exec ssh \
           -o StrictHostKeyChecking=accept-new \
           -o UserKnownHostsFile="$known_hosts" \
           -p 52222 \
           -i "$identity" \
-          charlie@10.106.0.1
+          charlie@"$vm_wg_address"
 
   range:
     desc: "SSH 進本機靶場 VM（QEMU hostfwd 轉發到 127.0.0.1:52222，見 task range:deploy；charlie 身分，用靶場自己獨立那把金鑰）"

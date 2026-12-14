@@ -42,6 +42,10 @@ tasks:
           echo "錯誤：VM 名稱不能是空的" >&2
           exit 1
         fi
+        # wg-cluster 的網段也是表單現場問的（10.0.0.0/8 內的任一 /24，
+        # 格式/保留網段重疊都在表單的 Validate 擋掉了）——debian.yml 再用
+        # assert 守一次底線，照顧不透過表單、直接 ansible-playbook 的情況。
+        wireguard_cluster_cidr=$(jq -r '.wireguard_cluster_cidr' <<<"$vm_form_result")
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
@@ -122,6 +126,7 @@ tasks:
         # lookup('env', ...) 讀，跟 hypervisor_password 的做法一致。
         ansible-playbook "$build_path" \
           --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "wireguard_cluster_cidr=${wireguard_cluster_cidr}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "hardware_profile=${hardware_profile}" \
           --extra-vars "use_nas=${use_nas}" \

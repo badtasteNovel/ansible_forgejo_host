@@ -5,11 +5,74 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 
 	"github.com/charmbracelet/huh"
 )
+
+// wg-cluster 網段改成每次 build 現場填（原本是 var/global/wireguard.yaml
+// 裡依 is_dev 寫死的 10.105.0.0/24（range）/10.106.0.0/24（production）），
+// 但限制只能是 10.0.0.0/8 內的任一 /24——兩個限制各有理由：
+//
+//   - 「必須在 10.0.0.0/8 內」不是美觀問題：有些規則是在任何一次 build
+//     之前、跟任何一台 VM 都無關的時間點就得寫死的——目前是
+//     playbook/wsl/network/network.yml 的 Windows 防火牆規則（跑一次就好
+//     的本機網路設定，放行 wgx 子網來源的 cilium 流量），它不可能知道
+//     之後每台 VM 會選什麼網段，只能一次放行整個 10.0.0.0/8；這題的答案
+//     落在 /8 的範圍內，才會被那種預先寫好的規則涵蓋到。（chrony 的
+//     allow 一度也屬於這類，後來發現它其實可以等到 Stage 2 網段已知時
+//     再寫精確值，已經搬過去了——能等到網段已知再寫的就不要預先放寬，
+//     見 day0-preseed.cfg.j2 chrony 那段的說明。）
+//   - 「必須是 /24」是因為整個專案的位址推導慣例都建立在 /24 上：VM 自己
+//     固定是 .1、WSL2 的 bootstrap peer 固定是 .2、原生 Windows 預設 .3、
+//     VM 端 /srv/network/cluster/add-peer.sh 用末八位元遞增配位址——放開
+//     prefix 長度就要把這些全部改成真正的 IP 運算，沒有對應的需求。
+//
+// 另外擋掉跟專案其他保留網段的重疊——這些網段在 VM 上各自有真正的路由
+// /介面存在，wg-cluster 跟它們重疊的話，流量會被錯的介面吃掉，壞法
+// 非常難查（WireGuard handshake 看起來通了，實際封包卻進了 podman
+// bridge 之類的）。清單對應的來源寫在各自的註解裡。
+var reservedSubnets = []struct {
+	cidr string
+	why  string
+}{
+	{"10.104.0.0/24", "wg-basic（var/global/wireguard.yaml 的 wireguard_basic_peer_subnet）"},
+	{"10.90.0.0/24", "ansible-builder-network（srv/init/podman-network.sh）"},
+	{"10.80.0.0/24", "caddy-services-network（srv/init/podman-network.sh）"},
+	{"10.0.2.0/24", "QEMU user-mode/passt 的 guest 網段（playbook/range/deploy.yml、day0 的 SLIRP）"},
+	{"10.42.0.0/16", "k3s 的 pod CIDR（cilium clusterPoolIPv4PodCIDRList）"},
+	{"10.43.0.0/16", "k3s 的 service CIDR（k3s 預設值，node-local-dns 的 10.43.0.10 也在裡面）"},
+}
+
+func validateClusterCIDR(s string) error {
+	s = strings.TrimSpace(s)
+	ip, ipnet, err := net.ParseCIDR(s)
+	if err != nil {
+		return fmt.Errorf("不是合法的 CIDR（例如 10.106.0.0/24）")
+	}
+	ones, _ := ipnet.Mask.Size()
+	if ones != 24 {
+		return fmt.Errorf("必須是 /24（專案的位址推導慣例建立在 /24 上，見 main.go 的說明）")
+	}
+	if !ip.Equal(ipnet.IP) {
+		return fmt.Errorf("要填網段本身（主機位元必須是 0）：%s 應該寫成 %s", s, ipnet.String())
+	}
+	_, ten, _ := net.ParseCIDR("10.0.0.0/8")
+	if !ten.Contains(ipnet.IP) {
+		return fmt.Errorf("必須在 10.0.0.0/8 內（day0 共用映像預先寫好的放行規則只涵蓋這個範圍）")
+	}
+	for _, r := range reservedSubnets {
+		_, rn, _ := net.ParseCIDR(r.cidr)
+		// 候選網段固定 /24，保留網段是 /24 或 /16——兩個方向各查一次
+		// Contains 就涵蓋所有重疊情況（相等、誰包誰）。
+		if rn.Contains(ipnet.IP) || ipnet.Contains(rn.IP) {
+			return fmt.Errorf("跟專案保留網段 %s 重疊——那是 %s", r.cidr, r.why)
+		}
+	}
+	return nil
+}
 
 // 建立 Debian VM 要填的欄位，直接寫在這一個檔案裡——要加欄位就在這裡加
 // huh.NewInput()、在下面的 answers 多塞一個 key，一眼就看得到全部欄位，
@@ -33,6 +96,7 @@ import (
 // 不改變數本身的名字。
 func main() {
 	var vmName string
+	var clusterCIDR string
 	var isBasicHost bool
 	var useNas bool
 	var nasPath string
@@ -86,6 +150,19 @@ func main() {
 				DescriptionFunc(func() string {
 					return fmt.Sprintf("真實 VM 名稱（會自動帶上隨機尾碼，確保全域唯一）：%s-%s", vmName, vmNameSuffix)
 				}, &vmName),
+			// 刻意不給預設值（只給 Placeholder 當格式示意）——production 跟
+			// range 必須用不同的網段（兩者共用同一個控制端 WSL2 的
+			// known_hosts/wg0.conf，撞同一個網段會互相污染，實機撞過，見
+			// var/global/wireguard.yaml 開頭的完整說明），而這支表單是兩邊
+			// 共用的、不知道自己正在幫哪一邊 build：給任何一邊的慣例值當
+			// 預設，都會誘導另一邊直接按 Enter 撞上去。強迫每次有意識地
+			// 打一次，就是這題的防呆。
+			huh.NewInput().
+				Title("wg-cluster 網段（10.0.0.0/8 內的任一 /24）").
+				Placeholder("10.106.0.0/24").
+				Description("這台 VM 的管理面 WireGuard（wg-cluster）網段，VM 自己固定佔 .1、WSL2 固定 .2、原生 Windows 預設 .3。慣例：production 用 10.106.0.0/24、本機靶場（range）用 10.105.0.0/24——兩邊一定要錯開，不要填同一個。").
+				Value(&clusterCIDR).
+				Validate(validateClusterCIDR),
 			// 用 Select 不用 Confirm——Confirm 的 Yes/No 兩個按鈕，目前選到
 			// 哪一個純粹只靠背景顏色反白區分，沒有任何文字符號，終端機
 			// 顏色顯示不出來（或者輸出被轉貼到別的地方、顏色跟著不見）
@@ -158,10 +235,14 @@ func main() {
 	realVMName := vmName + "-" + vmNameSuffix
 
 	answers := map[string]any{
-		"vm_name":       realVMName,
-		"is_basic_host": isBasicHost,
-		"use_nas":       useNas,
-		"nas_path":      nasPath,
+		"vm_name": realVMName,
+		// Validate 已經確認過格式，這裡只把使用者可能多打的前後空白修掉
+		// ——Validate 自己 TrimSpace 過才檢查，但 huh 存進變數的是原始
+		// 輸入，兩邊要一致。
+		"wireguard_cluster_cidr": strings.TrimSpace(clusterCIDR),
+		"is_basic_host":          isBasicHost,
+		"use_nas":                useNas,
+		"nas_path":               nasPath,
 	}
 
 	out, err := json.Marshal(answers)

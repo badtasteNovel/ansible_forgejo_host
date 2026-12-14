@@ -44,7 +44,7 @@ set -euo pipefail
 # 其他服務不應該被這個網段綁住。實機撞過：這支腳本原本不分呼叫者一律
 # 「有 wg-basic 就優先用」，結果 is_basic_host=true 的 VM 上
 # forgejo.internal 也被寫進 /etc/hosts 指到 10.104.0.1，而不是
-# wg-cluster 的 10.105.0.1。
+# wg-cluster 自己的位址（build 表單選定網段的 .1）。
 #
 # wg-cluster 一定能當退回/預設的選項——這支腳本本身就是透過 SSH 連進
 # wg-cluster 執行的（preseed.cfg.j2 把 sshd 的 ListenAddress 鎖定在這個

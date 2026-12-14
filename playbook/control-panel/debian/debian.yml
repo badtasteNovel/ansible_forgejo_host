@@ -166,14 +166,17 @@
       -o UserKnownHostsFile={{ hypervisor_known_hosts_path }}
 
   tasks:
-    - name: '確認必要變數都有值'
+    - name: '確認必要變數都有值（wg-cluster 網段的格式正常情況在表單的 Validate 就擋掉了，這裡是給不透過表單、直接 ansible-playbook 的路徑守底線——必須是 10.0.0.0/8 內的 /24，理由見 var/global/wireguard.yaml 的說明；保留網段重疊那層比較複雜的檢查只在表單做，這裡不重複實作一份）'
       ansible.builtin.assert:
         that:
           - vm_name is defined
           - vm_name | length > 0
+          - wireguard_cluster_peer_subnet is match('^10\.[0-9]{1,3}\.[0-9]{1,3}\.0/24$')
         fail_msg: >-
-          請確認透過 --extra-vars 傳入 vm_name——正常透過 task build:debian
-          跑就不用自己管這個
+          請確認透過 --extra-vars 傳入 vm_name，且 wireguard_cluster_cidr
+          （沒傳的話是 var/global/wireguard.yaml 的預設值）是 10.0.0.0/8 內
+          的 /24（例如 10.106.0.0/24）——正常透過 task build:debian 跑就不用
+          自己管這個
 
     - name: '確認 day0 的 qcow2 已經建好'
       ansible.builtin.stat:
@@ -320,6 +323,21 @@
     - name: '產生 WSL2 第一次接通 wg-cluster 隧道要用的那組固定 WireGuard 身分'
       ansible.builtin.include_tasks:
         file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml"
+
+    # wg-cluster 的網段現在是表單現場填的（見 var/global/wireguard.yaml），
+    # 不再是全專案共用的固定常數——build 之後才會跑的 runtime 工具
+    # （task ssh 經由 connect.yml 寫的 known_hosts、task add-peer/
+    # task range:add-peer、playbook/wsl/connect.yml）沒有別的管道知道
+    # 這台 VM 當初選了哪個網段，所以在這裡落地成每 VM 一份的純文字檔
+    # 讓它們讀。放 wireguard-keys/ 底下跟金鑰同層（同樣是「這台 VM 的
+    # WireGuard 身分」的一部分），檔名跟 <vm_name>_wireguard_cluster(.pub)
+    # 同一組命名慣例。無條件覆寫（不像金鑰用 creates: 保護）——重跑 build
+    # 換了網段，這個檔案就該跟著換，金鑰才是不能換的身分本體。
+    - name: '把這次選定的 wg-cluster 網段落地成每 VM 檔案（runtime 工具唯一的查詢來源）'
+      ansible.builtin.copy:
+        content: "{{ wireguard_cluster_peer_subnet }}\n"
+        dest: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster_subnet"
+        mode: "0644"
 
     - name: '讀取 VM 自己的 cluster WireGuard 私鑰'
       ansible.builtin.slurp:
@@ -519,7 +537,7 @@
         - otel-collector.yaml
         - dex.yaml # 這份現在也有對應的 dex-install.yml 了，一起複製進 VM 端——之前暫時不複製，是因為還沒有安裝 playbook 需要讀它，只有這支 debian.yml 自己的 vm_home_quotas 需要（控制端求值，不需要跟著進 VM），現在 dex-install.yml 透過 vars_files 讀取，必須跟其他服務一樣複製過去
 
-    - name: 渲染 var/global/wireguard.yaml 進 day1_payload_dir/srv/ansible/var/global/（不能跟上面那批一樣直接 copy：wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 現在是依 is_dev 決定的 Jinja 運算式，不是純字面值，is_dev 這個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端的 install playbook 從來不知道 is_dev 是什麼，如果直接把原始檔案的位元組複製過去，VM 上留著的會是還沒解析的那段 Jinja 運算式文字本身，caddy-proxy-install.yml/forgejo-install.yml 等拿這個值去用時會直接噴 is_dev is undefined。用 template 在這裡先把它解析成這次建置真正決定好的字面值再寫出去，就不會有這個問題
+    - name: 渲染 var/global/wireguard.yaml 進 day1_payload_dir/srv/ansible/var/global/（不能跟上面那批一樣直接 copy：wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 是從表單的 wireguard_cluster_cidr extra-var（沒傳時退回依 is_dev 決定的預設）推導出來的 Jinja 運算式，不是純字面值，wireguard_cluster_cidr/is_dev 這兩個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端的 install playbook 從來不知道它們是什麼，如果直接把原始檔案的位元組複製過去，VM 上留著的會是還沒解析的那段 Jinja 運算式文字本身，caddy-proxy-install.yml/forgejo-install.yml 等拿這個值去用時會直接噴 undefined。用 template 在這裡先把它解析成這次建置真正決定好的字面值再寫出去，就不會有這個問題
       ansible.builtin.template:
         src: "{{ playbook_dir }}/var/global/wireguard.yaml"
         dest: "{{ day1_payload_dir }}/srv/ansible/var/global/wireguard.yaml"
@@ -653,6 +671,8 @@
           - "firewall_day0_path={{ stage2_firewall_day0_path }}"
           - "-var"
           - "format_extra_disks_script_path={{ stage2_format_extra_disks_path }}"
+          - "-var"
+          - "wireguard_cluster_peer_subnet={{ wireguard_cluster_peer_subnet }}"
           - "-var"
           - "vm_hostname={{ vm_name }}"
           - "-var"

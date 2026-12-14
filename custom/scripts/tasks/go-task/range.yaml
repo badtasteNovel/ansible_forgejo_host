@@ -51,6 +51,10 @@ tasks:
           echo "錯誤：VM 名稱不能是空的" >&2
           exit 1
         fi
+        # wg-cluster 的網段跟 build:debian 一樣是表單問的——記得跟
+        # production 用的網段錯開（慣例 range 用 10.105.0.0/24），兩邊共用
+        # 同一個控制端的 known_hosts/wg0.conf，撞同一個網段會互相污染。
+        wireguard_cluster_cidr=$(jq -r '.wireguard_cluster_cidr' <<<"$vm_form_result")
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
@@ -71,6 +75,7 @@ tasks:
 
         ansible-playbook "$build_path" \
           --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "wireguard_cluster_cidr=${wireguard_cluster_cidr}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "is_dev=true" \
           --extra-vars "use_nas=${use_nas}" \
@@ -244,7 +249,20 @@ tasks:
           exit 1
         fi
 
-        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value '10.105.0.3')
+        # wg-cluster 的網段是 build 表單現場填的（不再是靶場固定的
+        # 10.105.0.0/24，見 var/global/wireguard.yaml 的說明）——VM 的
+        # 位址（.1）跟 Windows peer 的預設值（.3）都從 build 落地的每 VM
+        # 網段檔推導，跟根目錄 task add-peer 同一套做法，只差讀的是
+        # range 自己那份獨立的 keys 目錄。
+        cluster_subnet_file="custom/range/generated/keys/wireguard-keys/${vm_name}_wireguard_cluster_subnet"
+        if [ ! -f "$cluster_subnet_file" ]; then
+          echo "錯誤：找不到 ${cluster_subnet_file}——這台 VM 可能是網段改成表單填寫之前的舊版 build 產的，請重跑一次 task range:build，或自己手動補這個檔案（內容一行，例如 10.105.0.0/24）" >&2
+          exit 1
+        fi
+        cluster_prefix=$(cut -d/ -f1 "$cluster_subnet_file" | cut -d. -f1-3)
+        vm_wg_address="${cluster_prefix}.1"
+
+        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value "${cluster_prefix}.3")
         if [ -z "$windows_peer_address" ]; then
           echo "錯誤：WireGuard 內部位址不能是空的" >&2
           exit 1
@@ -258,7 +276,7 @@ tasks:
           --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \
           --extra-vars "driving_ssh_target=127.0.0.1" \
           --extra-vars "driving_known_hosts_path=/dev/null" \
-          --extra-vars "wireguard_cluster_vm_address=10.105.0.1"
+          --extra-vars "wireguard_cluster_vm_address=${vm_wg_address}"
 
   clean:
     desc: "停掉本機還在跑的 QEMU 靶場 process、刪除靶場專用的 build 產物（custom/range/generated/ 底下的 run/iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的磁碟/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"

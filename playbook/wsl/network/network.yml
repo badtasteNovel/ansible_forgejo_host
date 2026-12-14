@@ -82,10 +82,17 @@
 #
 # 完全照抄 lg-laravel 的 firewall:agent：VXLAN（cilium 的 node-to-node
 # overlay，UDP 8472）、cilium health check（TCP 4240）要同時放行物理 LAN
-# （192.168.0.0/24）跟 wgx 的 WireGuard 子網（10.105.0.0/24）兩個來源——
-# 流量可能直接走物理網卡，也可能解包自 wgx 隧道，兩種都要開；WireGuard
-# wgx 自己的監聽埠（UDP 51820）只開放物理 LAN，因為 handshake 封包本來
-# 就是從實體網路打進來的。
+# （192.168.0.0/24）跟 wgx 的 WireGuard 子網兩個來源——流量可能直接走
+# 物理網卡，也可能解包自 wgx 隧道，兩種都要開；WireGuard wgx 自己的監聽
+# 埠（UDP 51820）只開放物理 LAN，因為 handshake 封包本來就是從實體網路
+# 打進來的。wgx 子網原本寫死靶場慣例的 10.105.0.0/24——wg-cluster 的
+# 網段現在是每次 build 表單現場填的（10.0.0.0/8 內的任一 /24，見
+# var/global/wireguard.yaml 的說明），而這支 playbook 是跟任何一次 build
+# 都無關、跑一次就好的本機網路設定，沒辦法（也不該）綁定某一台 VM 的
+# 答案，所以放寬成一次涵蓋整個 10.0.0.0/8——表單把答案限制在 /8 內，
+# 正是為了讓這種比任何一次 build 都早就得寫死的規則可以用 /8 一次涵蓋
+# （這也是目前唯一一處這樣放寬的規則：能等到網段已知再寫的——例如
+# chrony 的 allow——都已經改成 Stage 2 用確定值寫精確的一條）。
 #
 # ---------- root-mount-shared ----------
 #
@@ -347,7 +354,7 @@
   gather_facts: false
   vars:
     lan_subnet: "192.168.0.0/24"
-    wgx_subnet: "10.105.0.0/24"
+    wgx_subnet: "10.0.0.0/8" # 不是某一台 VM 的實際網段——涵蓋表單允許的整個範圍，理由見上面 firewall:agent 區塊的說明
   tasks:
     - name: '開放 Cilium VXLAN（UDP 8472）'
       community.windows.win_firewall_rule:

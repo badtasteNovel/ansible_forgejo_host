@@ -72,6 +72,11 @@ variable "format_extra_disks_script_path" {
   type    = string
   default = "" # 空字串代表這次 build 沒有任何 vm_extra_disks（理論上不會發生——至少都有 data 這顆碟——但保留這個開關，等於「這台 VM 沒有任何額外磁碟要處理」時可以整個跳過）
 }
+variable "wireguard_cluster_peer_subnet" {
+  type        = string
+  description = "這台 VM 的 wg-cluster 網段（build 表單填的，例如 10.106.0.0/24）——chrony 的 allow 規則用。day0 的共用映像刻意一條 allow 都不寫（網段是 Stage 2 才知道的每 VM 輸入，day0 建置當下不可能知道，見 day0-preseed.cfg.j2 chrony 那段的說明），由下面的 shell provisioner 用這個確定值補上"
+}
+
 variable "vm_hostname" {
   type = string
 }
@@ -226,6 +231,13 @@ build {
       "sudo chmod 600 /srv/podman/keys/ansible_runner_ed25519",
       "sudo chown root:root /srv/podman/keys/ansible_runner_ed25519",
       "sudo hostnamectl set-hostname '${var.vm_hostname}'", # 不需要再手動同步 /etc/hosts 的 127.0.1.1 那行了——day0 已經把 libnss-myhostname 接上 NSS（見 day0-preseed.cfg.j2 自己的說明），系統會自動認得「當下設定的 hostname」，不管這裡改成什麼都不用再管 /etc/hosts
+      # chrony 的 allow 規則——day0 刻意一條都沒寫（網段是表單現場填的每
+      # VM 輸入，day0 建置當下不可能知道，見 day0-preseed.cfg.j2 chrony
+      # 那段的說明），這裡用這次 build 確定的網段補上精確的一條。不需要
+      # restart chrony：這台 VM provisioning 完就 poweroff，設定檔是給
+      # 之後真正部署開機的那一次讀的，而 provisioning 期間沒有任何 peer
+      # 需要向它校時。
+      "echo 'allow ${var.wireguard_cluster_peer_subnet}' | sudo tee -a /etc/chrony/chrony.conf >/dev/null",
       "echo '${var.charlie_authorized_keys_content}' | sudo tee /home/charlie/.ssh/authorized_keys >/dev/null",
       "sudo chmod 600 /home/charlie/.ssh/authorized_keys",
       "sudo chown charlie:charlie /home/charlie/.ssh/authorized_keys",

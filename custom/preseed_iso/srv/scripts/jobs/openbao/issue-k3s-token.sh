@@ -6,7 +6,7 @@ set -euo pipefail
 # ——這支做的事是「主動觸發一次 token 核發」，不是被動輪詢，跟 jobs/ 的
 # 定義一致。
 #
-# 背景：k3s cluster 之後會是 wg-cluster（10.105.0.0/24）的 WireGuard
+# 背景：k3s cluster 之後會是 wg-cluster（網段是 build 表單填的）的 WireGuard
 # peer（跟現在 Windows/WSL2 加入的方式一樣，見 playbook/windows/
 # add-peer.yml），加入之後它自己的 CI pipeline（argo-ci 的 buildctl 之類）
 # 需要讀 OpenBao 裡的一些 secret（目前已知的是 secret/harbor/local-robot

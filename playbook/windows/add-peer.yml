@@ -19,28 +19,29 @@
 # 這三個值由呼叫端決定，原因：
 # - task add-peer（正式環境）：sshd 只監聽 WireGuard 位址（見 preseed.cfg.j2
 #   的 ssh.socket 覆寫），所以呼叫前要先跑 playbook/wsl/connect.yml 接通 WSL2
-#   自己的隧道，driving_ssh_target 傳 10.106.0.1（production 的 WireGuard
-#   位址），driving_known_hosts_path 傳 connect.yml 寫好的那份持久化
-#   known_hosts，wireguard_cluster_vm_address 也傳 10.106.0.1。
+#   自己的隧道，driving_ssh_target/wireguard_cluster_vm_address 都傳 VM 的
+#   WireGuard 位址（呼叫端從 build 落地的每 VM 網段檔推導出來的 .1——網段
+#   是 build 表單現場填的，見 var/global/wireguard.yaml 的說明），
+#   driving_known_hosts_path 傳 connect.yml 寫好的那份持久化 known_hosts。
 # - task range:add-peer（本機 QEMU 靶場）：sshd 本來就開放
 #   lan_subnet（is_dev=true，見 preseed.cfg.j2），不需要接通任何隧道，
 #   driving_ssh_target 直接傳 vm_endpoint_ip（LAN IP），driving_known_hosts_path
 #   傳 /dev/null（靶場 VM 是拋棄式的，host key 常換，現場 accept-new，不持久化
-#   ——跟 task ssh:range 的作法一致），wireguard_cluster_vm_address 傳
-#   10.105.0.1（range 的 WireGuard 位址）。
-# production 跟 range 現在用不同網段（見 var/global/wireguard.yaml 的
-# is_dev 分支說明），這支檔案本身刻意不知道 is_dev 是什麼，所以
-# wireguard_cluster_vm_address 不能像以前一樣寫死在這裡，改成跟
-# driving_ssh_target 一樣由呼叫端決定。
+#   ——跟 task ssh:range 的作法一致），wireguard_cluster_vm_address 一樣由
+#   呼叫端從 range 自己那份網段檔推導。
+# wg-cluster 的網段是每次 build 的表單輸入（production 跟 range 要刻意填
+# 不同網段，見 var/global/wireguard.yaml 的說明），這支檔案本身刻意不知道
+# is_dev、也不知道網段檔在哪，所以 wireguard_cluster_vm_address 不能寫死
+# 在這裡，跟 driving_ssh_target 一樣由呼叫端決定。
 # 這支 playbook 本身完全不關心「為什麼」會拿到這些值，純粹照給定的值連過去。
 #
 # 跟 driving_ssh_target 不是同一個值的是 vm_endpoint_ip——這是 VM 真正的
 # LAN DHCP IP，無論正式環境還是靶場都要傳，給 Windows 自己的 .conf 當
 # Endpoint 用（Windows 之後是真的要連這個位址做 WireGuard handshake，不是
 # driving_ssh_target 那個「這次 playbook 執行時拿來跑 wg set 的管道」）。
-# 正式環境這兩個值不一樣（driving_ssh_target 是 10.106.0.1，vm_endpoint_ip
-# 是 LAN IP）；靶場這兩個值剛好相同（都是 vm_endpoint_ip），純屬巧合，不是
-# 這兩個變數本來就該是同一件事。
+# 正式環境這兩個值不一樣（driving_ssh_target 是 VM 的 WireGuard 位址，
+# vm_endpoint_ip 是 LAN IP）；靶場這兩個值剛好相同（都是 vm_endpoint_ip），
+# 純屬巧合，不是這兩個變數本來就該是同一件事。
 #
 # 原生 Windows 那一段走的是真正的 SSH 連線（hosts: windows，見
 # inventory/windows.ini），不是透過 WSL2 掛載的 /mnt/c/...（DrvFS）直接寫

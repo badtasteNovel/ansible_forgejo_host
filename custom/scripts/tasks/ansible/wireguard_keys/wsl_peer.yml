@@ -10,15 +10,25 @@
 # 的機器才能透過它動態加入。
 #
 # 固定用 "wsl" 當目錄名稱（不再是 peer1/peer2 這種匿名編號），固定配給
-# WSL2 自己（VM 自己是 .1）——只有這一組，不需要用編號推算位址。production
-# 跟 range 現在是不同網段（見 var/global/wireguard.yaml 的 is_dev 分支說
-# 明），所以這裡配給 WSL2 的位址也要跟著分流：production 10.106.0.2、
-# range 10.105.0.2。呼叫前要先 set 好 is_dev（跟 wireguard_peers_dir 一樣，
-# debian.yml 呼叫時本來就在範圍內）。
+# WSL2 自己（VM 自己是 .1、WSL2 固定是 .2）——只有這一組，不需要用編號
+# 推算位址。位址本身是 wireguard_cluster_wsl_address（選定網段的 .2，見
+# var/global/wireguard.yaml——網段現在是 build 表單現場填的，不再是
+# is_dev 分流的寫死值），呼叫前要在 vars_files 裡載好 wireguard.yaml
+# （debian.yml 呼叫時本來就在範圍內）。
 #
-# 全部靠 creates:/force: false 做 idempotent，重複跑 build:debian 不會
+# 金鑰/PresharedKey 靠 creates: 做 idempotent，重複跑 build:debian 不會
 # 重新產生、不會換掉現有的 WSL2 身分（換掉的話，本機已經在用的 wg0.conf
-# 會跟 VM 上即將重新渲染的 wg-cluster.conf 對不起來）。
+# 會跟 VM 上即將重新渲染的 wg-cluster.conf 對不起來）。address 檔案刻意
+# 相反、無條件覆寫（force 預設 true）：網段是每次 build 的表單輸入，換了
+# 網段位址就該跟著換——同一次 build 裡 wg-cluster.conf 是在這之後才渲染
+# 的（讀的就是這個檔案），所以兩邊永遠一致；金鑰才是不能換的身分本體，
+# 位址不是。已知的邊角（跟單一 wg0.conf 的既有設計一致，不是這次引入
+# 的）：這個檔案是跨 VM 共用的單一份，先後 build 兩台「不同網段」的 VM
+# 之後，較舊那台 VM 的 wg-cluster.conf 裡 WSL2 peer 的 AllowedIPs 還是
+# 它自己 build 當下的 .2，跟這裡已經被新 build 覆寫的值對不上——要連回
+# 較舊那台，重跑一次它的 build（金鑰不會變，只會把位址檔/它的 conf 重新
+# 對齊）。一次只維護一條作用中的隧道本來就是 wg0.conf 單一檔案設計的
+# 前提。
 #
 # 呼叫前要先 set 好 wireguard_peers_dir。
 
@@ -28,12 +38,11 @@
     state: directory
     mode: "0700"
 
-- name: '寫入固定配給 WSL2 的位址（production 10.106.0.2 / range 10.105.0.2）'
+- name: '寫入固定配給 WSL2 的位址（這次 build 選定網段的 .2，無條件覆寫——理由見本檔開頭說明）'
   ansible.builtin.copy:
-    content: "{{ '10.105.0.2' if is_dev else '10.106.0.2' }}"
+    content: "{{ wireguard_cluster_wsl_address }}"
     dest: "{{ wireguard_peers_dir }}/wsl/address"
     mode: "0600"
-    force: false
 
 - name: '產生 WSL2 的 WireGuard 金鑰對（若已存在則不重建）'
   ansible.builtin.shell: |
