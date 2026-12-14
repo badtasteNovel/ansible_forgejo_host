@@ -20,7 +20,8 @@
 # vm_name，誰占著這幾個 port，就清掉誰。
 #
 # 呼叫端要帶一個 extra-var：vm_name——task range:stop 會從
-# /tmp/range-vm-name 讀出來傳進來（跟 task range:deploy 同一個慣例）。
+# custom/range/temporary/range-vm-name 讀出來傳進來（跟 task
+# range:deploy 同一個慣例）。
 
 - name: '停掉本機靶場 VM（QEMU）'
   hosts: localhost

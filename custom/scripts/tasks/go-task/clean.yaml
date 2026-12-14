@@ -30,9 +30,9 @@ tasks:
             kill "$pid" 2>/dev/null || true
           fi
         done
-      - rm -f /tmp/range-vm-name # 跟 task range:clean 同一個理由：iso 被清掉之後這個殘留的跨 task 暫存只會讓之後的 task range:deploy 先讀到過期的 vm_name，才在找磁碟那一步才告訴你檔案不存在，不如這裡一起清掉
       - git clean -fdX custom/range/generated/run # 不用 rm -rf——run/ 底下的東西本來就全是 ignored，效果一樣，但 tracked 的 .gitignore 佔位檔會留下來（rm -rf 連它一起殺，之後 range:deploy 重建的目錄就會全部以 untracked 冒出來，實際撞過）
       - git clean -fdX custom/range/generated/iso
+      - git clean -fdX custom/range/temporary # 跟 task range:clean 同一個理由：iso 被清掉之後這個殘留的跨 task 暫存（range-vm-name）只會讓之後的 task range:up 先讀到過期的 vm_name，才在找磁碟那一步才告訴你檔案不存在，不如這裡一起清掉
       - git clean -fdX custom/range/generated/stage2
 
   snapshot:

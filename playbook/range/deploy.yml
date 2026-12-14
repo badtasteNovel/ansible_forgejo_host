@@ -32,7 +32,7 @@
 # 在上面說過的理由下被否決過一次）。
 #
 # 呼叫端要帶一個 extra-var：vm_name——task range:deploy 會從
-# /tmp/range-vm-name 讀出來傳進來。
+# custom/range/temporary/range-vm-name 讀出來傳進來。
 #
 # snapshot_name（選用）：不帶的話維持原本行為，對 task range:build 的
 # 輸出（custom/range/generated/iso/<vm_name>/）開新 overlay。帶了的話，
