@@ -356,16 +356,28 @@ HARBOR_REGISTRY_LOCATION_PATH=/srv/harbor/registry-location
 pull_and_save_via_harbor() {
   local image="$1"
   local dest_tar="$2"
+  # tar 已存在就直接當 cache 用、整個跳過（2026-12-14 使用者定案，取代
+  # 一度用過的「rm -f 後無條件重拉」）——會走到這裡而 tar 又已存在的情境
+  # 只有「上一輪 pull 成功、但後面某步失敗後重跑」，tar 的內容就是同一個
+  # 版本，重拉純粹浪費時間；版本過期的疑慮在拋棄式 VM 模型下不存在
+  # （重建的 VM 這個目錄是空的）。注意 docker-archive 目的地本來就不允許
+  # 覆寫既存檔案（skopeo 硬錯 "docker-archive doesn't support modifying
+  # existing images"，實機撞過），cache 語意同時繞開了這個限制。
+  if [ -f "$dest_tar" ]; then
+    echo "==> ${dest_tar} 已存在（上一輪拉好的 cache），跳過重拉 ${image}..." >&2
+    return 0
+  fi
+  # 寫到 .part 再原子 mv——skopeo 拉到一半被中斷（kill/斷線）留下的半成品
+  # 不會頂著正式檔名被上面的 cache 判斷誤認成完整 tar；.part 殘骸下一輪
+  # 開頭直接清掉重來。
   systemd-run --uid=ansible-runner --wait --pipe \
     --property="LoadCredential=harbor-auth:${HARBOR_MIRROR_CREDENTIAL_PATH}" \
     /bin/bash -c '
       set -euo pipefail
       export REGISTRY_AUTH_FILE="$CREDENTIALS_DIRECTORY/harbor-auth"
-      # docker-archive 目的地不允許覆寫既存檔案（skopeo 硬錯 "docker-archive
-      # doesn-t support modifying existing images"，實機撞過）——既然決定
-      # 重拉，就先把舊 tar（含上一輪中斷留下的半成品）清掉再寫。
-      rm -f "$2"
-      skopeo copy "docker://$1" "docker-archive:$2:$1"
+      rm -f "$2.part"
+      skopeo copy "docker://$1" "docker-archive:$2.part:$1"
+      mv "$2.part" "$2"
     ' _ "$image" "$dest_tar"
 }
 
