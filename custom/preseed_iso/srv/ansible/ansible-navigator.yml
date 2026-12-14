@@ -154,22 +154,24 @@ ansible-navigator:
       # 路徑），這把私鑰只在容器執行期間存在，不需要、也不該落在任何跟
       # host 共用的掛載點上。
       - "--secret=ansible_runner_ssh_key,target=/tmp/id_ed25519,mode=0400"
-      # docker_account/docker_pat/nas_host/nas_username/nas_password——同一套
-      # podman secret 模式，跟上面那把 SSH 私鑰一樣每次呼叫前動態
-      # create、呼叫後動態 rm（見 config.sh 的 run_navigator() 自己的完整
-      # 說明）。原本是透過 environment-variables（這份檔案最下面那一段）
-      # 的 pass 清單把這五個值原封不動塞進容器的環境變數——env var 會整個
-      # 明文留在 `podman inspect`/容器裡任何行程的 /proc/<pid>/environ，
-      # 這五個是真正的外部憑證（Docker Hub PAT、NAS 帳密），跟 SSH 私鑰
-      # 同等敏感度卻用了完全不同（更鬆）的防護，2026-12-14 使用者指出這個
-      # 不一致後統一收斂成這一套，那個 pass 清單已經整段拿掉。
-      # var/harbor.yaml/var/rustfs.yaml 對應改成讀下面這幾個掛載路徑，
-      # 不再用 lookup('env', ...)（細節見那兩份檔案自己的說明）。
-      - "--secret=docker_account,target=/tmp/secrets/docker_account,mode=0400"
-      - "--secret=docker_pat,target=/tmp/secrets/docker_pat,mode=0400"
-      - "--secret=nas_host,target=/tmp/secrets/nas_host,mode=0400"
-      - "--secret=nas_username,target=/tmp/secrets/nas_username,mode=0400"
-      - "--secret=nas_password,target=/tmp/secrets/nas_password,mode=0400"
+      # docker_auth/nas_auth——同一套 podman secret 模式，跟上面那把 SSH
+      # 私鑰一樣每次呼叫前動態 create、呼叫後動態 rm（見 config.sh 的
+      # run_navigator() 自己的完整說明）。原本是透過 environment-variables
+      # （這份檔案最下面那一段）的 pass 清單，把 DOCKER_ACCOUNT/DOCKER_PAT/
+      # NAS_HOST/NAS_USERNAME/NAS_PASSWORD 這五個真正的外部憑證原封不動
+      # 塞進容器的環境變數——env var 會整個明文留在 `podman inspect`/
+      # 容器裡任何行程的 /proc/<pid>/environ，跟 SSH 私鑰同等敏感度卻用了
+      # 完全不同（更鬆）的防護，2026-12-14 使用者指出這個不一致後統一收斂
+      # 成這一套，那個 pass 清單已經整段拿掉。不是五個值各包一個 secret：
+      # docker_account/docker_pat 是同一組 Docker Hub 登入、nas_host/
+      # nas_username/nas_password 是同一組 NAS 登入，各自只在合在一起時
+      # 才有意義，所以只包兩個 secret，各自是一個小 JSON——跟 CLAUDE.md
+      # ci-daemon 那段「一組憑證就是一個 secret，從不分開」同一個理由。
+      # var/harbor.yaml/var/rustfs.yaml 對應改成讀下面這幾個掛載路徑再
+      # | from_json 拆欄位，不再用 lookup('env', ...)（細節見那兩份檔案
+      # 自己的說明）。
+      - "--secret=docker_auth,target=/tmp/secrets/docker_auth,mode=0400"
+      - "--secret=nas_auth,target=/tmp/secrets/nas_auth,mode=0400"
     volume-mounts:
       # 原本整個 /etc 都掛進來（useradd/改 /etc/subuid 要用）——那些操作
       # 現在搬到 preseed.cfg.j2 的 late_command 去了（帳號是 build 時就

@@ -394,7 +394,7 @@
           - nas_host | length > 0
           - nas_username | length > 0
           - nas_password | length > 0
-        fail_msg: "use_nas=true 但 NAS_HOST/NAS_USERNAME/NAS_PASSWORD 有空值——檢查 /srv/ansible/runtime.env 的內容、run_navigator() 的 podman secret create 那幾行、跟 ansible-navigator.yml 的 --secret 掛載，傳遞鏈斷了"
+        fail_msg: "use_nas=true 但 NAS_HOST/NAS_USERNAME/NAS_PASSWORD 有空值——檢查 /srv/ansible/runtime.env 的內容、run_navigator() 包 nas_auth 那個 podman secret create 的 jq -n 那行、跟 ansible-navigator.yml 的 --secret 掛載，傳遞鏈斷了"
       no_log: true
       when: use_nas | bool
 

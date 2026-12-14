@@ -210,41 +210,49 @@ run_navigator() {
   podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
   podman secret create ansible_runner_ssh_key /srv/podman/keys/ansible_runner_ed25519 >/dev/null
 
-  # docker_account/docker_pat/nas_host/nas_username/nas_password——runtime.env
-  # 裡的五個真正外部憑證（Docker Hub PAT、NAS 帳密，build time 寫進 ISO 的，
-  # 見 control-panel/debian/debian.yml「寫 runtime.env」那個 task 的完整
-  # 說明）。原本整批匯出成這個 shell process 的環境變數、靠
-  # ansible-navigator.yml 的 environment-variables.pass 原封不動傳進 EE
-  # 容器——跟 ansible_runner_ssh_key 那把私鑰的待遇不一致：env var 整個
-  # 明文留在 `podman inspect`/容器裡任何行程的 `/proc/<pid>/environ`，私鑰
-  # 反而刻意包成只在容器執行期間存在的 podman secret。這裡改成比照私鑰
-  # 同一套模式，每個值各自包一個 podman secret，掛進容器的
+  # docker_auth/nas_auth——runtime.env 裡的五個真正外部憑證（Docker Hub
+  # 帳密、NAS 帳密，build time 寫進 ISO 的，見 control-panel/debian/
+  # debian.yml「寫 runtime.env」那個 task 的完整說明）。原本整批匯出成這個
+  # shell process 的環境變數、靠 ansible-navigator.yml 的
+  # environment-variables.pass 原封不動傳進 EE 容器——跟 ansible_runner_ssh_key
+  # 那把私鑰的待遇不一致：env var 整個明文留在 `podman inspect`/容器裡
+  # 任何行程的 `/proc/<pid>/environ`，私鑰反而刻意包成只在容器執行期間
+  # 存在的 podman secret。這裡改成比照私鑰同一套模式——但不是五個值各包
+  # 一個 secret：docker_account/docker_pat 是同一組 Docker Hub 登入、
+  # nas_host/nas_username/nas_password 是同一組 NAS 登入，各自只在合在
+  # 一起時才有意義，單獨一個欄位沒有獨立用途，跟 CLAUDE.md ci-daemon 那段
+  # 「harbor_push_credential/harbor_pull_credential 一組憑證就是一個
+  # secret，從不分開」同一個理由，所以只包兩個 secret（docker_auth、
+  # nas_auth），各自裝一個小 JSON（{"account":...,"pat":...} /
+  # {"host":...,"username":...,"password":...}），掛進容器的
   # /tmp/secrets/<name>（見 ansible-navigator.yml 的 --secret 設定），
   # var/harbor.yaml/var/rustfs.yaml 的求值方式也跟著從 lookup('env', ...)
-  # 改成 lookup('file', ...) 讀這個掛載路徑。用 `podman secret create
-  # <name> -` 從 stdin 讀，不是先寫一個暫存檔案再指路徑——這五個值從頭到尾
-  # 不落地成新檔案，runtime.env 本身才是唯一的永久來源（跟私鑰材料本身永遠
-  # 放在 /srv/podman/keys/ 同一個道理，這裡的 secret 只是暫時性包裝，不是
-  # 重新生成）。
-  local nav_secrets=(docker_account docker_pat nas_host nas_username nas_password)
+  # 改成 lookup('file', ...) 讀這個掛載路徑再 | from_json 拆欄位。用
+  # `podman secret create <name> -` 從 stdin 讀，不是先寫一個暫存檔案再
+  # 指路徑——這五個值從頭到尾不落地成新檔案，runtime.env 本身才是唯一的
+  # 永久來源（跟私鑰材料本身永遠放在 /srv/podman/keys/ 同一個道理，這裡的
+  # secret 只是暫時性包裝，不是重新生成）。nas_* 在 use_nas=false 的
+  # build 本來就可能是空字串（見 var/rustfs.yaml 自己的說明）——包進
+  # JSON 不需要為這個狀況多做任何特殊處理，空字串本身就是合法的 JSON
+  # 字串值。
+  local nav_secrets=(docker_auth nas_auth)
   local s
   for s in "${nav_secrets[@]}"; do
     podman secret rm "$s" >/dev/null 2>&1 || true
   done
   trap '
     podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
-    for s in docker_account docker_pat nas_host nas_username nas_password; do
+    for s in docker_auth nas_auth; do
       podman secret rm "$s" >/dev/null 2>&1 || true
     done
   ' EXIT
 
   # shellcheck source=/srv/ansible/runtime.env
   source /srv/ansible/runtime.env
-  local var_name
-  for s in "${nav_secrets[@]}"; do
-    var_name=$(echo "$s" | tr '[:lower:]' '[:upper:]')
-    printf '%s' "${!var_name}" | podman secret create "$s" - >/dev/null
-  done
+  jq -n --arg account "$DOCKER_ACCOUNT" --arg pat "$DOCKER_PAT" \
+    '{account: $account, pat: $pat}' | podman secret create docker_auth - >/dev/null
+  jq -n --arg host "$NAS_HOST" --arg username "$NAS_USERNAME" --arg password "$NAS_PASSWORD" \
+    '{host: $host, username: $username, password: $password}' | podman secret create nas_auth - >/dev/null
 
   # wireguard_cluster_vm_address/wireguard_cluster_peer_subnet/
   # is_basic_host 統一在這裡現場查、無條件蓋給每一支 playbook——不是每個

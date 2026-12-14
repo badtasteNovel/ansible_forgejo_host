@@ -44,11 +44,11 @@
     # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
     # 檔案。docker_account/docker_pat 要能在這裡正確求值，仰賴 config.sh
-    # 的 run_navigator() 先 source /srv/ansible/runtime.env、為每個值各自
-    # 動態建一個 podman secret、ansible-navigator.yml 的 --secret 把它們
-    # 掛進這個 EE 容器的 /tmp/secrets/ 底下，見 var/harbor.yaml 開頭、
-    # config.sh 的 run_navigator()、ansible-navigator.yml 這三份檔案
-    # 自己的完整說明。
+    # 的 run_navigator() 先 source /srv/ansible/runtime.env、把這組 Docker
+    # Hub 憑證包成一個 docker_auth JSON podman secret、ansible-navigator.yml
+    # 的 --secret 把它掛進這個 EE 容器的 /tmp/secrets/ 底下，見
+    # var/harbor.yaml 開頭、config.sh 的 run_navigator()、
+    # ansible-navigator.yml 這三份檔案自己的完整說明。
     - /srv/ansible/var/harbor.yaml
     - /srv/ansible/var/images.yaml # harbor_version
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_https_port/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 forgejo-install.yml/rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題

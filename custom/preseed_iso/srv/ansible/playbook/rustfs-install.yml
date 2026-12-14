@@ -81,9 +81,10 @@
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
     # 檔案。nas_host/nas_username/nas_password 要能在這裡正確求值，仰賴
     # config.sh 的 run_navigator() 先 source /srv/ansible/runtime.env、
-    # 為每個值各自動態建一個 podman secret、ansible-navigator.yml 的
-    # --secret 把它們掛進這個 EE 容器的 /tmp/secrets/ 底下，見
-    # var/rustfs.yaml 開頭的完整說明——雖然這支 playbook 自己其實不用到
+    # 把這組 NAS 憑證包成一個 nas_auth JSON podman secret、
+    # ansible-navigator.yml 的 --secret 把它掛進這個 EE 容器的
+    # /tmp/secrets/ 底下，見 var/rustfs.yaml 開頭的完整說明——雖然這支
+    # playbook 自己其實不用到
     # nas_host/nas_username/nas_password（那是 rclone-backup.service 走
     # nas-clone 自己現場向 OpenBao 要，不經過這裡，見那兩份檔案開頭的
     # 說明），複製整份檔案進來純粹圖方便，留著沒用也無害。

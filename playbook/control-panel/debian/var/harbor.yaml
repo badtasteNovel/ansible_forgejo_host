@@ -52,9 +52,14 @@ harbor_cfg_version: "2.15.0"
 # （VM runtime）就讀它，沒有（debian.yml 的 build time）就退回原本的
 # lookup('env', ...)——Jinja 的行內 if/else 是惰性求值，沒被選到的那個
 # branch 不會真的執行，不會因為 docker_account 那個分支的 lookup('file',
-# ...) 在 build time 找不到檔案就整個炸掉。
-docker_account: "{{ lookup('file', '/tmp/secrets/docker_account') if (lookup('fileglob', '/tmp/secrets/docker_account') | length > 0) else lookup('env', 'DOCKER_ACCOUNT') }}"
-docker_pat: "{{ lookup('file', '/tmp/secrets/docker_pat') if (lookup('fileglob', '/tmp/secrets/docker_pat') | length > 0) else lookup('env', 'DOCKER_PAT') }}"
+# ...) 在 build time 找不到檔案就整個炸掉。掛進去的是 docker_auth 這一個
+# JSON secret（{"account":...,"pat":...}），不是各自獨立的檔案——
+# docker_account/docker_pat 是同一組 Docker Hub 登入，合在一起才有意義，
+# 跟 CLAUDE.md ci-daemon 那段「一組憑證就是一個 secret，從不分開」同一個
+# 理由，見 config.sh 的 run_navigator()/ansible-navigator.yml 自己的
+# 完整說明。
+docker_account: "{{ (lookup('file', '/tmp/secrets/docker_auth') | from_json).account if (lookup('fileglob', '/tmp/secrets/docker_auth') | length > 0) else lookup('env', 'DOCKER_ACCOUNT') }}"
+docker_pat: "{{ (lookup('file', '/tmp/secrets/docker_auth') | from_json).pat if (lookup('fileglob', '/tmp/secrets/docker_auth') | length > 0) else lookup('env', 'DOCKER_PAT') }}"
 # harbor_internal_http_port 原本是從根目錄 meta.json 的 registry.port
 # 讀的（lookup('file', playbook_dir + '/../../../meta.json')）——meta.json
 # 原本設計是想當「這個 repo 可以跟著一起 commit 的部署設定值」的統一來源，
