@@ -6,8 +6,8 @@ set -euo pipefail
 #
 # 存在的理由：ci-daemon-install.yml 要讀回 Harbor 的 local-robot 帳密
 # （openbao-install.yml 交接過去之後唯一還留著的副本，見該檔案開頭的
-# 說明）——原本沒有專門的「讀」腳本，只能借用 /srv/scripts/encode/
-# openbao.sh：那支是「沒有就生成，有就回傳既有值」的語意，呼叫端明明
+# 說明）——原本沒有專門的「讀」腳本，只能借用 /srv/scripts/openbao/
+# encode/openbao.sh：那支是「沒有就生成，有就回傳既有值」的語意，呼叫端明明
 # 只想讀一個已知一定存在的值，卻還要湊一套根本不會被用到的
 # field=value 參數才符合它的呼叫語法，名實不符。這支才是語意正確的
 # 「純讀取」：路徑不存在就讓 curl 的非 0 exit code（配本檔開頭的
@@ -15,7 +15,7 @@ set -euo pipefail
 # 當成「空值」吞掉、也不會、也不能順手生成一個新值寫進去。
 #
 # 用法：openbao-cli.sh <category>/<key>
-# 例如：sudo -u openbao /srv/scripts/decode/openbao-cli.sh harbor/local-robot
+# 例如：sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-robot
 #
 # 呼叫身份跟 encode.sh 一致（openbao 或 root）——道理相同：
 # /srv/openbao/secrets/init.json 現在是 openbao:openbao 0600（見

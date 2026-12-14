@@ -1,10 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
-# /srv/scripts/jobs/ 底下依「這次性工作屬於哪個領域」分子資料夾（見
-# jobs/backups/trigger-rustfs-backup.sh 開頭的說明），這是第二個，openbao/
-# ——這支做的事是「主動觸發一次 token 核發」，不是被動輪詢，跟 jobs/ 的
-# 定義一致。
+# 放在 /srv/scripts/openbao/（OpenBao 管理工具的領域資料夾，encode/、
+# decode/、k3s/ 的同一層）——原本叫 jobs/openbao/issue-k3s-token.sh，
+# 2026-12-14 改名 show-ci-token.sh 搬到這裡：舊名的「k3s token」太容易跟
+# k3s cluster token（openbao/k3s/ 那組，agent 加入 cluster 用的）混淆，
+# 這支發的其實是「k3s 端 CI（argo-ci 的 buildctl 之類）讀 Harbor 憑證用
+# 的 OpenBao 存取 token」，兩回事。名字用 show（對操作者而言是「給我一個
+# 能用的 token 看」），但實作上每次執行都核發全新的一個、不是讀回既有值
+# ——理由見下面「每次執行都會核發一個全新的 token」那段；k3s 端對這個
+# token 也沒有任何 rotate 權限，到期/遺失一律回這台 VM 重跑這支。
 #
 # 背景：k3s cluster 之後會是 wg-cluster（網段是 build 表單填的）的 WireGuard
 # peer（跟現在 Windows/WSL2 加入的方式一樣，見 playbook/windows/
@@ -58,15 +63,18 @@ set -euo pipefail
 # 這支腳本核發一個新的即可，跟 Harbor/ci-daemon 其他憑證「過期/需要時人
 # 手動處理，不自動化」的待遇一致。
 #
-# 用法：sudo /srv/scripts/jobs/openbao/issue-k3s-token.sh
+# 用法：sudo /srv/scripts/openbao/show-ci-token.sh
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/scripts/jobs/openbao/issue-k3s-token.sh）" >&2
+  echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/scripts/openbao/show-ci-token.sh）" >&2
   exit 1
 fi
 
-ROOT_TOKEN=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
-BAO_ADDR="http://127.0.0.1:8200"
+# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用
+# decode/config.sh 那份，不自己再寫一份——原本這裡自己讀 init.json、
+# 自己寫死 BAO_ADDR，搬進 openbao/ 之後跟其他腳本共用同一個來源。
+source "$(dirname "${BASH_SOURCE[0]}")/decode/config.sh"
+ROOT_TOKEN=$(openbao_root_token)
 POLICY_NAME="k3s-ci-reader"
 
 # 冪等建立 policy——用 GET 先查存不存在（200=存在，404=不存在），跟

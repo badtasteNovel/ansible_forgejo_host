@@ -33,8 +33,8 @@ set -euo pipefail
 # forgejo 的 username 固定是 administrator，不需要生成）。
 #
 # 範例：
-#   sudo -u openbao /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate
-#   sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+#   sudo -u openbao /srv/scripts/openbao/encode/openbao.sh forgejo/admin username=administrator password=generate
+#   sudo -u openbao /srv/scripts/openbao/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
 #
 # **引號/特殊字元安全在這裡不是這支腳本內部的問題**：下面迴圈用
 # `jq --arg f "$field" --arg v "$value"` 組 JSON，只要 $value 真的是

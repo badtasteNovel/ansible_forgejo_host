@@ -31,7 +31,7 @@
 # 這個埠後面直接是整個 OpenBao API——跟其他服務的 site 不一樣，光連得到
 # 這個埠不代表有權限做任何事：沒有 X-Vault-Token 的請求會被 OpenBao 自己
 # 擋掉（401），真正的存取控制是 OpenBao 自己的 token/policy 機制（見
-# /srv/scripts/jobs/openbao/issue-k3s-token.sh 怎麼發一個 scoped token），
+# /srv/scripts/openbao/show-ci-token.sh 怎麼發一個 scoped token），
 # Caddy 這裡只負責 TLS 終止跟「wg-cluster 子網才摸得到這個埠」這一層，不
 # 做任何應用層的路徑/方法過濾。還沒有拿真正的 k3s cluster 實機驗證過這條
 # 路徑。

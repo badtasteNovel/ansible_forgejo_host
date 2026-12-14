@@ -534,7 +534,7 @@
 
     # ────────────────────────── 向 OpenBao 要 forgejo_admin_password ──────────────────────────
     # 這個值不再從 `.env` 來，也不是 openbao-install.yml 預先生成好的——
-    # 這裡自己呼叫通用的 /srv/scripts/encode/openbao.sh（第一次呼叫時現場
+    # 這裡自己呼叫通用的 /srv/scripts/openbao/encode/openbao.sh（第一次呼叫時現場
     # 生成、寫進 OpenBao，之後重跑這支 playbook 會直接拿回同一組既有值，
     # 不會重新生成，見該腳本自己的說明）。這支腳本要用 sudo（讀
     # root:root 0600 的 init.json），ansible-runner 這個身份有一條窄範圍
@@ -543,7 +543,7 @@
     # ——這支腳本本來就要跑在真正的 VM 上，不是 EE 容器裡。
 
     - name: '向 OpenBao 要 forgejo_admin_password（username 固定是 administrator，不需要生成；password 第一次呼叫才會現場生成）'
-      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh forgejo/admin username=administrator password=generate # 寫死 "openbao"，理由跟 rustfs-install.yml 同一個呼叫同一個理由（不透過 var/openbao.yaml 多掛一份 vars_files）
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/encode/openbao.sh forgejo/admin username=administrator password=generate # 寫死 "openbao"，理由跟 rustfs-install.yml 同一個呼叫同一個理由（不透過 var/openbao.yaml 多掛一份 vars_files）
       delegate_to: ansible_runner_host
       register: forgejo_admin_secret
       changed_when: false
@@ -596,7 +596,7 @@
       ansible.builtin.debug:
         msg:
           - "Forgejo 已就緒：https://{{ forgejo_hostname }}（透過 caddy-proxy 連）"
-          - "admin 帳號：administrator，密碼交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
+          - "admin 帳號：administrator，密碼交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查"
 
     - name: '刪掉 forgejo-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；不再有一份專屬的 forgejo_runtime_vars.yml 要一起清掉——var/forgejo.yaml/images.yaml/wireguard.yaml/caddy-proxy.yaml 現在是 /srv/ansible/var/ 底下的永久共用基礎設施，見 debian.yml「/srv/ansible/var/」那段的完整說明。var/volumes.yaml 一樣不動，刻意留著給以後的 RustFS 相關 playbook 讀，見它自己開頭的說明）'
       ansible.builtin.file:

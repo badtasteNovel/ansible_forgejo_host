@@ -61,4 +61,4 @@ openbao_user: openbao # rootless 專屬系統使用者，容器逃逸拿不到�
 openbao_home: /srv/openbao # bundle 目錄（config.hcl、data/ raft storage、secrets/ init.json），跟 harbor_home/caddy_proxy_home 同一個待遇，明確列進 ansible-navigator.yml 的 volume-mounts
 openbao_data_mount_path: /srv/openbao/data # raft storage 持久化目錄，不需要獨立磁碟——KV 裡存的都是密碼/token 這種小文字值，資料量跟 Harbor/RustFS 完全不是同一個量級
 openbao_secrets_dir: /srv/openbao/secrets # init.json（root_token/unseal_key）存這裡，root:root 0600，見本檔案開頭的完整說明
-openbao_api_port: 8200 # OpenBao/Vault 標準 API 埠，只發布在 127.0.0.1，不經過 caddy-proxy 對外曝露——這是管理面機密，不是給人瀏覽器連的服務，存取只透過 Ansible playbook 的 delegate_to 呼叫跟 /srv/scripts/decode/ 底下的腳本（在 VM 本機、要 sudo 才能跑）
+openbao_api_port: 8200 # OpenBao/Vault 標準 API 埠，只發布在 127.0.0.1，不經過 caddy-proxy 對外曝露——這是管理面機密，不是給人瀏覽器連的服務，存取只透過 Ansible playbook 的 delegate_to 呼叫跟 /srv/scripts/openbao/ 底下的腳本（在 VM 本機、要 sudo 才能跑）

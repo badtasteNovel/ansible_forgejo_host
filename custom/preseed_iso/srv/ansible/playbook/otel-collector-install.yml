@@ -94,7 +94,7 @@
     # ────────────────────────── 向 OpenBao 要憑證 ──────────────────────────
 
     - name: '向 OpenBao 要 rustfs_access_key/secret_key（RustFS 的 root 帳密，不是這裡自己生成的——跟 rustfs-install.yml 讀的是完全同一個 KV 路徑、同一個指令，idempotent 直接拿回既有值，不會重新生成；要用它登入 RustFS 建 metrics-reader 這個 admin 使用者）'
-      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/encode/openbao.sh rustfs/root access_key=generate secret_key=generate
       delegate_to: ansible_runner_host
       register: rustfs_root_secret
       changed_when: false
@@ -107,7 +107,7 @@
       no_log: true
 
     - name: '向 OpenBao 要 metrics-reader 自己的 secret_key（跟上面的 root 帳密是不同一組，access key 是固定字面值 "metrics-reader"，不透過 OpenBao 生成/管理——見本檔案開頭的完整說明）'
-      ansible.builtin.command: sudo -u openbao /srv/scripts/encode/openbao.sh rustfs/metrics-reader secret_key=generate
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/encode/openbao.sh rustfs/metrics-reader secret_key=generate
       delegate_to: ansible_runner_host
       register: rustfs_metrics_reader_secret
       changed_when: false
@@ -292,7 +292,7 @@
         msg:
           - "otel-collector 已就緒：127.0.0.1:{{ otel_collector_otlp_http_port }}（OTLP/HTTP，RustFS 推送）、127.0.0.1:{{ otel_collector_prometheus_exporter_port }}（Prometheus 格式，給這台 VM 的 Prometheus scrape）"
           - "rustfs-bucket-exporter 已就緒：127.0.0.1:{{ rustfs_bucket_exporter_port }}（bucket 數/物件數/全叢集已用容量）"
-          - "metrics-reader 這個 RustFS admin 使用者的帳密交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查"
+          - "metrics-reader 這個 RustFS admin 使用者的帳密交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查"
 
     # 只刪 otel-collector-install.yml 自己——跟 rustfs-install.yml/
     # prometheus-install.yml 同一個理由：otel-collector.sh 用這個檔案還

@@ -31,7 +31,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/scripts/decode/openbao.sh）" >&2
+  echo "錯誤：請用 sudo 執行這支程式（例如：sudo /srv/scripts/openbao/decode/openbao.sh）" >&2
   exit 1
 fi
 
@@ -42,8 +42,10 @@ ROOT_TOKEN=$(openbao_root_token)
 # harbor 多了 mirror-puller（harbor-secret-encode.yml 建的 pull robot）、
 # rustfs 多了 metrics-reader（otel-collector 的 bucket-exporter 用）——
 # 原本的清單停在四類，後來新增的 KV 路徑在這裡查不到，看起來像「沒存」
-# 其實只是選單過時。k3s/cluster-token 也存在，等 k3s 那批一起補進來。
-category=$(printf '%s\n' harbor forgejo rustfs docker nas dex | gum choose --header "選擇類別：")
+# 其實只是選單過時。2026-12-14 補 k3s（cluster-token，generate-token.sh/
+# k3s-install.yml 寫進去的那把；專用的查詢入口是 openbao/k3s/
+# show-token.sh，這裡只是讓「任何密碼都查得到」的承諾不漏這一格）。
+category=$(printf '%s\n' harbor forgejo rustfs docker nas dex k3s | gum choose --header "選擇類別：")
 [ -z "$category" ] && exit 0
 
 case "$category" in
@@ -53,6 +55,7 @@ case "$category" in
   docker) key=hub ;;
   nas) key=rclone ;;
   dex) key=argo-workflow ;;
+  k3s) key=cluster-token ;;
   *) echo "錯誤：不認得的類別 ${category}" >&2; exit 1 ;;
 esac
 [ -z "${key:-}" ] && exit 0

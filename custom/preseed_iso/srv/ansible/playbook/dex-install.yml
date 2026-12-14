@@ -27,7 +27,7 @@
 # task。
 #
 # **帳密來源**：
-#   - email/password/client_secret：/srv/scripts/encode/openbao.sh
+#   - email/password/client_secret：/srv/scripts/openbao/encode/openbao.sh
 #     dex/argo-workflow（跟 forgejo-install.yml 要 forgejo_admin_password
 #     同一招，idempotent——第一次呼叫才會現場生成，之後重跑這支 playbook
 #     會直接拿回同一組既有值）。email 本身不是機密（純粹是 Dex 登入頁
@@ -109,7 +109,7 @@
 
     - name: '向 OpenBao 要 dex_email/password/client_secret（email/password 第一次呼叫才會現場生成；client_secret 是 Dex 跟未來 Argo Workflows server 之間的 OIDC client secret，純內部握手用，不需要人記，一樣直接隨機生成）'
       ansible.builtin.command: >-
-        sudo -u openbao /srv/scripts/encode/openbao.sh dex/argo-workflow
+        sudo -u openbao /srv/scripts/openbao/encode/openbao.sh dex/argo-workflow
         email={{ dex_static_password_email }} password=generate client_secret=generate
       delegate_to: ansible_runner_host
       register: dex_secret
@@ -278,7 +278,7 @@
         msg:
           - "Dex 已就緒：https://{{ dex_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
           - "OIDC client id：{{ dex_client_id }}，redirect URI 現在還是 PLACEHOLDER——之後真的部署 Argo Workflows 時，回來改 {{ dex_home }}/config.yaml 補上真正的值、restart dex.service，讓它的 sso.clientID/issuer/redirectUrl 跟這裡對上即可直接使用這支 Dex"
-          - "static password 的帳密已交給 OpenBao 管理（secret/dex/argo-workflow），sudo /srv/scripts/decode/openbao.sh 查"
+          - "static password 的帳密已交給 OpenBao 管理（secret/dex/argo-workflow），sudo /srv/scripts/openbao/decode/openbao.sh 查"
 
     # caddy-proxy 這個時間點早就在跑了（apply.sh 排在 caddy.sh 之後才呼叫
     # dex.sh），Caddyfile 的 import sites.d/*.caddy 只在啟動時讀一次，

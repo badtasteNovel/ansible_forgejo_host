@@ -17,7 +17,7 @@
 #   - 沒有 Helm/CRD，改用 podman + Quadlet（跟這個專案其他服務一致）。
 #   - 沒有 ExternalSecret/OpenBao sync 那條路（argo-workflow-dex-config
 #     這個 K8s Secret 不存在），改用這個專案自己的 OpenBao 慣例：
-#     /srv/scripts/encode/openbao.sh 現場生成/讀回 email/password/
+#     /srv/scripts/openbao/encode/openbao.sh 現場生成/讀回 email/password/
 #     client_secret（見 dex-install.yml 自己的說明），bcrypt hash 由
 #     dex-install.yml 自己用 htpasswd -nbBC 10 計算（跟 lg-laravel 的
 #     openbao.yaml seed task 算 ARGO_WORKFLOW_DEX_HASH 完全同一招，cost

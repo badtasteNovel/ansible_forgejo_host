@@ -10,8 +10,8 @@
 # 裡（不是任何一支 playbook），apply.sh 呼叫完這支之後直接用 bash +
 # curl/encode.sh 處理，見 apply.sh「Harbor 帳密交給 OpenBao 管理」那一段
 # 的完整說明。**這支刻意不幫 Forgejo/RustFS/ci-daemon 預先生成任何
-# 密碼**——那幾個服務需要密碼時，自己呼叫通用的 /srv/scripts/encode/
-# openbao.sh（見該腳本自己的說明），不是回頭改這支檔案；這支到頭來只處理
+# 密碼**——那幾個服務需要密碼時，自己呼叫通用的 /srv/scripts/openbao/
+# encode/openbao.sh（見該腳本自己的說明），不是回頭改這支檔案；這支到頭來只處理
 # 「OpenBao 自己」這一件事，不連帶知道任何其他服務的密碼需求。
 #
 # 全程以 openbao 這個 rootless 專屬系統使用者的身份跑 podman（容器逃逸
@@ -37,7 +37,7 @@
 # 這支自己要讀這個檔案拿 token，就是沒有 delegate_to 的
 # task 直接讀（靠上面這個事實、也靠 {{ openbao_secrets_dir }} 已經明確
 # 列進 ansible-navigator.yml 的 volume-mounts）；Forgejo/RustFS/ci-daemon
-# 不需要自己重複這段邏輯——它們改成呼叫 /srv/scripts/encode/openbao.sh
+# 不需要自己重複這段邏輯——它們改成呼叫 /srv/scripts/openbao/encode/openbao.sh
 # （root:root 0600 的 init.json 由那支腳本自己讀，腳本本身跑在真正的 VM
 # 上，不是 EE 容器裡），這支 playbook 到 OpenBao 自己的 API 一律是
 # delegate_to: ansible_runner_host 的 uri task（EE 容器自己的 network
@@ -295,7 +295,7 @@
         group: "{{ openbao_user }}"
         mode: "0710"
 
-    - name: '把 root_token/unseal_key 寫進本機檔案（擁有者改成 openbao 自己，不再是 root——這份機密原本只給 root 讀，但 forgejo-install.yml/rustfs-install.yml/ci-daemon-install.yml 要透過 ansible-runner sudo 到 openbao 身份去跑 /srv/scripts/encode/openbao.sh 讀寫 OpenBao 的 KV（這幾支 playbook 自己的呼叫方式見各自的說明），openbao 自己擁有這份檔案才讀得到；root 依然能直接讀，不受影響，decode.sh 給人手動 sudo 執行的路徑不用改）'
+    - name: '把 root_token/unseal_key 寫進本機檔案（擁有者改成 openbao 自己，不再是 root——這份機密原本只給 root 讀，但 forgejo-install.yml/rustfs-install.yml/ci-daemon-install.yml 要透過 ansible-runner sudo 到 openbao 身份去跑 /srv/scripts/openbao/encode/openbao.sh 讀寫 OpenBao 的 KV（這幾支 playbook 自己的呼叫方式見各自的說明），openbao 自己擁有這份檔案才讀得到；root 依然能直接讀，不受影響，decode.sh 給人手動 sudo 執行的路徑不用改）'
       ansible.builtin.copy:
         dest: "{{ openbao_secrets_dir }}/init.json"
         owner: "{{ openbao_user }}"
@@ -422,7 +422,7 @@
     # 的 uri 已經檢查 status_code 200、入口又有空值 assert 擋著，事後
     # 逐欄比對是多餘的疑心，讀得到就夠了。
     - name: '讀回 nas/rclone 驗證（跟 nas-clone 消費端同一條讀取路徑）'
-      ansible.builtin.command: sudo -u openbao /srv/scripts/decode/openbao-cli.sh nas/rclone
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh nas/rclone
       delegate_to: ansible_runner_host
       register: nas_rclone_readback
       changed_when: false
@@ -434,11 +434,11 @@
     # OpenBao 兩個服務的事，不屬於「安裝 OpenBao」這個範疇，留在這支
     # playbook 裡等於讓它多扛一個跟自己職責無關的責任。apply.sh 在呼叫完
     # 這支 playbook（也就是 OpenBao 真正裝好）之後，直接用 bash + curl/
-    # /srv/scripts/encode/openbao.sh 處理，見 apply.sh「Harbor 帳密交給
+    # /srv/scripts/openbao/encode/openbao.sh 處理，見 apply.sh「Harbor 帳密交給
     # OpenBao 管理」那一段的完整說明。
     #
     # 這裡也曾經有「幫 Forgejo/RustFS 預先生成 admin 密碼/access key 寫進
-    # KV」的邏輯——同樣拿掉了，改成 /srv/scripts/encode/openbao.sh（通用
+    # KV」的邏輯——同樣拿掉了，改成 /srv/scripts/openbao/encode/openbao.sh（通用
     # 腳本）這一支，forgejo-install.yml/rustfs-install.yml/
     # ci-daemon-install.yml 各自在需要的時候自己呼叫，要什麼就現場生什麼。
     # 這支 playbook 不該連帶知道任何屬於別的服務的知識——以後每多一個新
@@ -451,7 +451,7 @@
       ansible.builtin.debug:
         msg:
           - "OpenBao 已就緒，只對 127.0.0.1 服務（不對外曝露，不經過 caddy-proxy）"
-          - "想看任何一個密碼：在 VM 本機跑 sudo /srv/scripts/decode/openbao.sh"
+          - "想看任何一個密碼：在 VM 本機跑 sudo /srv/scripts/openbao/decode/openbao.sh"
           - "root_token/unseal_key 存在 {{ openbao_secrets_dir }}/init.json（root-only 可讀）——這是整個系統唯一一份沒有被 OpenBao 自己保護的機密"
 
     - name: '刪掉 openbao-install.yml（playbook 自己——跑完就沒用了，跟其他服務的 install playbook 同一個理由）'

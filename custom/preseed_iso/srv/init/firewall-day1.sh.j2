@@ -72,7 +72,7 @@ ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ caddy_proxy_ci
 # OpenBao 專用的埠——跟上面 ci-daemon 的規則同一個模子刻出來的，差別
 # 只在這裡網路層的邊界不是唯一一層存取控制——這個埠後面直接是整個
 # OpenBao API，應用層還疊了一層 scoped token（見
-# /srv/scripts/jobs/openbao/issue-k3s-token.sh），ufw 這一層只負責擋掉
+# /srv/scripts/openbao/show-ci-token.sh），ufw 這一層只負責擋掉
 # wg-cluster 以外的來源。
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ caddy_proxy_openbao_port }} proto tcp
 

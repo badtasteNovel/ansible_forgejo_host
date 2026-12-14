@@ -234,7 +234,7 @@ run_navigator "$HARBOR_SECRET_ENCODE_PLAYBOOK" --extra-vars "$harbor_secret_enco
 echo ""
 echo "全部裝完了："
 if [ "$INSTALL_HARBOR" = "true" ]; then
-  echo "  Harbor：https://${harbor_registry}（admin/local-robot 密碼已交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查）"
+  echo "  Harbor：https://${harbor_registry}（admin/local-robot 密碼已交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查）"
 else
   echo "  已接上外部 Harbor：${harbor_registry}"
 fi
@@ -248,7 +248,7 @@ wireguard_cluster_address=$(ip -4 -o addr show dev wg-cluster | grep -oP 'inet \
 echo "  caddy-proxy：https://${wireguard_cluster_address}:${CADDY_PROXY_HTTPS_PORT}"
 echo "  RustFS：https://${RUSTFS_HOSTNAME}"
 echo "  ci-daemon（buildkitd）：tcp://${wireguard_cluster_address}:${CADDY_PROXY_CI_DAEMON_PORT}（buildctl 另外要帶 --tlscacert 指到 caddy-proxy 的本地 CA；只有 wg-cluster 的 peer 能連，見 firewall.sh.j2）"
-echo "  OpenBao：127.0.0.1:${OPENBAO_API_PORT}（不對外曝露，只能在 VM 本機用 sudo /srv/scripts/decode/openbao.sh 查任何密碼）"
+echo "  OpenBao：127.0.0.1:${OPENBAO_API_PORT}（不對外曝露，只能在 VM 本機用 sudo /srv/scripts/openbao/decode/openbao.sh 查任何密碼）"
 echo "  Perses（主機資源 dashboard）：https://${PERSES_HOSTNAME}（免登入，存取控制交給網路層；Prometheus 本身只給 Perses 讀，沒有接 caddy-proxy）"
 echo "  otel-collector/rustfs-bucket-exporter：127.0.0.1 only（接 RustFS 的 OTLP metrics，重新曝露成 Prometheus 格式，沒有接 caddy-proxy——純粹是 Prometheus 自己的 scrape target，不是給人看的服務）"
-echo "  Dex（OIDC IdP，給之後的 Argo Workflows UI 用）：https://${DEX_HOSTNAME}（OIDC client id：argo-workflows；redirect URI 現在還是 PLACEHOLDER，等真的部署 Argo Workflows 時要回來改 /srv/dex/config.yaml 補上真正的值、重啟 dex.service；static password 帳密已交給 OpenBao 管理，sudo /srv/scripts/decode/openbao.sh 查）"
+echo "  Dex（OIDC IdP，給之後的 Argo Workflows UI 用）：https://${DEX_HOSTNAME}（OIDC client id：argo-workflows；redirect URI 現在還是 PLACEHOLDER，等真的部署 Argo Workflows 時要回來改 /srv/dex/config.yaml 補上真正的值、重啟 dex.service；static password 帳密已交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查）"

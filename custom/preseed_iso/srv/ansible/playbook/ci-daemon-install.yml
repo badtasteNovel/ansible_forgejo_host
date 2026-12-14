@@ -217,10 +217,10 @@
     # 直接跳過。
     #
     # 這裡純粹是「要一個已知一定存在的既有值」，不是生成新的——原本借用
-    # /srv/scripts/encode/openbao.sh（account=...secret=generate）湊出來，
+    # /srv/scripts/openbao/encode/openbao.sh（account=...secret=generate）湊出來，
     # 那組參數從頭到尾都不會真的被用到（這個路徑早就存在），卻還是得照
     # 它「沒有就生成」的語法填好看起來像是會寫入新值的參數，名實不符。
-    # 改用專門的 /srv/scripts/decode/openbao-cli.sh（純讀取、不會生成或
+    # 改用專門的 /srv/scripts/openbao/decode/openbao-cli.sh（純讀取、不會生成或
     # 寫入任何東西，見該檔案自己的說明）——這支就是為了補上「playbook 要
     # 讀一個已知路徑卻沒有對應的純讀取腳本」這個缺口才新增的。
     #
@@ -240,7 +240,7 @@
     # podman secret create 的目標就已經備好，不是這次的範圍。
 
     - name: '向 OpenBao 要 Harbor 的 local-robot push 憑證'
-      ansible.builtin.command: "sudo -u openbao /srv/scripts/decode/openbao-cli.sh harbor/local-robot" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 呼叫 encode.sh 同一個理由
+      ansible.builtin.command: "sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-robot" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 呼叫 encode.sh 同一個理由
       delegate_to: ansible_runner_host
       register: ci_daemon_harbor_push_secret
       changed_when: false
@@ -287,7 +287,7 @@
     # 上都建一個這台 VM 專屬的 pull-only robot，secret 由 OpenBao 生成並
     # 持有），無條件讀得到。
     - name: '向 OpenBao 要 Harbor 的 mirror-puller 拉取憑證'
-      ansible.builtin.command: "sudo -u openbao /srv/scripts/decode/openbao-cli.sh harbor/mirror-puller"
+      ansible.builtin.command: "sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/mirror-puller"
       delegate_to: ansible_runner_host
       register: ci_daemon_harbor_pull_secret
       changed_when: false
