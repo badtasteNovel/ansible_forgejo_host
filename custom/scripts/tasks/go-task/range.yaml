@@ -296,7 +296,7 @@ tasks:
           fi
         done
       - rm -f /tmp/range-vm-name # range:build 寫的跨 task 暫存——留著的話，清掉輸出之後 range:deploy 還是會先讀到這個檔案，才在找磁碟那一步才告訴你檔案不存在，不如這裡一起清掉
-      - rm -rf custom/range/generated/run
+      - git clean -fdX custom/range/generated/run # 不用 rm -rf——run/ 底下的東西本來就全是 ignored，效果一樣，但 tracked 的 .gitignore 佔位檔會留下來（rm -rf 連它一起殺，之後 range:deploy 重建的目錄就會全部以 untracked 冒出來，實際撞過）
       - git clean -fdX custom/range/generated/iso
       - git clean -fdX custom/range/generated/preseed
       - |

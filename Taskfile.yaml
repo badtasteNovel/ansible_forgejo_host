@@ -11,6 +11,7 @@ includes:
   day0: ./custom/scripts/tasks/go-task/day0.yaml
   decode: ./custom/scripts/tasks/go-task/decode.yaml
   ssh: ./custom/scripts/tasks/go-task/ssh.yaml
+  clean: ./custom/scripts/tasks/go-task/clean.yaml
 
 tasks:
   select-iso:
@@ -27,17 +28,6 @@ tasks:
           exit 1
         fi
         echo "$iso_path"
-  clean:
-    desc: '刪除build 產物,強制刪除被gitignore的東西（刻意不管 custom/range/generated/——靶場專用的金鑰是另一份，獨立用 task range:clean 清）'
-    silent: true
-    cmds:
-      - git clean -fdX custom/generated/iso
-      - git clean -fdX custom/generated/preseed
-      - |
-        if gum confirm --default=false "確定刪除所有keys"; then
-          git clean -fdX custom/generated/keys
-        fi
-
   add-peer:
     desc: "把目前這台機器加進某台 VM 的 WireGuard 點對點網路（VM 要先建好、開機、知道它的 IP 才能跑這個）"
     silent: true

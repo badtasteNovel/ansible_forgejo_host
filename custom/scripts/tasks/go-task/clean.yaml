@@ -1,0 +1,93 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+tasks:
+  default:
+    desc: '刪除build 產物,強制刪除被gitignore的東西（刻意不管 custom/range/generated/——靶場專用的金鑰是另一份，獨立用 task range:clean 清）'
+    silent: true
+    cmds:
+      - git clean -fdX custom/generated/iso
+      - git clean -fdX custom/generated/preseed
+      - |
+        if gum confirm --default=false "確定刪除所有keys"; then
+          git clean -fdX custom/generated/keys
+        fi
+
+  image:
+    desc: "清掉靶場（range）Packer/QEMU 實際跑出來的磁碟映像——custom/range/generated/ 底下的 run（執行中的 overlay）、iso（task range:build 的輸出）、stage2（debian.yml 自己的 build 暫存，正常跑完會自動清掉，失敗中斷才會留下）——這三個資料夾加起來通常是整個專案佔最多硬碟空間的地方。刻意不動：task range:clean 已經管的 preseed/keys；custom/range/generated/snapshots（手動存的靶場快照，想選著刪用 task clean:snapshot）；正式環境的 custom/generated/day0|iso（那兩個已經各有 task day0:clean / task clean 可以用）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        # 跟 task range:clean 同一段邏輯：run/ 底下的 overlay 磁碟如果還被
+        # 活著的 QEMU process 占用，直接刪檔案會留下孤兒 process（檔案被
+        # 刪掉但 process 還在跑，佔著記憶體/hostfwd 的 port）——先停掉。
+        for pidfile in custom/range/generated/run/*/qemu.pid; do
+          [ -f "$pidfile" ] || continue
+          pid=$(cat "$pidfile")
+          if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "停掉還在跑的 QEMU process（pid $pid，$pidfile）..." >&2
+            kill "$pid" 2>/dev/null || true
+          fi
+        done
+      - rm -f /tmp/range-vm-name # 跟 task range:clean 同一個理由：iso 被清掉之後這個殘留的跨 task 暫存只會讓之後的 task range:deploy 先讀到過期的 vm_name，才在找磁碟那一步才告訴你檔案不存在，不如這裡一起清掉
+      - git clean -fdX custom/range/generated/run # 不用 rm -rf——run/ 底下的東西本來就全是 ignored，效果一樣，但 tracked 的 .gitignore 佔位檔會留下來（rm -rf 連它一起殺，之後 range:deploy 重建的目錄就會全部以 untracked 冒出來，實際撞過）
+      - git clean -fdX custom/range/generated/iso
+      - git clean -fdX custom/range/generated/stage2
+
+  snapshot:
+    desc: "從 custom/range/generated/snapshots/ 底下已經存的靶場快照裡，用 gum 多選要刪除哪幾個（標出每個快照目前佔多少空間，Space 打勾可多選、Enter 確認）——跟 task clean:image 分開一支，因為快照是你自己手動用 task range:snapshot 存下來、要留著重複使用的狀態，不該被 clean:image 無差別清掉"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        snapshot_dirs=$(find custom/range/generated/snapshots -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort || true)
+        if [ -z "$snapshot_dirs" ]; then
+          echo "目前 custom/range/generated/snapshots/ 底下沒有任何快照，沒有東西可以刪" >&2
+          exit 0
+        fi
+
+        # 組選項清單用 for + 不加引號展開（靠 IFS 斷詞切出每一行），不是
+        # while read——snapshot_name 本身已經被 task range:snapshot 限制
+        # 只能是字母/數字/-/_（見 playbook/range/snapshot.yml 的
+        # assert），不會有空白/萬用字元，這樣展開是安全的。
+        choices=""
+        for dir in $snapshot_dirs; do
+          name=$(basename "$dir")
+          size=$(du -sh "$dir" 2>/dev/null | cut -f1)
+          choices="${choices}${name}  (${size})\n"
+        done
+
+        # gum choose --no-limit 的手感跟這個專案其他地方的單選 gum choose
+        # 不一樣：這裡要先按 Space 打勾（可以打多個），Enter 才是送出已
+        # 打勾的項目——直接按 Enter 會送出「空清單」，不是取消。第一次
+        # 做這個指令時真的在這裡撞到：忘記按 Space、直接按 Enter，看起來
+        # 像「明明選了卻被當成沒選」。這裡不把「送出空清單」直接當成
+        # 取消結束掉，而是印提醒再讓你重選一次——真的要放棄不刪的話按
+        # Ctrl+C（gum choose 會回報非 0、set -e 讓整支指令直接中止，不會
+        # 走到下面任何刪除邏輯）。
+        selected=""
+        while [ -z "$selected" ]; do
+          selected=$(printf '%b' "$choices" | gum choose --no-limit --header '選擇要刪除的快照：Space 打勾（可多選）、Enter 確認送出——直接按 Enter 不打勾會被當成忘記按 Space，不是取消；真的要取消請按 Ctrl+C')
+          if [ -z "$selected" ]; then
+            echo "沒有勾選任何項目（記得先按 Space 打勾要刪除的快照，再按 Enter 確認）——再選一次" >&2
+          fi
+        done
+
+        echo "即將刪除：" >&2
+        echo "$selected" >&2
+        if ! gum confirm --default=false "確定刪除以上快照？"; then
+          echo "取消，沒有刪除任何東西" >&2
+          exit 0
+        fi
+
+        # 這裡換回 while read ... <<< 沒問題——跟原本撞到 bug 的那版不
+        # 一樣，這個迴圈裡只有 rm -rf/echo，不需要跟真正的終端機互動，
+        # 不會被「fd 0 被換成清單字串」這件事影響（真正會被影響的是迴圈
+        # 內還要跟終端機互動的指令，例如 gum confirm/gum choose）。
+        while IFS= read -r line; do
+          name=$(echo "$line" | awk '{print $1}')
+          [ -n "$name" ] || continue
+          rm -rf "custom/range/generated/snapshots/${name}"
+          echo "已刪除 custom/range/generated/snapshots/${name}"
+        done <<< "$selected"
