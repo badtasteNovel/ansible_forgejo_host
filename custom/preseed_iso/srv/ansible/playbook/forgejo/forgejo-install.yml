@@ -144,7 +144,7 @@
     # 跟 harbor-install.yml 渲染 harbor.caddy 同一個道理：forgejo_hostname
     # 是表單填的值，裝機前渲染不到，.j2 原始樣板留著跟整棵 srv/ 樹搬進 ISO，
     # 等這裡執行時才真正渲染。這裡**不再重啟 caddy-proxy**——讓它吃到
-    # forgejo.caddy 的那一次 restart 延後到 activate-services.yml 統一做
+    # forgejo.caddy 的那一次 restart 延後到 caddy-reload.yml 統一做
     # （整條鏈只 restart caddy-proxy 一次，見該檔案開頭的完整說明）；本
     # playbook 自己的健康檢查也因此改打 loopback 直連（見下面健康檢查那段
     # 的說明），不再依賴 caddy 已經吃到這個 site。
@@ -448,10 +448,10 @@
     # 檢查（EE 容器 /etc/hosts + SNI + no_proxy 三件事湊齊才打得通，兩個
     # 實機教訓都在當時的註解裡）——那個寫法依賴 caddy-proxy 已經吃到
     # forgejo.caddy，也就是它前面必須先 restart 一次 caddy-proxy。caddy
-    # restart 統一收斂到 activate-services.yml 之後（整條鏈只重啟一次），
+    # restart 統一收斂到 caddy-reload.yml 之後（整條鏈只重啟一次），
     # 這裡改成跟其他服務一樣打 loopback 直連：下面「建管理員帳號」只需要
     # Forgejo 這個應用本身活著，跟反代層無關；穿過 caddy 的端到端驗證
-    # （含 SNI/no_proxy 那兩個教訓的完整說明）搬去 activate-services.yml
+    # （含 SNI/no_proxy 那兩個教訓的完整說明）搬去 caddy-reload.yml
     # 的統一健康檢查做，沒有被丟掉。
     - name: '等 Forgejo 健康（loopback 直連 127.0.0.1:{{ forgejo_internal_http_port }}；delegate_to——EE 容器自己的 loopback 不是 host 的，跟 rustfs-install.yml 的 wait_for 同一個理由）'
       ansible.builtin.uri:

@@ -257,20 +257,41 @@
           [Install]
           WantedBy=default.target
 
-    # ────────────────────────── 起服務：延後 ──────────────────────────
-    # 這裡刻意**不** daemon-reload、不 start、也不等 port——安裝鏈裡沒有
-    # 任何下游在安裝期讀這兩個 exporter（metrics-reader 已經在上面對活著
-    # 的 RustFS 建好了，跟容器啟不啟動無關），啟動與健康檢查延後到
-    # activate-services.yml 統一做（所有可延後的服務一起 start、並行等待，
-    # 見該檔案開頭的完整說明）。
+    # ────────────────────────── 起服務 ──────────────────────────
+
+    - name: 'systemctl --user daemon-reload + start otel-collector.service/rustfs-bucket-exporter.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ otel_collector_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start otel-collector.service
+        - systemctl --user start rustfs-bucket-exporter.service
+
+    - name: '確認 otel-collector 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——127.0.0.1 這是 loopback，EE 容器自己的網路看不到，只能在真正的 host 上執行，跟 rustfs-install.yml/prometheus-install.yml 那組 wait_for 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ otel_collector_prometheus_exporter_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
+
+    - name: '確認 rustfs-bucket-exporter 真的開始服務了（同上）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ rustfs_bucket_exporter_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '印出結果（journalctl -u bootstrap-otel-collector 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "otel-collector 已配置：127.0.0.1:{{ otel_collector_otlp_http_port }}（OTLP/HTTP，RustFS 推送）、127.0.0.1:{{ otel_collector_prometheus_exporter_port }}（Prometheus 格式，給這台 VM 的 Prometheus scrape）；啟動由 activate-services.yml 統一執行"
-          - "rustfs-bucket-exporter 已配置：127.0.0.1:{{ rustfs_bucket_exporter_port }}（bucket 數/物件數/全叢集已用容量）"
+          - "otel-collector 已就緒：127.0.0.1:{{ otel_collector_otlp_http_port }}（OTLP/HTTP，RustFS 推送）、127.0.0.1:{{ otel_collector_prometheus_exporter_port }}（Prometheus 格式，給這台 VM 的 Prometheus scrape）"
+          - "rustfs-bucket-exporter 已就緒：127.0.0.1:{{ rustfs_bucket_exporter_port }}（bucket 數/物件數/全叢集已用容量）"
           - "metrics-reader 這個 RustFS admin 使用者的帳密交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查"
 
     # 只刪 otel-collector-install.yml 自己——跟 rustfs-install.yml/

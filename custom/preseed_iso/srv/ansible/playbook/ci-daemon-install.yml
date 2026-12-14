@@ -191,12 +191,27 @@
           [Install]
           WantedBy=default.target
 
-    # 這裡刻意**不** daemon-reload、不 start、也不等 port——ci-daemon 在
-    # apply.sh 安裝鏈裡沒有任何下游消費者（buildkitd 是給之後的 k3s CI 用
-    # 的），啟動與健康檢查延後到 activate-services.yml 統一做（所有可延後
-    # 的服務一起 start、並行等待，見該檔案開頭的完整說明）。下面建 podman
-    # secret 不需要容器活著（podman secret create 只寫 secret store，
-    # buildkitd 目前也還沒掛載這兩個 secret，見 CLAUDE.md ci-daemon 段）。
+    # （2026-12-14 曾經把這裡的 daemon-reload/start/wait_for 延後到統一的
+    # activation playbook 一起做，實測沒有省到時間、反而讓已經 reload 過
+    # 的使用者又被 reload 一次，改回各 playbook 就地啟動；那次留下來的
+    # 只有「caddy-proxy 整條鏈只 restart 一次」，見 caddy-reload.yml。）
+    - name: 'systemctl --user daemon-reload + start ci-daemon.service（不是 enable --now——Quadlet 檔案裡的 [Install] WantedBy= 在 generator 跑的時候就已經處理掉等同 enable 的效果，見 openbao-install.yml 開頭的說明；這裡只需要讓它現在真的啟動）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ ci_daemon_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start ci-daemon.service
+
+    - name: '確認 ci-daemon 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——目標是 127.0.0.1，這是 loopback，不是哪個 podman network 都救得回來的東西，跟 rustfs-install.yml 打 127.0.0.1 的 wait_for 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ ci_daemon_buildkit_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 向 OpenBao 要 Harbor 的 push 憑證 ──────────────────────────
     # 只有本機裝的 Harbor 才有這組憑證可以要——openbao-install.yml 已經在

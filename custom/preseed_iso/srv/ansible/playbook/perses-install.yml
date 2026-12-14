@@ -1050,19 +1050,33 @@
           [Install]
           WantedBy=default.target
 
-    # 這裡刻意**不** daemon-reload、不 start、也不等 port，也**不再重啟
-    # caddy-proxy**——安裝鏈裡沒有任何下游在安裝期讀 Perses，啟動、健康
-    # 檢查、以及讓 caddy-proxy 吃到剛渲染的 perses.caddy 的那一次 restart，
-    # 全部延後到 activate-services.yml 統一做（整條鏈只 restart caddy-proxy
-    # 一次，不再是每個 hostname-routed 服務各重啟一次，見該檔案開頭的完整
-    # 說明）。
+    - name: 'systemctl --user daemon-reload + start perses.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ perses_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start perses.service
+
+    - name: '確認 Perses 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ perses_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 收尾 ──────────────────────────
+    # 這裡**不再重啟 caddy-proxy**——讓它吃到剛渲染的 perses.caddy 的那一次
+    # restart 收斂到 caddy-reload.yml（apply.sh 的最後一步，整條鏈只
+    # restart 一次），見該檔案開頭的完整說明。
 
     - name: '印出結果（journalctl -u bootstrap-perses 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "Perses 已配置：https://{{ perses_hostname }}（啟動與 caddy-proxy 重啟由 activate-services.yml 統一執行；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
+          - "Perses 已就緒：https://{{ perses_hostname }}（perses.caddy 要等 caddy-reload.yml 的 caddy-proxy 重啟才生效；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
           - "dashboard：主機資源（CPU/記憶體/磁碟/負載/網路）{{ '，加上鏡像站 (Harbor) 專屬分割區的硬碟使用率' if (install_harbor | bool) else '（這台 VM 沒有本機裝 Harbor，沒有額外的 Harbor dashboard）' }}"
 
     - name: '刪掉 perses-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'

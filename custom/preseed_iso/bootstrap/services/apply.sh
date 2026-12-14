@@ -231,16 +231,15 @@ run_navigator "$HARBOR_SECRET_ENCODE_PLAYBOOK" --extra-vars "$harbor_secret_enco
 # 一樣。
 "$SCRIPT_DIR/dex.sh"
 
-# 統一啟動層——**無條件**跑，沒有任何 skip-if-done 守衛（playbook 不自
-# 刪、這裡不做檔案存在判斷），這正是「caddy-proxy 的 restart 跟所有服務
-# 的 start 在任何一次成功跑完的 apply.sh 裡都絕對不會漏」的保證機制：
-# ci-daemon/prometheus/perses/otel-collector/dex 這幾支 install playbook
-# 只落檔不啟動（安裝鏈裡沒有下游在安裝期依賴它們），hostname-routed 服務
-# 渲染完 *.caddy 也不再各自重啟 caddy-proxy——start、整條鏈唯一的一次
-# caddy restart、統一健康檢查（loopback + 穿過 caddy 的端到端）全部收斂
-# 在這支 playbook，見它開頭的完整說明。全部服務都已裝好的純重跑裡，這步
-# 的代價只是幾個 no-op start + 一次 caddy restart。
-run_navigator "$ACTIVATE_SERVICES_PLAYBOOK"
+# caddy-proxy 統一 reload——**無條件**跑，沒有任何 skip-if-done 守衛
+# （playbook 不自刪、這裡不做檔案存在判斷），這正是「caddy-proxy 的
+# restart 在任何一次成功跑完的 apply.sh 裡都絕對不會漏」的保證機制：
+# hostname-routed 服務（forgejo/rustfs/perses/dex）渲染完自己的 *.caddy
+# 後不再各自重啟 caddy-proxy（原本整條鏈重啟 4 次），整條鏈唯一的一次
+# restart + 5 個固定別名穿過反代的端到端驗證收斂在這支 playbook，見它
+# 開頭的完整說明。全部服務都已裝好的純重跑裡，這步的代價只是一次
+# caddy restart。
+run_navigator "$CADDY_RELOAD_PLAYBOOK"
 
 echo ""
 echo "全部裝完了："

@@ -1,0 +1,124 @@
+---
+# caddy-proxy 的統一 reload 層——apply.sh 安裝鏈的**最後一步**，而且刻意
+# **永不自刪**（harbor-secret-encode.yml 不自刪是因為它是手動輪替入口，
+# 理由不同；這支不自刪是因為它每次 apply.sh 都要跑）。
+#
+# 為什麼存在（2026-12-14）：sites.d/*.caddy 只在 caddy 啟動時讀一次
+# （admin API 刻意關閉，見 caddy-proxy-install.yml），原本每個
+# hostname-routed 服務（forgejo/rustfs/perses/dex）渲染完自己的 site 後
+# 各自 restart 一次 caddy-proxy——整條鏈重啟了 4 次，是 day-1 部署實測
+# 最花時間的環節之一。現在那 4 支 playbook 只渲染不重啟，caddy-proxy 只
+# 在這裡 restart 一次（這個時間點所有 sites.d/*.caddy 都已渲染完：harbor
+# 的在 caddy 首啟前就有、其餘在各自的 install playbook 裡落檔）。
+#
+# （同一輪曾經連帶把尾段 5 個服務的 daemon-reload/start/健康檢查也延後到
+# 這裡統一做——實測沒有省到時間、反而讓已經 reload 過的使用者又被 reload
+# 一次，已改回各 playbook 就地啟動，這支只留 caddy 這一件事。）
+#
+# 「任何情況下都會跑」的保證機制——不靠旗標，靠架構事實：apply.sh 是
+# 唯一入口、本來就設計成失敗重跑（見 CLAUDE.md），而這支 playbook 沒有
+# skip-if-done 守衛（不自刪、apply.sh 無條件呼叫）。任何一次**成功跑完**
+# 的 apply.sh 必然以這裡收尾；中途失敗的那次本來就是未完成的部署，重跑
+# 的那次一樣以這裡收尾——不存在「site 渲染好了但 caddy 沒吃到」的成功
+# 狀態。全部服務都已裝好的純重跑裡，這步的代價只是一次 caddy restart。
+#
+# restart 之後做穿過 caddy-proxy 的端到端驗證——用
+# var/global/service-aliases.yaml 的 5 個固定別名（caddy site 的第二位址，
+# 不經表單、永不改變），不用 *_hostname（那是表單值，這支永存的 playbook
+# 拿不到也不該拿）。
+
+- name: '重啟 caddy-proxy 一次吃進所有 site，並做穿過反代的端到端驗證'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user、caddy_proxy_internal_port
+    - /srv/ansible/var/global/service-aliases.yaml # 5 個固定別名
+    # wireguard_cluster_vm_address（EE 容器打穿 caddy 的端到端檢查要連的
+    # 位址，firewall.sh.j2 已開 10.90.0.0/24 → 這個位址的
+    # caddy_proxy_internal_port）刻意不掛 var/global/wireguard.yaml——
+    # config.sh 的 run_navigator() 對每一支 playbook 都現場查 wg-cluster
+    # 介面、無條件用 --extra-vars 注入這個值（永遠正確，不是 build time
+    # 猜的字面值），跟 forgejo-install.yml 同一個待遇。
+
+  vars:
+    # 穿過 caddy 的端到端檢查清單——別名是 caddy site 的第二位址（見
+    # service-aliases.yaml 開頭的說明），所以這支 playbook 完全不需要
+    # 知道操作者在表單填了什麼 hostname。Dex 檢查 OIDC discovery 而不是
+    # /（issuer 是 https://dex.svc.internal，discovery 固定在這個路徑；
+    # 根路徑 Dex 本來就可能回 404）。RustFS console 根路徑如果是 302，
+    # uri 模組的 GET 預設會跟隨重導向，最後仍以 200 收斂。
+    # unverified：rustfs console、dex discovery 的實際回應碼還沒實機驗過。
+    caddy_e2e_checks:
+      - alias: "{{ harbor_service_alias }}"
+        path: /
+      - alias: "{{ forgejo_service_alias }}"
+        path: /
+      - alias: "{{ rustfs_service_alias }}"
+        path: /
+      - alias: "{{ perses_service_alias }}"
+        path: /
+      - alias: "{{ dex_service_alias }}"
+        path: /.well-known/openid-configuration
+
+  tasks:
+    # XDG_RUNTIME_DIR 用 $(id -u) 現場查的手法，跟原本散在各 playbook 的
+    # restart task 一字不差。
+    - name: '重啟 caddy-proxy，一次吃進所有 sites.d/*.caddy'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+        systemctl --user restart caddy-proxy.service
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ caddy_proxy_user }}"
+      changed_when: true
+
+    # ────────────────────────── 端到端驗證 ──────────────────────────
+    # 從 forgejo-install.yml 整段搬來、推廣到 5 個 Host-routed 服務。兩個
+    # 實機教訓跟著搬（原文見 git 歷史的 forgejo-install.yml）：
+    #   1. **SNI**：uri 模組（跟 curl 一樣）的 TLS SNI 照 url 裡的主機名稱
+    #      決定，跟 headers.Host 完全無關——url 填裸 IP 時 SNI 對不上任何
+    #      site，Caddy 的 tls internal 沒有 catch-all 憑證，直接在
+    #      ClientHello 階段斷線（curl exit 35，連 HTTP 層都進不去）。所以
+    #      url 一定要用名字，搭配下面寫進 EE 容器自己 /etc/hosts 的解析
+    #      （容器是 --rm 的，不用清掉；跟 dns-apply.sh 寫 host 真的
+    #      /etc/hosts 是兩回事）。
+    #   2. **no_proxy**：ansible-navigator.yml 給整個 EE 容器開了全域
+    #      http_proxy/https_proxy（squid），uri 底層的 urllib 會自動讀——
+    #      這些內部名字不蓋掉 no_proxy 就會被導去 squid、被白名單 403。
+    #      兩個是獨立問題，少修一個都打不通。
+    - name: '暫時讓這次 EE 容器解析得到 5 個固定別名（只影響容器自己的 /etc/hosts）'
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "{{ wireguard_cluster_vm_address }} {{ item.alias }}"
+      loop: "{{ caddy_e2e_checks }}"
+      loop_control:
+        label: "{{ item.alias }}"
+
+    - name: '端到端檢查：每個 Host-routed 服務穿過 caddy-proxy 都回得來（別名是 caddy site 的第二位址，證明這次 restart 真的吃到了所有 site）'
+      ansible.builtin.uri:
+        url: "https://{{ item.alias }}:{{ caddy_proxy_internal_port }}{{ item.path }}"
+        validate_certs: false
+        status_code: 200
+      environment:
+        no_proxy: "{{ caddy_e2e_checks | map(attribute='alias') | join(',') }},127.0.0.1,localhost"
+      register: caddy_e2e_result
+      until: caddy_e2e_result.status == 200
+      retries: 24
+      delay: 5
+      loop: "{{ caddy_e2e_checks }}"
+      loop_control:
+        label: "{{ item.alias }}{{ item.path }}"
+
+    # ────────────────────────── 收尾 ──────────────────────────
+    # 沒有自刪 task——這支 playbook 每次 apply.sh 都要跑（見檔案開頭
+    # 「任何情況下都會跑」那段），是刻意的，不是漏寫。
+
+    - name: '印出結果（跟著 apply.sh 的輸出一起看得到這段）'
+      ansible.builtin.debug:
+        msg: "caddy-proxy 已重啟一次，sites.d/*.caddy 全部生效；5 個固定別名的端到端檢查全數通過"

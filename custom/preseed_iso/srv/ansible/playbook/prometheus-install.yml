@@ -204,18 +204,32 @@
           [Install]
           WantedBy=default.target
 
-    # 這裡刻意**不** daemon-reload、不 start、也不等 port——安裝鏈裡沒有
-    # 任何下游在安裝期讀 Prometheus（Perses 的 provisioning 是純寫檔，
-    # 不打 API），啟動與健康檢查延後到 activate-services.yml 統一做（所有
-    # 可延後的服務一起 start、並行等待，見該檔案開頭的完整說明）。
+    - name: 'systemctl --user daemon-reload + start prometheus.service/node-exporter.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ prometheus_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start node-exporter.service
+        - systemctl --user start prometheus.service
+
+    - name: '確認 Prometheus 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報；delegate_to: ansible_runner_host——127.0.0.1 這是 loopback，EE 容器自己的網路看不到，只能在真正的 host 上執行，跟 rustfs-install.yml 那組 wait_for 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ prometheus_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '印出結果（journalctl -u bootstrap-prometheus 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "Prometheus 已配置：127.0.0.1:{{ prometheus_port }}（只給 Perses 自己讀，沒有接 caddy-proxy；啟動由 activate-services.yml 統一執行）"
-          - "node-exporter 已配置：127.0.0.1:{{ node_exporter_port }}（Prometheus 透過自己的 pasta -T 轉送摸到，不對外曝露）"
+          - "Prometheus 已就緒：127.0.0.1:{{ prometheus_port }}（只給 Perses 自己讀，沒有接 caddy-proxy）"
+          - "node-exporter 已就緒：127.0.0.1:{{ node_exporter_port }}（Prometheus 透過自己的 pasta -T 轉送摸到，不對外曝露）"
 
     - name: '刪掉 prometheus-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
       ansible.builtin.file:

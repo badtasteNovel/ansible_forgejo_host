@@ -89,7 +89,7 @@
     - /srv/ansible/var/images.yaml # dex_image
     # var/caddy-proxy.yaml 不再掛——原本唯一的消費者是「重啟 caddy-proxy
     # 吃到 dex.caddy」那個 task 的 caddy_proxy_user，那次 restart 已經收斂
-    # 到 activate-services.yml；dex.caddy.j2 自己只用 dex_port/dex_hostname/
+    # 到 caddy-reload.yml；dex.caddy.j2 自己只用 dex_port/dex_hostname/
     # dex_service_alias，跟 caddy 側常數無關。
     - /srv/ansible/var/global/service-aliases.yaml # dex_service_alias——渲染 dex.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
 
@@ -256,18 +256,33 @@
           [Install]
           WantedBy=default.target
 
-    # 這裡刻意**不** daemon-reload、不 start、也不等 port，也**不再重啟
-    # caddy-proxy**——Dex 沒有任何安裝期消費者（Argo Workflows 還不存在），
-    # 啟動、健康檢查、以及讓 caddy-proxy 吃到剛渲染的 dex.caddy 的那一次
-    # restart，全部延後到 activate-services.yml 統一做（整條鏈只 restart
-    # caddy-proxy 一次，見該檔案開頭的完整說明）。
+    - name: 'systemctl --user daemon-reload + start dex.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
+      ansible.builtin.command: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ dex_user }}"
+      environment: "{{ rootless_podman_env }}"
+      changed_when: true
+      loop:
+        - systemctl --user daemon-reload
+        - systemctl --user start dex.service
+
+    - name: '確認 Dex 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報，跟 rustfs-install.yml 同一個理由）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ dex_port }}"
+        timeout: 300
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── 收尾 ──────────────────────────
+    # 這裡**不再重啟 caddy-proxy**——讓它吃到剛渲染的 dex.caddy 的那一次
+    # restart 收斂到 caddy-reload.yml（apply.sh 的最後一步，整條鏈只
+    # restart 一次），見該檔案開頭的完整說明。
 
     - name: '印出結果（journalctl -u bootstrap-dex 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "Dex 已配置：https://{{ dex_hostname }}（啟動與 caddy-proxy 重啟由 activate-services.yml 統一執行；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
+          - "Dex 已就緒：https://{{ dex_hostname }}（dex.caddy 要等 caddy-reload.yml 的 caddy-proxy 重啟才生效；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
           - "OIDC client id：{{ dex_client_id }}，redirect URI 現在還是 PLACEHOLDER——之後真的部署 Argo Workflows 時，回來改 {{ dex_home }}/config.yaml 補上真正的值、restart dex.service，讓它的 sso.clientID/issuer/redirectUrl 跟這裡對上即可直接使用這支 Dex"
           - "static password 的帳密已交給 OpenBao 管理（secret/dex/argo-workflow），sudo /srv/scripts/openbao/decode/openbao.sh 查"
 
