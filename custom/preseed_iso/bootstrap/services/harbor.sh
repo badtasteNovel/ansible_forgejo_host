@@ -269,27 +269,49 @@ harbor_pull_caddy_image() {
   mirror_project=$(jq -r '.[] | select(.registry_host == "docker.io") | .project' "$PROXY_MAP_PATH")
   mirror_path="${image#docker.io/}"
 
+  # 全部改用 skopeo copy 直接落地成 docker-archive（2026-12-14，實機撞到
+  # podman pull 版本炸掉之後重寫）：`docker-archive:<路徑>:<參照>` 一步
+  # 存成帶正式 image 名的 tar，podman load 回來就是 caddy_proxy_image，
+  # 不經過 root 的 containers-storage、也不用 tag/rmi 的清理動作。
+  #
+  # **本機分支不能用 podman pull --tls-verify=false 直接拉——實機撞過**：
+  # --tls-verify=false 只放行 registry 本體講明文 HTTP，但 Harbor 的
+  # token 認證挑戰（WWW-Authenticate）裡宣告的 realm scheme 是跟著
+  # harbor.yml 的 external_url（https://<hostname>:443）釘死成 https 的
+  # ——host 跟著請求的 Host 走（所以是 127.0.0.1:<port>），client 乖乖
+  # 用 HTTPS 去打一個只講 HTTP 的埠，直接噴 "server gave HTTP response
+  # to HTTPS client"。那個 token 端點本身在明文埠上是活的（錯誤訊息
+  # 本身就是證據：伺服器用 HTTP 回了），問題純粹是 client 盲目跟隨
+  # 挑戰宣告的 scheme。解法：自己用 HTTP 把 token 要下來（basic auth =
+  # admin + bootstrap 密碼），用 skopeo 的 --src-registry-token 直接
+  # 塞進去，完全跳過 client 的 realm 解析。service=harbor-registry、
+  # scope 的格式都取自實際錯誤訊息裡 Harbor 自己組出來的 query string，
+  # 不是猜的。改 external_url 來遷就這條路是不可行的——那會弄壞所有
+  # 真正走 caddy-proxy https 的 client 的 token 流程。
   if [ "$INSTALL_HARBOR" = "true" ]; then
     if [ -z "$harbor_admin_bootstrap_password" ]; then
       echo "⚠️  警告：重跑窄窗口（Harbor 早裝過、caddy image tar 卻不存在）——這個時間點沒有任何可用的 Harbor 憑證（OpenBao 還沒裝），caddy-proxy image 這一次退回直連上游拉取" >&2
-      podman pull "$image"
+      skopeo copy "docker://${image}" "docker-archive:${dest_tar}:${image}"
     else
-      src="127.0.0.1:${harbor_port}/${mirror_project}/${mirror_path}"
-      echo "==> 透過本機 Harbor 的 loopback 明文埠拉 caddy-proxy image（${src}，admin bootstrap 憑證）..."
-      podman pull --tls-verify=false --creds "admin:${harbor_admin_bootstrap_password}" "$src"
-      podman tag "$src" "$image"
-      podman rmi "$src"
+      local repo token
+      repo="${mirror_project}/${mirror_path%%:*}"
+      echo "==> 向本機 Harbor 的明文 loopback 埠要 pull token（admin bootstrap 憑證，HTTP 直打 token 端點）..."
+      token=$(curl -fsS -u "admin:${harbor_admin_bootstrap_password}" -G "http://127.0.0.1:${harbor_port}/service/token" \
+        --data-urlencode "service=harbor-registry" \
+        --data-urlencode "scope=repository:${repo}:pull" | jq -r '.token')
+      echo "==> 透過本機 Harbor 拉 caddy-proxy image（127.0.0.1:${harbor_port}/${mirror_project}/${mirror_path}）..."
+      skopeo copy --src-tls-verify=false --src-registry-token "$token" \
+        "docker://127.0.0.1:${harbor_port}/${mirror_project}/${mirror_path}" \
+        "docker-archive:${dest_tar}:${image}"
     fi
   else
-    src="${harbor_registry}/${mirror_project}/${mirror_path}"
-    echo "==> 透過外部 Harbor 拉 caddy-proxy image（${src}）..."
-    podman pull --creds "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" "$src"
-    podman tag "$src" "$image"
-    podman rmi "$src"
+    # 外部 Harbor：真實的 https、CA 已信任、realm 指向它自己真實可達的
+    # 端點，正常的 token 流程就能走，不需要手動要 token。
+    echo "==> 透過外部 Harbor 拉 caddy-proxy image（${harbor_registry}/${mirror_project}/${mirror_path}）..."
+    skopeo copy --src-creds "${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
+      "docker://${harbor_registry}/${mirror_project}/${mirror_path}" \
+      "docker-archive:${dest_tar}:${image}"
   fi
-
-  podman save -o "$dest_tar" "$image"
-  podman rmi "$image"
 }
 
 harbor_finalize() {
