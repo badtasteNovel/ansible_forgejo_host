@@ -73,20 +73,23 @@ forgejo_volumes: "{{ lookup('file', playbook_dir + '/../../../custom/preseed_iso
 # 直接在這份清單加一項就好（不一定要跟上面兩個一樣繞 lookup，單純字串當
 # name 也可以）。
 #
-# 每一項是 {name, owner} 的 dict，不是單純字串——owner 明確指定
-# forgejo_user，因為這兩個 bucket 雖然長在 RustFS 自己的分割區底下，實際
-# 寫入的卻是 forgejo（forgejo-volume-sync.sh 整支以 forgejo 身份跑，見
-# rustfs-install.yml 開頭的說明），不是 rustfs 自己。如果不指定，
-# format-extra-disks.sh.j2 預設會讓 bucket 資料夾跟分割區本身一樣歸
-# rustfs——對這兩個 bucket 來說是錯的（forgejo 對 rustfs:rustfs 0751 底下
-# 的資料夾只有 execute、沒有 write，podman cp 把備份檔案寫回 host 時會在
-# 「把目的地 chmod 成可寫」那一步直接 operation not permitted，dev-range
-# VM 上實測撞過）。這個 owner 曾經改成在 rustfs-install.yml 裡用一個額外
-# 的 Ansible task 事後補 chown——使用者明確要求改掉：分割區/bucket 的擁有者
-# 本來就該在裝機當下（format-extra-disks.sh）一次決定好，不該等某支
-# playbook 執行到那一行才補救，跟 harbor_user/vm_harbor_mount_path 那組
-# owner 本來就是裝機時直接決定、不等 harbor-install.yml 執行期才 chown
-# 是同一個道理。
+# 每一項是 {name, owner} 的 dict，不是單純字串——owner 的語意是「額外的
+# 寫入者」（2026-12-14 改的），不再是字面上的目錄擁有者：這兩個 bucket
+# 長在 RustFS 自己的分割區底下、但實際寫入的是 forgejo
+# （forgejo-volume-sync.sh 整支以 forgejo 身份跑，見 rustfs-install.yml
+# 開頭的說明）。兩個歷史教訓疊出現在的設計：
+#   1. bucket 歸 rustfs:rustfs 0751 時，forgejo 對它只有 execute 沒有
+#      write，podman cp 寫備份直接 operation not permitted（dev-range
+#      實測）——所以當年把所有權 chown 給了 forgejo；
+#   2. 結果 2026-12-14 撞到反向的坑：RustFS server 的 host 真實身份是
+#      rustfs（UserNS=keep-id），bucket 歸 forgejo 之後換 rustfs 自己
+#      讀不了（other 只有 --x），S3 層回 AccessDenied，root key 也救
+#      不了——認證過了，卡在檔案系統層。
+# 兩個角色都要存取、所有權只能給一個人，正解是 ACL：format-extra-disks
+# .sh.j2 現在讓 bucket 一律歸分割區 owner（rustfs），owner 欄位指定的
+# 寫入者改用 setfacl 授 rwx（含 default ACL 讓之後長出的內容雙方都
+# 存取得到），見該檔案的完整說明。擁有權/ACL 仍然是裝機當下一次決定好
+# （不等 playbook 執行期補救）的既有原則不變。
 # bucket 名 = volume 名，逐字一致（2026-12-14 實機撞過 S3 命名規則：
 # bucket 不允許底線，RustFS console 瀏覽 forgejo_data 直接回 "The
 # specified bucket is not valid"——修法是把 volume 本身改成串燒命名

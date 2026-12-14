@@ -36,11 +36,15 @@
 #                    清單——目前只有 RustFS 的 storage 分割區用到，見
 #                    var/rustfs.yaml 裡 vm_rustfs_bucket_names 的說明。
 #                    每一項是 {name, owner} 的 dict，不是單純的字串——
-#                    owner 可省略，省略時這個 bucket 資料夾跟分割區本身
-#                    一樣歸 partition 自己的 owner；只有像 forgejo-data/
-#                    forgejo-db-data 這種「分割區是 A 的，但實際寫進某個
-#                    bucket 的卻是 B」的例外狀況才需要指定（見
-#                    format-extra-disks.sh.j2 該段的完整說明）
+#                    bucket 目錄的「所有權」一律跟分割區 owner 走（RustFS
+#                    server 自己要讀得到才能當 bucket 服務，2026-12-14
+#                    實機撞過 chown 給別人害 S3 回 AccessDenied）；這裡的
+#                    owner 欄位語意是「額外的寫入者」——像 forgejo-data/
+#                    forgejo-db-data 這種「分割區是 rustfs 的，實際寫進
+#                    bucket 的卻是 forgejo」的情況填寫入者，format-extra-
+#                    disks.sh.j2 會用 setfacl（含 default ACL）授權，而
+#                    不是轉移所有權，兩個角色都存取得到（見該檔案的
+#                    完整說明）；省略時沒有額外寫入者，不加任何 ACL
 #
 # 這裡的 Jinja 表達式（{{ vm_harbor_mount_path }} 等）會引用其他 vars_files
 # （var/harbor.yaml、var/rustfs.yaml）跟 debian.yml 自己 vars: 裡的

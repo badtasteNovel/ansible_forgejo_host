@@ -48,20 +48,32 @@ chown {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ p
 chmod 0751 {{ part.mount_path }}
 {% if part.bucket_names is defined %}
 {% for bucket in part.bucket_names %}
-{# bucket 自己的 owner 可以覆蓋掉分割區預設的 owner——RustFS 自己寫入的
-   bucket 沒設就照舊跟分割區走（rustfs），但 forgejo_data/forgejo_db_data
-   這兩個 bucket 實際寫入的是 forgejo（forgejo-volume-sync.sh 整支以
-   forgejo 身份跑，見 rustfs-install.yml 開頭的說明），分割區統一 chown
-   完才長出來的 bucket 資料夾如果繼承 rustfs，forgejo 對自己要寫入的
-   bucket 只有 execute、沒有 write，podman cp 寫回 host 時會在「把目的地
-   chmod 成可寫」那一步直接 operation not permitted（dev-range VM 上
-   實測撞過）。這裡在每個 bucket 各自 chown 一次，比起之前曾經在
-   rustfs-install.yml 裡用一個額外的 Ansible task 事後補 chown，這台 VM
-   從真正第一次開機、這個 bucket 資料夾被建出來那一刻起就是對的，不需要
-   等某支 playbook 執行到那一行才補救。 #}
+{# bucket 目錄的所有權一律跟分割區走（rustfs）——RustFS server 行程的
+   host 真實身份就是 rustfs（UserNS=keep-id），目錄不歸它的話它自己
+   讀不了該服務的 bucket（2026-12-14 實機撞過：bucket 被 chown 成
+   forgejo:forgejo 0751，rustfs 對它只有 other 的 --x，S3 層直接回
+   AccessDenied，連 root key 都救不了——認證過了，檔案系統層被擋）。
+
+   bucket.owner（設了而且不同於分割區 owner 時）語意是「額外的寫入者」，
+   用 ACL 授權、不再轉移所有權——forgejo_data/forgejo_db_data 這兩個
+   bucket 的實際寫入者是 forgejo（forgejo-volume-sync.sh 整支以 forgejo
+   身份跑），當年為了修「forgejo 對 rustfs 擁有的 bucket 只有 execute、
+   沒有 write，podman cp 噴 operation not permitted」（dev-range 實測）
+   把所有權整個 chown 給 forgejo，結果修了寫入者、弄壞了服務者——兩個
+   角色都要存取，所有權只能給一個人，這正是 POSIX ACL 的用途（acl 套件
+   在 day0 清單裡，開機第一刻就有 setfacl）。
+   -m u:<writer>:rwx          寫入者對 bucket 目錄本身 rwx
+   -m d:u:<writer>:rwx        default ACL：之後長出的子目錄/檔案自動繼承
+   -m d:u:<部件owner>:rwx     rustfs 對寫入者建立的子目錄/檔案也要讀得到
+                              （default ACL 在新檔案上會被 create mask 壓
+                              成實際的 r，目錄保持 rx——rustfs 只需要讀，
+                              夠用）#}
 mkdir -p {{ part.mount_path }}/{{ bucket.name }}
-chown {{ bucket.owner | default(part.owner) | default('root') }}:{{ bucket.owner | default(part.owner) | default('root') }} {{ part.mount_path }}/{{ bucket.name }}
+chown {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ part.mount_path }}/{{ bucket.name }}
 chmod 0751 {{ part.mount_path }}/{{ bucket.name }}
+{% if bucket.owner is defined and bucket.owner != (part.owner | default('root')) %}
+setfacl -m u:{{ bucket.owner }}:rwx -m d:u:{{ bucket.owner }}:rwx -m d:u:{{ part.owner | default('root') }}:rwx {{ part.mount_path }}/{{ bucket.name }}
+{% endif %}
 {% endfor %}
 {% endif %}
 {% endfor %}
