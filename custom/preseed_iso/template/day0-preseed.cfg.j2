@@ -417,17 +417,17 @@ d-i preseed/late_command string \
   echo 'ExecStart=+/usr/bin/pipx install --global ansible-navigator' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/helm /usr/local/bin/helm' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/helmfile /usr/local/bin/helmfile' >> /target/etc/systemd/system/software-install.service; \
-### helm-diff（helm plugin）故意不是「下載 tarball 再 mv」——`helm plugin
-### install` 這個指令本身就是下載＋安裝一次做完，而且一定要先有上面那行
-### 把 helm mv 進 /usr/local/bin 才能跑，見 software-install.sh 開頭的
-### 說明。HELM_PLUGINS 明確用 env 指定成這個系統共用路徑（不是讓它落在
-### 預設值，預設值依 $HOME 而定——這幾行 ExecStart 带 + 號會跳過 User=
-### 直接用 root 身份跑，但 $HOME 在這種情境下解析到哪裡沒有被驗證過，
-### 不要去賭它剛好等於 /root），這樣不管之後是哪個使用者、哪個 $HOME
-### 去呼叫 helm/helmfile，只要同樣讀這個環境變數就找得到同一份 plugin，
-### 不會因為呼叫者的身份不同而「裝了但用不到」。
+### helm-diff 現在跟其他工具一樣是「rootless 階段下載＋驗 checksum 進
+### staging、這裡 root 階段 mv 進系統路徑」——原本這行是 `helm plugin
+### install <GitHub 網址>`，實機撞到 "Error: git is not installed"（helm
+### 對 VCS 網址的 plugin 安裝要靠 git，day0 套件清單沒有 git，整個
+### service 失敗、Packer 的 done-檔案輪詢永遠等不到），改成直接 mv
+### 官方 release tgz 解出來的 diff/ 目錄，見 software-install.sh 對應
+### 段落的完整說明。HELM_PLUGINS 這個共用路徑本身的理由不變：不讓它
+### 落在依 $HOME 而定的預設值，不管之後哪個使用者呼叫 helm/helmfile，
+### 讀同一個環境變數就找得到同一份 plugin。
   echo 'ExecStart=+/usr/bin/mkdir -p /usr/local/share/helm/plugins' >> /target/etc/systemd/system/software-install.service; \
-  echo 'ExecStart=+/usr/bin/env HELM_PLUGINS=/usr/local/share/helm/plugins /usr/local/bin/helm plugin install https://github.com/databus23/helm-diff --version v3.15.16' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/diff /usr/local/share/helm/plugins/diff' >> /target/etc/systemd/system/software-install.service; \
 ### 寫進 /etc/environment（PAM 在每個使用者登入時都會讀，charlie 手動
 ### 跑 helmfile 時不用自己記得 export）——跟上面 ExecStart 裡明確帶
 ### HELM_PLUGINS=... 是兩條互補的路徑，不是其中一條多餘：ExecStart 這裡

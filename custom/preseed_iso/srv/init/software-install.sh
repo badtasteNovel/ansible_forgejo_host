@@ -143,15 +143,26 @@ if ! command -v helmfile >/dev/null 2>&1; then
   rm -f "$helmfile_tarball"
 fi
 
-# helm-diff（helm plugin，不是獨立執行檔）故意不在這裡（rootless 階段）
-# 處理——helmfile 的 apply/diff 指令本身硬性要求這個 plugin 存在才能跑，
-# 但「裝 plugin」這個動作用的是 `helm plugin install <url>`，這個指令
-# 自己會連網路下載對應平台的 release tarball、解壓進 $HELM_PLUGINS 指到
-# 的目錄——跟這支腳本其他工具「curl 下載→自己驗 checksum→晚點讓 root
-# 階段的 ExecStart 做 mv」的模式整個對不上（沒有獨立的 tarball 可以讓這支
-# 腳本先下載驗證，`helm plugin install` 本身就是下載＋安裝一次做完），
-# 而且一定要先有 helm 二進位檔在 /usr/local/bin 裡才能跑這個指令，所以
-# 這一步放到 preseed.cfg.j2 那個 unit 後面帶 + 號、在 helm 已經 mv 進
-# /usr/local/bin 之後才執行的那幾行 ExecStart，不是這支腳本的事。
+# helm-diff（helm plugin——helmfile 的 apply/diff 硬性要求它存在才能跑）
+# 現在也走跟其他工具完全同一個「curl 下載→驗 checksum→解壓進 staging→
+# root 階段 mv」模式——原本是留給 unit 後段用 `helm plugin install
+# <GitHub 網址>` 裝的，實機撞到 "Error: git is not installed"：helm 對
+# VCS 網址的 plugin 安裝要靠 git 執行檔，day0 的套件清單裡沒有 git，
+# 整個 service 因此失敗。與其為了一個 plugin 把 git 加進 day0 套件
+# （多一個常駐工具、而且 helm plugin install 本身不驗 checksum），不如
+# 直接下載官方 release 的打包 tgz——helm plugin 的「安裝」本質上就是
+# 「一個含 plugin.yaml 的目錄放進 $HELM_PLUGINS 底下」，不需要任何
+# 專用指令。checksum 對照過官方 release 的 checksums.txt。tgz 頂層目錄
+# 名是 diff/（plugin 自己的名字），解開直接放進 staging，root 階段 mv
+# 進 /usr/local/share/helm/plugins/diff。
+if [ ! -d /usr/local/share/helm/plugins/diff ]; then
+  echo "==> 裝 helm-diff（v3.15.16）..."
+  helm_diff_tarball="$STAGE_DIR/helm-diff-linux-amd64.tgz"
+  curl -fsSL --retry 10 --retry-delay 3 --retry-all-errors -o "$helm_diff_tarball" \
+    https://github.com/databus23/helm-diff/releases/download/v3.15.16/helm-diff-linux-amd64.tgz
+  echo "41396f43a9cbd78831d72cd28f30e828a2d8f158d0c9c1acacfe1bafbaeb703f  $helm_diff_tarball" | sha256sum -c -
+  tar -xzf "$helm_diff_tarball" -C "$STAGE_DIR" diff
+  rm -f "$helm_diff_tarball"
+fi
 
-echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc/helm/helmfile 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"
+echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc/helm/helmfile/helm-diff 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"
