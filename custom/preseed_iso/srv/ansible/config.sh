@@ -361,6 +361,10 @@ pull_and_save_via_harbor() {
     /bin/bash -c '
       set -euo pipefail
       export REGISTRY_AUTH_FILE="$CREDENTIALS_DIRECTORY/harbor-auth"
+      # docker-archive 目的地不允許覆寫既存檔案（skopeo 硬錯 "docker-archive
+      # doesn-t support modifying existing images"，實機撞過）——既然決定
+      # 重拉，就先把舊 tar（含上一輪中斷留下的半成品）清掉再寫。
+      rm -f "$2"
       skopeo copy "docker://$1" "docker-archive:$2:$1"
     ' _ "$image" "$dest_tar"
 }

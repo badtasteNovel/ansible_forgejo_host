@@ -24,13 +24,18 @@ source /srv/ansible/config.sh
 # images.yaml（跟 forgejo-install.yml 自己 vars_files 讀的是同一份，原封
 # 不動複製自 var/images.yaml，見 control-panel/debian/debian.yml「/srv/
 # ansible/var/」那段的說明），不用另外重複宣告一次。
-echo "==> 以 ansible-runner 的身份透過 Harbor pull-through cache，把 Forgejo 要用的 image 先拉下來、存成 tar..." >&2
-forgejo_image=$(yq '.forgejo_image' /srv/ansible/var/images.yaml)
-forgejo_db_image=$(yq '.forgejo_db_image' /srv/ansible/var/images.yaml)
-pull_and_save_via_harbor "$forgejo_image" /srv/podman-svc/images/forgejo.tar
-pull_and_save_via_harbor "$forgejo_db_image" /srv/podman-svc/images/forgejo-db.tar
-
 if [ -f "$FORGEJO_PLAYBOOK" ]; then
+  # 拉取放在 guard 裡面（2026-12-14 搬進來的——這支是 pull_and_save 模式
+  # 的始祖，拉取原本寫在 guard 外面無條件執行；其他 7 個 wrapper 後來加
+  # 拉取時都放 guard 裡，重跑時 playbook 已自刪＝裝過＝tar 也已經在，
+  # 不需要重拉。舊的 podman save 覆寫既存檔案所以沒症狀，換 skopeo 之後
+  # docker-archive 目的地不允許覆寫、重跑直接硬錯，才回頭對齊）。
+  echo "==> 以 ansible-runner 的身份透過 Harbor pull-through cache，把 Forgejo 要用的 image 先拉下來、存成 tar..." >&2
+  forgejo_image=$(yq '.forgejo_image' /srv/ansible/var/images.yaml)
+  forgejo_db_image=$(yq '.forgejo_db_image' /srv/ansible/var/images.yaml)
+  pull_and_save_via_harbor "$forgejo_image" /srv/podman-svc/images/forgejo.tar
+  pull_and_save_via_harbor "$forgejo_db_image" /srv/podman-svc/images/forgejo-db.tar
+
   echo "==> 開始在本機安裝 Forgejo（ansible-navigator run forgejo-install.yml）..." >&2
   run_navigator "$FORGEJO_PLAYBOOK" --extra-vars "forgejo_hostname=$FORGEJO_HOSTNAME"
 else
