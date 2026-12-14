@@ -150,16 +150,16 @@ func main() {
 				DescriptionFunc(func() string {
 					return fmt.Sprintf("真實 VM 名稱（會自動帶上隨機尾碼，確保全域唯一）：%s-%s", vmName, vmNameSuffix)
 				}, &vmName),
-			// 刻意不給預設值（只給 Placeholder 當格式示意）——production 跟
+			// 刻意不給預設值、也不給 Placeholder——production 跟
 			// range 必須用不同的網段（兩者共用同一個控制端 WSL2 的
 			// known_hosts/wg0.conf，撞同一個網段會互相污染，實機撞過，見
 			// var/global/wireguard.yaml 開頭的完整說明），而這支表單是兩邊
-			// 共用的、不知道自己正在幫哪一邊 build：給任何一邊的慣例值當
-			// 預設，都會誘導另一邊直接按 Enter 撞上去。強迫每次有意識地
-			// 打一次，就是這題的防呆。
+			// 共用的、不知道自己正在幫哪一邊 build：輸入框裡出現任何一邊的
+			// 慣例值（就算只是 Placeholder 的灰字）都會誘導操作者照抄撞
+			// 上去。強迫每次從空白有意識地打一次，就是這題的防呆；格式
+			// 範例放在 Description 的文字裡就夠了。
 			huh.NewInput().
 				Title("wg-cluster 網段（10.0.0.0/8 內的任一 /24）").
-				Placeholder("10.106.0.0/24").
 				Description("這台 VM 的管理面 WireGuard（wg-cluster）網段，VM 自己固定佔 .1、WSL2 固定 .2、原生 Windows 預設 .3。慣例：production 用 10.106.0.0/24、本機靶場（range）用 10.105.0.0/24——兩邊一定要錯開，不要填同一個。").
 				Value(&clusterCIDR).
 				Validate(validateClusterCIDR),
