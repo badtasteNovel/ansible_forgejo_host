@@ -19,7 +19,17 @@
 # customDomains，argo-workflows 的 OIDC issuer 之後也會改成用這個）只認
 # 這個不會變的別名，見該檔案開頭「DNS 不能是服務的唯一識別值」那段完整
 # 說明。2026-12-11 新增。
-{{ dex_hostname }}, {{ dex_service_alias }} {
+#
+# :{{ caddy_proxy_internal_port }} 一定要寫——Caddyfile 全域沒有設
+# https_port，不帶 port 的 site address 預設綁 443，但容器真正收到流量的
+# 埠是 8443（LAN/WireGuard 打 443 會被 NAT REDIRECT 到 8443 才進容器，
+# 見 caddy-proxy-install.yml 的 NAT 說明）——漏寫的話這個 site 綁在一個
+# 沒有流量的 443 listener 上，8443 上的 dex 請求全部 fallthrough 進
+# catch-all、被轉去 k3s traefik 回 502（2026-12-14 實機撞過：dex 本體
+# 活得好好的、loopback 直打 200，穿 caddy 卻 502，caddy error log 的
+# upstream 是 127.0.0.1:30080 才抓到）。這個檔案原本是五個 hostname-routed
+# site 裡唯一漏寫 port 的。
+{{ dex_hostname }}:{{ caddy_proxy_internal_port }}, {{ dex_service_alias }}:{{ caddy_proxy_internal_port }} {
 	tls internal
 	reverse_proxy 127.0.0.1:{{ dex_port }}
 }

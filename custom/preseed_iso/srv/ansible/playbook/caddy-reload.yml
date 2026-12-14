@@ -47,20 +47,29 @@
     # service-aliases.yaml 開頭的說明），所以這支 playbook 完全不需要
     # 知道操作者在表單填了什麼 hostname。Dex 檢查 OIDC discovery 而不是
     # /（issuer 是 https://dex.svc.internal，discovery 固定在這個路徑；
-    # 根路徑 Dex 本來就可能回 404）。RustFS console 根路徑如果是 302，
-    # uri 模組的 GET 預設會跟隨重導向，最後仍以 200 收斂。
-    # unverified：rustfs console、dex discovery 的實際回應碼還沒實機驗過。
+    # 根路徑 Dex 本來就可能回 404）。
+    # ok_status 是「這個服務活著、而且 caddy 代理對了後端」的證據，不是
+    # 「應用層一定 200」：RustFS console 對未帶憑證的 GET / 回的是 S3 層
+    # 的 403 AccessDenied XML（2026-12-14 實機驗過，loopback 直打同樣
+    # 403）——403 正是流量真的到了 RustFS 的證明；反過來說，如果 caddy
+    # 把流量丟錯後端（dex 漏寫 :port 那次是 fallthrough 進 catch-all 轉去
+    # k3s traefik），拿到的是 502，一樣會被這裡抓出來。
     caddy_e2e_checks:
       - alias: "{{ harbor_service_alias }}"
         path: /
+        ok_status: [200]
       - alias: "{{ forgejo_service_alias }}"
         path: /
+        ok_status: [200]
       - alias: "{{ rustfs_service_alias }}"
         path: /
+        ok_status: [200, 403] # 未帶憑證的 console 根路徑回 S3 AccessDenied（403）＝服務活著
       - alias: "{{ perses_service_alias }}"
         path: /
+        ok_status: [200]
       - alias: "{{ dex_service_alias }}"
         path: /.well-known/openid-configuration
+        ok_status: [200]
 
   tasks:
     # XDG_RUNTIME_DIR 用 $(id -u) 現場查的手法，跟原本散在各 playbook 的
@@ -104,11 +113,11 @@
       ansible.builtin.uri:
         url: "https://{{ item.alias }}:{{ caddy_proxy_internal_port }}{{ item.path }}"
         validate_certs: false
-        status_code: 200
+        status_code: "{{ item.ok_status }}"
       environment:
         no_proxy: "{{ caddy_e2e_checks | map(attribute='alias') | join(',') }},127.0.0.1,localhost"
       register: caddy_e2e_result
-      until: caddy_e2e_result.status == 200
+      until: caddy_e2e_result.status in item.ok_status
       retries: 24
       delay: 5
       loop: "{{ caddy_e2e_checks }}"
