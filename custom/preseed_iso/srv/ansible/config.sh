@@ -385,11 +385,31 @@ pull_and_save_via_harbor() {
 # load，跟其他服務的 tar 同一個待遇；base image 留在 root 的 storage
 # 當 build cache，不清。RUN 步驟自己的對外連線（go mod download）行為
 # 跟原本 rootless build 一樣是直連，這個函式不改變它，也不假裝解決它。
+# RUN 步驟的網路照 ensure_ee_image() 的同一個先例走 ee-build-network +
+# squid（2026-12-14 實機撞過才補的：build 從 rootless 搬到 root 之後，
+# RUN 步驟從 pasta「以 host 行程身分出網」變成預設 netavark bridge
+# （10.88.0.0/16），容器的 DNS 要打 bridge gateway 的 aardvark-dns、
+# 出網要過 FORWARD chain——兩條都被 ufw 的 default deny 擋死，
+# go mod download 直接 "lookup proxy.golang.org: i/o timeout"）。
+# --build-arg 的 http_proxy/https_proxy 是 predefined build arg，RUN 步驟
+# 自動吃到、直接用 IP 打 squid（10.89.0.1:3128），容器內完全不需要 DNS；
+# proxy.golang.org/sum.golang.org 要在 squid 白名單裡（見 squid.sh）。
+# squid 是 full bump——build 容器（golang:alpine）本身不信任 squid 的
+# CA，而 Dockerfile 是逐位元組複製、不能加 COPY，用 podman build 的
+# -v 把 CA 掛進容器的 /etc/ssl/certs/（Go 在 Linux 會載入這個目錄裡的
+# 全部憑證），不動 Dockerfile 一個位元組。FROM 的 image 拉取不受
+# --network/-v 影響（那是 podman 自己在 host 側做的，走 mirror 改寫 +
+# REGISTRY_AUTH_FILE）。
 build_and_save_via_harbor() {
   local context_dir="$1"
   local image_ref="$2"
   local dest_tar="$3"
-  REGISTRY_AUTH_FILE="$HARBOR_MIRROR_CREDENTIAL_PATH" podman build -t "$image_ref" "$context_dir"
+  REGISTRY_AUTH_FILE="$HARBOR_MIRROR_CREDENTIAL_PATH" podman build \
+    --network ee-build-network \
+    --build-arg http_proxy=http://10.89.0.1:3128 \
+    --build-arg https_proxy=http://10.89.0.1:3128 \
+    -v /etc/squid/ssl_cert/squidCA.crt:/etc/ssl/certs/squidCA.pem:ro \
+    -t "$image_ref" "$context_dir"
   podman save -o "$dest_tar" "$image_ref"
   podman rmi "$image_ref"
 }

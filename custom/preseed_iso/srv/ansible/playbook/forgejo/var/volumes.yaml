@@ -9,7 +9,7 @@
 # 自己在 host 上管理的一塊儲存，mount 進容器檔案系統）是完全獨立的兩種
 # 儲存機制，彼此沒有誰依賴誰的技術限制，volume 不存在 bucket 照樣能建。
 # 這裡只是單純的 DRY 考量：如果以後真的決定讓某個 bucket 的名字對應某個
-# volume（例如拿來備份 forgejo_data 這個 volume 的內容），至少名字只要
+# volume（例如拿來備份 forgejo-data 這個 volume 的內容），至少名字只要
 # 在這裡改一次，兩邊 playbook 都會跟著變，不會各自硬寫一份、改了一邊忘了
 # 另一邊。
 #
@@ -19,5 +19,13 @@
 # 到同一份）。forgejo-install.yml 本身則相反，是一次性裝機 playbook，
 # 跑完就會刪掉自己，跟這份檔案的生命週期不一樣。
 
-forgejo_data_volume: forgejo_data
-forgejo_db_data_volume: forgejo_db_data
+# 2026-12-14 從 forgejo_data/forgejo_db_data 改名成串燒（kebab-case）——
+# 實機撞到 RustFS console 拒絕瀏覽底線名稱的 bucket（S3 bucket 命名規則
+# 只允許小寫字母/數字/連字號/點）。既然 bucket 名的單一來源就是這兩個
+# volume 名，使用者決定直接把 volume 本身改成 S3 合法的命名，不要在
+# bucket 那一側做 replace 轉換——「bucket 名 = volume 名逐字一致」這個
+# 最初的設計因此原樣保留，一個名字永遠只有一種寫法。podman volume 名稱
+# 本身對連字號完全沒有意見，compose 的 name: 明確鎖名（見
+# forgejo-install.yml），改這裡兩行就全線生效。
+forgejo_data_volume: forgejo-data
+forgejo_db_data_volume: forgejo-db-data

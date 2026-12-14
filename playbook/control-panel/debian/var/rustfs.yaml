@@ -63,12 +63,12 @@ nas_password: "{{ lookup('env', 'NAS_PASSWORD') }}"
 # 原封不動拿來當 bucket 資料夾的名字——那份檔案開頭的註解本來就預留了這個
 # 用途（「以後要串 RustFS bucket 宣告的 playbook 可以直接讀同一份常數」），
 # 這裡就是那個「以後」。bucket 名稱因此跟 forgejo-install.yml 實際建立的
-# podman named volume 名稱（forgejo_data/forgejo_db_data）保持逐字一致，
+# podman named volume 名稱（forgejo-data/forgejo-db-data）保持逐字一致，
 # 以後要「哪個 bucket 備份哪個 volume」不需要另外維護一張對照表。
 forgejo_volumes: "{{ lookup('file', playbook_dir + '/../../../custom/preseed_iso/srv/ansible/playbook/forgejo/var/volumes.yaml') | from_yaml }}"
 # 目前已知要用到的 bucket——每一個在裝機時就會在 {{ vm_rustfs_storage_mount_path }}
 # 底下建好對應的同名資料夾（見 format-extra-disks.sh.j2）。這兩個是 Forgejo
-# 唯一需要備份的兩塊狀態：forgejo_data（本身的 git repo/設定）跟
+# 唯一需要備份的兩塊狀態：forgejo-data（本身的 git repo/設定）跟
 # forgejo_db_data（forgejo-db 的 postgres PGDATA）。之後其他服務要備份，
 # 直接在這份清單加一項就好（不一定要跟上面兩個一樣繞 lookup，單純字串當
 # name 也可以）。
@@ -87,6 +87,11 @@ forgejo_volumes: "{{ lookup('file', playbook_dir + '/../../../custom/preseed_iso
 # playbook 執行到那一行才補救，跟 harbor_user/vm_harbor_mount_path 那組
 # owner 本來就是裝機時直接決定、不等 harbor-install.yml 執行期才 chown
 # 是同一個道理。
+# bucket 名 = volume 名，逐字一致（2026-12-14 實機撞過 S3 命名規則：
+# bucket 不允許底線，RustFS console 瀏覽 forgejo_data 直接回 "The
+# specified bucket is not valid"——修法是把 volume 本身改成串燒命名
+# forgejo-data/forgejo-db-data，見 forgejo/var/volumes.yaml 的說明，
+# 不是在這裡做 replace 轉換，一個名字永遠只有一種寫法）。
 vm_rustfs_bucket_names:
   - name: "{{ forgejo_volumes.forgejo_data_volume }}"
     owner: "{{ forgejo_user }}"

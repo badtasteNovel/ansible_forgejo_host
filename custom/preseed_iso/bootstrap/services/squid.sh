@@ -225,6 +225,12 @@ if [ ! -f /etc/squid/allowed_domains.txt ]; then
 .docker.com
 .debian.org
 .pypi.org
+# go mod download 用（build_and_save_via_harbor() 建 rustfs-bucket-exporter
+# 時，RUN 步驟透過 squid 出網，見 config.sh 該函式的說明）——GOPROXY 預設
+# 的 module proxy 跟 checksum db，刻意不整個 .golang.org 放行（narrow
+# whitelist 的既有立場，跟當年拒絕整個 .amazonaws.com 同一個理由）。
+proxy.golang.org
+sum.golang.org
 .files.pythonhosted.org
 .github.com
 .githubusercontent.com

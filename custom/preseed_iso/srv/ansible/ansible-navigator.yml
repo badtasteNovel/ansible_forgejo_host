@@ -326,7 +326,7 @@ ansible-navigator:
       # 沒有 /srv/forgejo-db 這一條——forgejo-db 的 podman-compose up 本身
       # 整個 delegate_to: ansible_runner_host，不需要容器看到任何路徑；它
       # 真正的資料（PGDATA）也沒有對應的 host 路徑了，改用 podman named
-      # volume（compose.yml 自己宣告 forgejo_db_data，不透過這個容器掛載
+      # volume（compose.yml 自己宣告 forgejo-db-data，不透過這個容器掛載
       # 任何東西就能建出來），見 forgejo-install.yml 開頭的說明。/srv/forgejo
       # 還是要掛——forgejo-install.yml 裡「寫 compose.yml」那個 task 沒有
       # delegate_to，是直接在容器裡把 compose.yml 寫進 {{ forgejo_home }}，

@@ -10,8 +10,8 @@ set -euo pipefail
 # 把 vm_rustfs_storage_mount_path（/var/lib/rustfs）底下每個 bucket，
 # 各自複製到備份目的地**相同的相對路徑**——bucket 內部已經有
 # forgejo-volume-sync.sh 自己寫好的日期子資料夾（例如
-# /var/lib/rustfs/forgejo_data/2026-12-07/），這裡原封不動把這個結構
-# 複製過去（/var/backups/rustfs/forgejo_data/2026-12-07/），不會在
+# /var/lib/rustfs/forgejo-data/2026-12-07/），這裡原封不動把這個結構
+# 複製過去（/var/backups/rustfs/forgejo-data/2026-12-07/），不會在
 # 外面多包一層自己的日期資料夾——來源跟備份目的地的路徑要能直接對得
 # 起來，不是各自有一套日期編號。
 #

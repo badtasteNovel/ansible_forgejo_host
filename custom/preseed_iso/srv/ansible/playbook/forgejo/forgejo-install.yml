@@ -312,10 +312,11 @@
     # name，拿去當每個 named volume 的前綴，不會直接用 volumes: 底下寫的
     # 那個 key 當真正的名字。compose.yml 放在 {{ forgejo_home }}
     # （/srv/forgejo），目錄 basename 剛好也叫 forgejo，兩個 forgejo 疊
-    # 在一起，實際建出來的 volume 變成 forgejo_forgejo_data/
-    # forgejo_forgejo_db_data，不是 var/volumes.yaml 宣告的裸名
-    # forgejo_data/forgejo_db_data——backups/forgejo-volume-sync.sh 用裸名
-    # 查 `podman volume inspect`，因此直接噴 "no such volume forgejo_data"。
+    # 在一起，實際建出來的 volume 變成 forgejo_forgejo-data/
+    # forgejo_forgejo-db-data 這種疊前綴的名字，不是 var/volumes.yaml
+    # 宣告的裸名（當年還叫 forgejo_data/forgejo_db_data，2026-12-14 改成
+    # 串燒命名，見該檔案說明）——backups/forgejo-volume-sync.sh 用裸名
+    # 查 `podman volume inspect`，因此直接噴 "no such volume"。
     # 修法是幫每個 volume 明確加 name:，鎖定 podman-compose 真正拿去建立/
     # 查詢的名字，不讓它自己套用 project-name 前綴——這樣 var/volumes.yaml
     # 宣告的裸名才會跟實際存在的 volume 名稱一致，forgejo-volume-sync.sh/
