@@ -1,7 +1,7 @@
-# decode/openbao.sh（互動式 gum choose，給人手動 sudo 執行）跟
-# decode/openbao-cli.sh（非互動式，給 playbook/其他腳本當呼叫用）共用的
-# 連線常數——避免兩邊各自寫一份「init.json 放哪」「OpenBao API 聽哪個
-# 埠」，之後這兩個值真的要改，只要改這裡一個地方。這份檔案本身不是拿來
+# 整個 /srv/scripts/openbao/ 家族（decode 兩支、encode/openbao.sh、
+# show-ci-token.sh）共用的連線常數——避免每支各自
+# 寫一份「init.json 放哪」「OpenBao API 聽哪個埠」，之後這兩個值真的要
+# 改，只要改這裡一個地方。這份檔案本身不是拿來
 # 執行的（沒有 shebang），純粹給上面兩支 source。
 #
 # root_token 包成函式、不是在這裡直接算成變數——init.json 的內容要等
@@ -28,4 +28,13 @@ if [ "$(curl -fsS "${BAO_ADDR}/v1/sys/seal-status" | jq -r '.sealed')" = "true" 
   curl -fsS --request POST \
     --data "{\"key\":\"$(jq -r '.unseal_key' "$OPENBAO_INIT_JSON")\"}" \
     "${BAO_ADDR}/v1/sys/unseal" >/dev/null
+  # unseal 成功 ≠ 可以立刻用：storage 是 raft，剛 unseal 完有一小段
+  # leader election 窗口，節點還不是 active，這期間打 KV API 會回 500
+  # （real bug：unseal POST 回來立刻打 KV，吃到一個無脈絡的
+  # curl (22) 500）。/v1/sys/health 只有在
+  # initialized + unsealed + active 三者齊備才回 200，等到它為止。
+  for _ in $(seq 1 30); do
+    curl -fsS "${BAO_ADDR}/v1/sys/health" >/dev/null 2>&1 && break
+    sleep 1
+  done
 fi

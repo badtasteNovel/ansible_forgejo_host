@@ -36,8 +36,25 @@ harbor_cfg_version: "2.15.0"
 # 密碼同一個理由，無條件必填：proxy_map.json 的 docker-hub 項目是
 # harbor-install.yml 無條件建立的，不是表單選了才建。沒有這組憑證，Harbor
 # 會用匿名身份拉 Docker Hub，很快就會撞到 rate limit（實機撞過）。
-docker_account: "{{ lookup('env', 'DOCKER_ACCOUNT') }}"
-docker_pat: "{{ lookup('env', 'DOCKER_PAT') }}"
+# 這份檔案被 vars_files 兩個完全不同的場合：debian.yml 自己（build time，
+# 在操作者自己的機器上，不是容器，env 來自 build-vm.yaml/range.yaml 先
+# source 過的 custom/.env）、以及這份檔案原封不動複製到 VM 上之後，
+# harbor-install.yml/openbao-install.yml 在 EE 容器裡再 vars_files 一次
+# （VM runtime）。2026-12-14 之前這兩個都是單純
+# lookup('env', 'DOCKER_ACCOUNT'/'DOCKER_PAT')——VM runtime 那次改成讀
+# ansible-navigator.yml 的 --secret 掛進 EE 容器的檔案路徑（跟
+# ansible_runner_ssh_key 那把私鑰同一套 podman secret 模式，不再讓這兩個
+# 真正的外部憑證整個明文留在容器的環境變數/podman inspect 裡，見
+# config.sh 的 run_navigator() 自己的完整說明），但 debian.yml 那次並不
+# 經過這個 EE 容器、也沒有這個掛載路徑，不能直接整個換成 lookup('file',
+# ...)（檔案不存在時這個 lookup 會直接丟例外，不是回傳空字串，debian.yml
+# 自己跑這份檔案時會整個中斷）。用 fileglob 先探有沒有這個掛載路徑：有
+# （VM runtime）就讀它，沒有（debian.yml 的 build time）就退回原本的
+# lookup('env', ...)——Jinja 的行內 if/else 是惰性求值，沒被選到的那個
+# branch 不會真的執行，不會因為 docker_account 那個分支的 lookup('file',
+# ...) 在 build time 找不到檔案就整個炸掉。
+docker_account: "{{ lookup('file', '/tmp/secrets/docker_account') if (lookup('fileglob', '/tmp/secrets/docker_account') | length > 0) else lookup('env', 'DOCKER_ACCOUNT') }}"
+docker_pat: "{{ lookup('file', '/tmp/secrets/docker_pat') if (lookup('fileglob', '/tmp/secrets/docker_pat') | length > 0) else lookup('env', 'DOCKER_PAT') }}"
 # harbor_internal_http_port 原本是從根目錄 meta.json 的 registry.port
 # 讀的（lookup('file', playbook_dir + '/../../../meta.json')）——meta.json
 # 原本設計是想當「這個 repo 可以跟著一起 commit 的部署設定值」的統一來源，

@@ -47,9 +47,18 @@ rustfs_console_port: 9001 # web 主控台；caddy-proxy-install.yml 自己的 Ne
 # 為 false 的 build 這三個值不會被用到（custom/.env.example 留 changeme
 # 也沒關係），所以必填檢查放在 build-vm.yaml/range.yaml 裡、只在表單答案
 # 是 use_nas=true 時才擋，不是這裡無條件要求。
-nas_host: "{{ lookup('env', 'NAS_HOST') }}"
-nas_username: "{{ lookup('env', 'NAS_USERNAME') }}"
-nas_password: "{{ lookup('env', 'NAS_PASSWORD') }}"
+# 2026-12-14：VM runtime（rustfs-install.yml/openbao-install.yml 在 EE
+# 容器裡 vars_files 這份檔案時）改成讀 ansible-navigator.yml 的 --secret
+# 掛進容器的檔案路徑（跟 ansible_runner_ssh_key 那把私鑰同一套 podman
+# secret 模式，不再讓這三個真正的外部憑證整個明文留在容器的環境變數/
+# podman inspect 裡，見 config.sh 的 run_navigator() 完整說明）；
+# debian.yml 自己在 build time 的那次 vars_files（不經過這個 EE 容器）
+# 維持原本的 lookup('env', ...)，兩邊用 fileglob 探路徑存不存在來切換，
+# 理由跟寫法見 var/harbor.yaml 的 docker_account/docker_pat 那段完整說明
+# ——同一個模式，不重複講一次。
+nas_host: "{{ lookup('file', '/tmp/secrets/nas_host') if (lookup('fileglob', '/tmp/secrets/nas_host') | length > 0) else lookup('env', 'NAS_HOST') }}"
+nas_username: "{{ lookup('file', '/tmp/secrets/nas_username') if (lookup('fileglob', '/tmp/secrets/nas_username') | length > 0) else lookup('env', 'NAS_USERNAME') }}"
+nas_password: "{{ lookup('file', '/tmp/secrets/nas_password') if (lookup('fileglob', '/tmp/secrets/nas_password') | length > 0) else lookup('env', 'NAS_PASSWORD') }}"
 # RustFS 容器的 root 帳密（S3 API + web 主控台共用同一組，MinIO 的
 # MINIO_ROOT_USER/MINIO_ROOT_PASSWORD 同款設計）——不再從 `.env` 來，跟
 # forgejo_admin_password 同一個待遇：openbao-install.yml 現場生成、寫進

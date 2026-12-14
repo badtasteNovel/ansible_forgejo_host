@@ -64,8 +64,16 @@ fi
 kv_path="$1"
 shift
 
-ROOT_TOKEN=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
-BAO_ADDR="http://127.0.0.1:8200"
+# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用
+# decode/config.sh——這支原本自己寫死 ROOT_TOKEN/BAO_ADDR，是整個
+# openbao/ 家族裡唯一沒接上自動 unseal 的漏網之魚：OpenBao container
+# 一重啟就回到 sealed，任何 KV API 一律 503，下面的存在性檢查又被
+# || true 吞掉，最後在 POST 那步才爆一個無脈絡的 curl (22)（real bug：
+# 任何服務呼叫這支腳本時，如果 OpenBao 剛好是 sealed 狀態就會踩到）。
+# source 要放在上面的身份檢查之後——decode/config.sh 一被 source 就會
+# 立刻打 API（見該檔案自己的說明），應該等呼叫者身份確認過了才觸發。
+source "$(dirname "${BASH_SOURCE[0]}")/../decode/config.sh"
+ROOT_TOKEN=$(openbao_root_token)
 
 # 先查這個路徑是不是已經有值——有的話直接印出既有資料、不生成、不覆寫。
 # curl -fsS 在 404（路徑不存在）時會直接失敗（非 0 exit），用 || true 接住，

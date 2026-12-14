@@ -209,19 +209,42 @@ is_basic_host_live() {
 run_navigator() {
   podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
   podman secret create ansible_runner_ssh_key /srv/podman/keys/ansible_runner_ed25519 >/dev/null
-  trap 'podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true' EXIT
 
-  # 把 runtime.env（DOCKER_ACCOUNT/DOCKER_PAT/NAS_HOST/NAS_USERNAME/
-  # NAS_PASSWORD/USE_NAS，build time 寫進 ISO 的，見 control-panel/
-  # debian/debian.yml「寫 runtime.env」那個 task 的完整說明）匯出成這個
-  # shell process 自己的真正環境變數——ansible-navigator.yml 的
-  # execution-environment.environment-variables.pass 才能把它們原封不動
-  # 傳進 EE 容器，讓 var/harbor.yaml/var/rustfs.yaml 裡的
-  # lookup('env', ...) 在 VM 上重新求值時讀到正確的值，不是空字串。
-  set -a
+  # docker_account/docker_pat/nas_host/nas_username/nas_password——runtime.env
+  # 裡的五個真正外部憑證（Docker Hub PAT、NAS 帳密，build time 寫進 ISO 的，
+  # 見 control-panel/debian/debian.yml「寫 runtime.env」那個 task 的完整
+  # 說明）。原本整批匯出成這個 shell process 的環境變數、靠
+  # ansible-navigator.yml 的 environment-variables.pass 原封不動傳進 EE
+  # 容器——跟 ansible_runner_ssh_key 那把私鑰的待遇不一致：env var 整個
+  # 明文留在 `podman inspect`/容器裡任何行程的 `/proc/<pid>/environ`，私鑰
+  # 反而刻意包成只在容器執行期間存在的 podman secret。這裡改成比照私鑰
+  # 同一套模式，每個值各自包一個 podman secret，掛進容器的
+  # /tmp/secrets/<name>（見 ansible-navigator.yml 的 --secret 設定），
+  # var/harbor.yaml/var/rustfs.yaml 的求值方式也跟著從 lookup('env', ...)
+  # 改成 lookup('file', ...) 讀這個掛載路徑。用 `podman secret create
+  # <name> -` 從 stdin 讀，不是先寫一個暫存檔案再指路徑——這五個值從頭到尾
+  # 不落地成新檔案，runtime.env 本身才是唯一的永久來源（跟私鑰材料本身永遠
+  # 放在 /srv/podman/keys/ 同一個道理，這裡的 secret 只是暫時性包裝，不是
+  # 重新生成）。
+  local nav_secrets=(docker_account docker_pat nas_host nas_username nas_password)
+  local s
+  for s in "${nav_secrets[@]}"; do
+    podman secret rm "$s" >/dev/null 2>&1 || true
+  done
+  trap '
+    podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
+    for s in docker_account docker_pat nas_host nas_username nas_password; do
+      podman secret rm "$s" >/dev/null 2>&1 || true
+    done
+  ' EXIT
+
   # shellcheck source=/srv/ansible/runtime.env
   source /srv/ansible/runtime.env
-  set +a
+  local var_name
+  for s in "${nav_secrets[@]}"; do
+    var_name=$(echo "$s" | tr '[:lower:]' '[:upper:]')
+    printf '%s' "${!var_name}" | podman secret create "$s" - >/dev/null
+  done
 
   # wireguard_cluster_vm_address/wireguard_cluster_peer_subnet/
   # is_basic_host 統一在這裡現場查、無條件蓋給每一支 playbook——不是每個
@@ -240,6 +263,9 @@ run_navigator() {
 
   trap - EXIT
   podman secret rm ansible_runner_ssh_key >/dev/null 2>&1 || true
+  for s in "${nav_secrets[@]}"; do
+    podman secret rm "$s" >/dev/null 2>&1 || true
+  done
   return "$rc"
 }
 

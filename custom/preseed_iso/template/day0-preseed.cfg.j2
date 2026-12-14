@@ -326,7 +326,23 @@ d-i preseed/late_command string \
   echo 'usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" ansible-runner' >> /target/root/setup-ansible-runner.sh; \
   in-target bash /root/setup-ansible-runner.sh; \
   rm -f /target/root/setup-ansible-runner.sh; \
-  echo 'ansible-runner ALL=(%podman-svc) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
+### (%podman-svc) 升級成 (ALL) 2026-12-14：(%podman-svc) 只夠讓
+### ansible-runner become_user 切到某個 podman-svc 成員（harbor/openbao/
+### forgejo 這類 rootless 服務安裝 playbook 的既有模式），但任何真的需要
+### ansible-runner 變成裸 root 的 playbook（裝的是 root 系統服務、或是
+### Ansible module——template/file/copy/systemd 這類，而不是純 shell
+### 指令）都卡在這條規則外：Ansible 預設把每個 module 包成 AnsiballZ
+### python 腳本，寫到隨機 temp 檔名才 sudo 執行，sudoers 沒辦法窄授權到
+### 固定指令字串，只能用 Runas 身份本身當邊界。改成 (ALL) 之後這條規則
+### 本來就蓋過 (%podman-svc)（root 本來就能 su/runuser 到任何其他使用者，
+### 不需要另外列一條），所以收斂成一條。這條授權看起來比 (%podman-svc)
+### 多出一截（可以動 SSH host key、ufw/防火牆、其他 sudoers 檔、
+### WireGuard 設定），但觸發條件本來就只有已經是 host 上 root 的操作者
+### 才走得到這整條 delegate_to 鏈——這個決定使用者在 2026-12-14 確認
+### 接受（跟 OpenBao 那段「single-operator homelab，sealed 不提供額外
+### 保護」同一種務實判斷：能走到這條路徑的操作者，前提本來就已經是
+### host 上的 root，這條規則給的不是新身分新權力）。
+  echo 'ansible-runner ALL=(ALL) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
   chmod 440 /target/etc/sudoers.d/ansible-runner; \
   mkdir -p /target/home/ansible-runner/.ssh; \
   chmod 700 /target/home/ansible-runner/.ssh; \

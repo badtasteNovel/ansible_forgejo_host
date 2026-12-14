@@ -380,20 +380,21 @@
       delegate_to: ansible_runner_host
       no_log: true
 
-    # 存之前先擋「env 傳遞鏈斷掉」——nas_host/nas_username/nas_password 是
-    # lookup('env', 'NAS_*')，一路靠 runtime.env → run_navigator 的 set -a
-    # → ansible-navigator.yml 的 environment-variables.pass 清單傳進 EE
-    # 容器，哪一環斷了 lookup 都只會安靜地回空字串，然後下面的 task 把
+    # 存之前先擋「傳遞鏈斷掉」——nas_host/nas_username/nas_password 這三個
+    # （2026-12-14 之後）一路靠 runtime.env → run_navigator() 動態建的
+    # podman secret → ansible-navigator.yml 的 --secret 掛進 EE 容器的
+    # /tmp/secrets/ 路徑才讀得到（見 var/rustfs.yaml 自己開頭的完整
+    # 說明），哪一環斷了 lookup 都只會安靜地回空字串，然後下面的 task 把
     # 三個空值存進 OpenBao——路徑存在、decode 查得到、內容卻是空的，要
     # 等到凌晨排程真的跑 /usr/local/bin/nas-clone 才會用一個不知所云的
     # rclone 錯誤炸出來。在這裡先驗，斷鏈當場失敗、訊息直指原因。
-    - name: '確認 NAS 三個欄位都真的有值（env 傳遞鏈完整性檢查，見上面的說明）'
+    - name: '確認 NAS 三個欄位都真的有值（傳遞鏈完整性檢查，見上面的說明）'
       ansible.builtin.assert:
         that:
           - nas_host | length > 0
           - nas_username | length > 0
           - nas_password | length > 0
-        fail_msg: "use_nas=true 但 NAS_HOST/NAS_USERNAME/NAS_PASSWORD 有空值——檢查 /srv/ansible/runtime.env 的內容跟 ansible-navigator.yml 的 environment-variables.pass 清單，env 傳遞鏈斷了"
+        fail_msg: "use_nas=true 但 NAS_HOST/NAS_USERNAME/NAS_PASSWORD 有空值——檢查 /srv/ansible/runtime.env 的內容、run_navigator() 的 podman secret create 那幾行、跟 ansible-navigator.yml 的 --secret 掛載，傳遞鏈斷了"
       no_log: true
       when: use_nas | bool
 
