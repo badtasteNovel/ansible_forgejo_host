@@ -7,9 +7,10 @@ set -euo pipefail
 # Workflows UI 的 OAuth2 callback URL）不問表單——那個服務現在還沒部署，
 # dex-install.yml 的 config.yaml 直接用 "PLACEHOLDER" 占著，見該檔案/
 # var/dex.yaml 開頭的完整說明。apply.sh 排在 caddy.sh 之後呼叫這支——要
-# 渲染 dex.caddy 並重啟 caddy-proxy 讓它生效，caddy-proxy 得先存在；也要
-# 排在 openbao.sh 之後——dex-install.yml 要向 OpenBao 要
-# email/password/client_secret，OpenBao 得先存在。
+# 渲染 dex.caddy，caddy-proxy 得先存在（讓它吃到這個 site 的 restart 收斂
+# 在 activate-services.yml，不在這裡）；也要排在 openbao.sh 之後——
+# dex-install.yml 要向 OpenBao 要 email/password/client_secret，OpenBao
+# 得先存在。
 
 # shellcheck source=/srv/ansible/config.sh
 source /srv/ansible/config.sh

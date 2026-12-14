@@ -87,7 +87,10 @@
     # vars_files 來源」那段的完整說明）。
     - /srv/ansible/var/dex.yaml
     - /srv/ansible/var/images.yaml # dex_image
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user——重啟 caddy-proxy 讓它吃到剛渲染的 dex.caddy 要用，跟 perses-install.yml/forgejo-install.yml 同一個理由
+    # var/caddy-proxy.yaml 不再掛——原本唯一的消費者是「重啟 caddy-proxy
+    # 吃到 dex.caddy」那個 task 的 caddy_proxy_user，那次 restart 已經收斂
+    # 到 activate-services.yml；dex.caddy.j2 自己只用 dex_port/dex_hostname/
+    # dex_service_alias，跟 caddy 側常數無關。
     - /srv/ansible/var/global/service-aliases.yaml # dex_service_alias——渲染 dex.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
 
   # dex_hostname 沒有在這裡給預設值，是 dex.sh 用 --extra-vars 傳進來的
@@ -253,51 +256,20 @@
           [Install]
           WantedBy=default.target
 
-    - name: 'systemctl --user daemon-reload + start dex.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
-      ansible.builtin.command: "{{ item }}"
-      delegate_to: ansible_runner_host
-      become: true
-      become_user: "{{ dex_user }}"
-      environment: "{{ rootless_podman_env }}"
-      changed_when: true
-      loop:
-        - systemctl --user daemon-reload
-        - systemctl --user start dex.service
-
-    - name: '確認 Dex 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報，跟 rustfs-install.yml 同一個理由）'
-      ansible.builtin.wait_for:
-        host: 127.0.0.1
-        port: "{{ dex_port }}"
-        timeout: 300
-      delegate_to: ansible_runner_host
+    # 這裡刻意**不** daemon-reload、不 start、也不等 port，也**不再重啟
+    # caddy-proxy**——Dex 沒有任何安裝期消費者（Argo Workflows 還不存在），
+    # 啟動、健康檢查、以及讓 caddy-proxy 吃到剛渲染的 dex.caddy 的那一次
+    # restart，全部延後到 activate-services.yml 統一做（整條鏈只 restart
+    # caddy-proxy 一次，見該檔案開頭的完整說明）。
 
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '印出結果（journalctl -u bootstrap-dex 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "Dex 已就緒：https://{{ dex_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
+          - "Dex 已配置：https://{{ dex_hostname }}（啟動與 caddy-proxy 重啟由 activate-services.yml 統一執行；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
           - "OIDC client id：{{ dex_client_id }}，redirect URI 現在還是 PLACEHOLDER——之後真的部署 Argo Workflows 時，回來改 {{ dex_home }}/config.yaml 補上真正的值、restart dex.service，讓它的 sso.clientID/issuer/redirectUrl 跟這裡對上即可直接使用這支 Dex"
           - "static password 的帳密已交給 OpenBao 管理（secret/dex/argo-workflow），sudo /srv/scripts/openbao/decode/openbao.sh 查"
-
-    # caddy-proxy 這個時間點早就在跑了（apply.sh 排在 caddy.sh 之後才呼叫
-    # dex.sh），Caddyfile 的 import sites.d/*.caddy 只在啟動時讀一次，
-    # 沒有 live reload（admin API 已經關掉，見 caddy-proxy-install.yml
-    # 自己的說明）——上面渲染進 sites.d/ 的 dex.caddy 不重啟 caddy-proxy
-    # 就永遠不會被吃到，跟 forgejo-install.yml/perses-install.yml 同一個
-    # 模式（同一個理由、同一段寫法），補上這一步才會真的生效。
-    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的 dex.caddy'
-      ansible.builtin.shell: |
-        set -euo pipefail
-        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-        systemctl --user restart caddy-proxy.service
-      args:
-        executable: /bin/bash
-      delegate_to: ansible_runner_host
-      become: true
-      become_user: "{{ caddy_proxy_user }}"
-      changed_when: true
 
     - name: '刪掉 dex-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
       ansible.builtin.file:

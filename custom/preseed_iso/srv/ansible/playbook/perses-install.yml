@@ -1050,52 +1050,20 @@
           [Install]
           WantedBy=default.target
 
-    - name: 'systemctl --user daemon-reload + start perses.service（不是 enable --now，見 openbao-install.yml 開頭的說明）'
-      ansible.builtin.command: "{{ item }}"
-      delegate_to: ansible_runner_host
-      become: true
-      become_user: "{{ perses_user }}"
-      environment: "{{ rootless_podman_env }}"
-      changed_when: true
-      loop:
-        - systemctl --user daemon-reload
-        - systemctl --user start perses.service
-
-    - name: '確認 Perses 真的開始服務了（直接用 wait_for 量測 TCP port，不透過 podman CLI 的自我回報，跟 rustfs-install.yml 同一個理由）'
-      ansible.builtin.wait_for:
-        host: 127.0.0.1
-        port: "{{ perses_port }}"
-        timeout: 300
-      delegate_to: ansible_runner_host
+    # 這裡刻意**不** daemon-reload、不 start、也不等 port，也**不再重啟
+    # caddy-proxy**——安裝鏈裡沒有任何下游在安裝期讀 Perses，啟動、健康
+    # 檢查、以及讓 caddy-proxy 吃到剛渲染的 perses.caddy 的那一次 restart，
+    # 全部延後到 activate-services.yml 統一做（整條鏈只 restart caddy-proxy
+    # 一次，不再是每個 hostname-routed 服務各重啟一次，見該檔案開頭的完整
+    # 說明）。
 
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '印出結果（journalctl -u bootstrap-perses 看得到這段）'
       ansible.builtin.debug:
         msg:
-          - "Perses 已就緒：https://{{ perses_hostname }}（WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
+          - "Perses 已配置：https://{{ perses_hostname }}（啟動與 caddy-proxy 重啟由 activate-services.yml 統一執行；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；免登入，存取控制交給網路層）"
           - "dashboard：主機資源（CPU/記憶體/磁碟/負載/網路）{{ '，加上鏡像站 (Harbor) 專屬分割區的硬碟使用率' if (install_harbor | bool) else '（這台 VM 沒有本機裝 Harbor，沒有額外的 Harbor dashboard）' }}"
-
-    # caddy-proxy 這個時間點早就在跑了（裝在它之後，不像 harbor-install.yml
-    # 當年那樣可以靠「第一次啟動」順便載入），Caddyfile 的 import
-    # sites.d/*.caddy 只在啟動時讀一次，沒有 live reload（admin API 已經
-    # 關掉，見 caddy-proxy-install.yml 自己的說明）——上面渲染進
-    # sites.d/ 的 perses.caddy 不重啟 caddy-proxy 就永遠不會被吃到，
-    # curl perses_hostname 會被 catch-all.caddy 擋下來，回報找不到這個
-    # server name。跟 forgejo-install.yml 同一個模式（同一個理由、同一段
-    # 寫法），補上這一步才會真的生效。
-    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的 perses.caddy（caddy-proxy 這個時間點早就在跑了，不像 harbor-install.yml 當年那樣可以靠「第一次啟動」順便載入）'
-      ansible.builtin.shell: |
-        set -euo pipefail
-        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-        systemctl --user restart caddy-proxy.service
-      args:
-        executable: /bin/bash
-      delegate_to: ansible_runner_host
-      become: true
-      become_user: "{{ caddy_proxy_user }}"
-      changed_when: true
 
     - name: '刪掉 perses-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
       ansible.builtin.file:

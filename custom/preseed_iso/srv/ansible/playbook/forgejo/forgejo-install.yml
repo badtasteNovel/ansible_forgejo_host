@@ -143,14 +143,11 @@
     # ────────────────────────── Caddy site ──────────────────────────
     # 跟 harbor-install.yml 渲染 harbor.caddy 同一個道理：forgejo_hostname
     # 是表單填的值，裝機前渲染不到，.j2 原始樣板留著跟整棵 srv/ 樹搬進 ISO，
-    # 等這裡執行時才真正渲染。跟 harbor-install.yml 不一樣的地方：這裡
-    # caddy-proxy 已經在跑了（裝機順序是 harbor → caddy → forgejo），新寫
-    # 進 sites.d/ 的這個 site 不會自動生效，要手動 reload/restart 一次
-    # caddy-proxy 的 unit 才會透過 Caddyfile 的 import 吃到——這個 restart
-    # 要排在接下來的健康檢查之前，不然健康檢查永遠連不到 Forgejo（這個
-    # 時間點 Forgejo 自己還沒啟動也沒關係，Caddy 的 reverse_proxy 對
-    # 後端還沒起來這件事本身就能處理，不會因為後端暫時連不到就連 Caddy
-    # 自己都啟動失敗）。
+    # 等這裡執行時才真正渲染。這裡**不再重啟 caddy-proxy**——讓它吃到
+    # forgejo.caddy 的那一次 restart 延後到 activate-services.yml 統一做
+    # （整條鏈只 restart caddy-proxy 一次，見該檔案開頭的完整說明）；本
+    # playbook 自己的健康檢查也因此改打 loopback 直連（見下面健康檢查那段
+    # 的說明），不再依賴 caddy 已經吃到這個 site。
 
     - name: '渲染 forgejo.caddy（caddy-proxy 的 site 設定，要等表單填的 forgejo_hostname）'
       ansible.builtin.template:
@@ -162,34 +159,6 @@
       ansible.builtin.file:
         path: /srv/caddy/sites.d/forgejo.caddy.j2
         state: absent
-
-    # 要重啟 caddy-proxy 的 systemd --user 服務，讓它重新讀一次 Caddyfile
-    # （裡面有 import sites.d/*.caddy），吃到上一步剛寫進去的 forgejo.caddy
-    # 這個新 site。systemctl --user 需要 XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS
-    # 這兩個環境變數才知道要連去哪個使用者的 systemd --user 實例，兩個都
-    # 需要 caddy-proxy 的 uid 才能組出來（路徑都是 /run/user/<uid>/...）。
-    #
-    # 第一版曾經先用 ansible.builtin.getent 查一次 uid、存成 fact，再用
-    # Ansible 的 environment: dict 組這兩個值——多了一個 task、還要記得
-    # getent_passwd 這個 fact 的資料結構（list，index 1 才是 uid）。改成
-    # 更直接的做法：既然已經 become_user 成 caddy-proxy 了，直接在同一個
-    # shell 裡用 $(id -u) 現場查自己的 uid 就好，不用先跑一次 Ansible
-    # module 再組 environment:——跟 decode.yaml 查 forgejo 的 podman secret
-    # 用的手法一樣（XDG_RUNTIME_DIR=/run/user/$(id -u)），整支 playbook
-    # 風格也統一。
-
-    - name: '重啟 caddy-proxy，讓它透過 Caddyfile 的 import sites.d/*.caddy 吃到剛寫進去的新 site（caddy-proxy 這個時間點早就在跑了，不像 harbor-install.yml 當年那樣可以靠「第一次啟動」順便載入）'
-      ansible.builtin.shell: |
-        set -euo pipefail
-        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-        systemctl --user restart caddy-proxy.service
-      args:
-        executable: /bin/bash
-      delegate_to: ansible_runner_host
-      become: true
-      become_user: "{{ caddy_proxy_user }}"
-      changed_when: true
 
     # ────────────────────────── 密鑰：podman secret，不落地成任何檔案 ──────────────────────────
     # SECRET_KEY（Forgejo 自己拿來簽 cookie/CSRF token 用）跟 forgejo_db_password
@@ -474,59 +443,21 @@
         - systemctl --user daemon-reload
         - systemctl --user enable forgejo.service
 
-    # ────────────────────────── 健康檢查（經過 caddy-proxy，不經過 delegate_to） ──────────────────────────
-    # 這是這支檔案跟 harbor-install.yml 最大的差異：caddy-proxy 這個時間點
-    # 已經在跑了，直接用容器自己目前的網路（ansible-builder-network）打
-    # 這個 port 就連得到（firewall.sh.j2 已經開了
-    # ufw allow from 10.90.0.0/24 to {{ wireguard_cluster_vm_address }}
-    # port {{ caddy_proxy_internal_port }} proto tcp 這條規則），不需要
-    # delegate_to 到真正的 host 上才摸得到。
-    #
-    # **原本用 IP 直接連、靠 headers.Host 指定要連哪個 site——這個做法是
-    # 錯的，實機撞過：** Ansible 的 uri 模組（跟 curl 一樣）的 TLS SNI 是
-    # 照 url 裡的主機名稱/位址決定的，跟 headers.Host 完全無關；headers.Host
-    # 只影響 TLS handshake 完成之後的 HTTP 層。url 填裸 IP 時，SNI 要嘛是
-    # 空的要嘛是這個 IP 字面值，對不上 sites.d 底下任何一個 site 的
-    # hostname，Caddy 的 tls internal 沒有 catch-all 憑證可用，直接在
-    # ClientHello 階段斷線——連 HTTP 層都進不去，headers.Host 設什麼都沒用。
-    # 用 curl 重現過一模一樣的現象：裸 IP + -H "Host: ..." 連線得到的是
-    # curl exit 35（SSL connect error），不是任何 HTTP 回應；改用
-    # --resolve <hostname>:<port>:<ip> 讓 SNI 真的對上 hostname，才拿到
-    # 正常的 HTTP 回應。
-    #
-    # 修法：url 直接用 {{ forgejo_hostname }}（讓 uri 模組自己決定的 SNI
-    # 天生就對），搭配下面這個暫時的 /etc/hosts 項目讓這台 VM 不需要真正
-    # 的 DNS 也能把這個 hostname 解析到 caddy-proxy 的位址——只寫進這次
-    # EE 容器自己的 /etc/hosts，容器是 --rm 的，不用清掉，跟 harbor_finalize
-    # 的 podman login 那種需要「真的」DNS/hosts 設定（dns-apply.sh 寫進
-    # host 自己的 /etc/hosts）是兩回事，這裡只是單純讓這一次連線的 SNI/
-    # Host 正確，不需要讓這個名字在主機上永久可解析。
-    - name: '暫時讓這次 EE 容器知道 forgejo_hostname 要連去哪（只影響這個容器自己的 /etc/hosts，純粹讓下面健康檢查連線時的 TLS SNI 跟 HTTP Host 都正確指到 forgejo_hostname）'
-      ansible.builtin.lineinfile:
-        path: /etc/hosts
-        line: "{{ wireguard_cluster_vm_address }} {{ forgejo_hostname }}"
-
-    # 這個 task 自己還要蓋掉 no_proxy，不然會踩到第二個、跟 SNI 無關的 bug，
-    # 實機撞過：ansible-navigator.yml 幫整個 EE 容器開了全域
-    # http_proxy/https_proxy（指到 squid，10.90.0.1:3128），原本只是為了讓
-    # harbor-install.yml 查 GitHub release/下載 offline installer 這兩個
-    # 真正要連外網的 task 能過 squid 稽核，no_proxy 只排除了
-    # 127.0.0.1,localhost。uri 模組底層是 urllib，會自動讀這兩個環境變數
-    # 決定要不要走代理——forgejo_hostname 不在 127.0.0.1/localhost 裡，
-    # 於是這個明明完全是 VM 內部（caddy-proxy 反代）的連線也被導去 squid，
-    # squid 的網域白名單只收錄 Containerfile 會用到的外部套件來源，
-    # forgejo_hostname 當然不在裡面，直接 403 ERR_ACCESS_DENIED——跟上面
-    # SNI 那個 bug 是兩個獨立問題疊在一起，不是改完 SNI 就會自動消失。
-    # 不改 ansible-navigator.yml 的全域設定（harbor 對外抓 GitHub 那兩個
-    # task 還是需要），只在這一個 task 層級蓋掉 no_proxy，把 forgejo_hostname
-    # 加進去繞過 squid，影響範圍限定在這裡。
-    - name: '等 Forgejo 透過 caddy-proxy 反代健康（url 直接用 forgejo_hostname，靠上面那個 /etc/hosts 解析，SNI 天生就對；no_proxy 蓋掉全域的 squid 代理設定，這個連線本來就不該過 squid）'
+    # ────────────────────────── 健康檢查（loopback 直連，delegate_to） ──────────────────────────
+    # 原本這一段是「穿過 caddy-proxy 打 https://forgejo_hostname」的端到端
+    # 檢查（EE 容器 /etc/hosts + SNI + no_proxy 三件事湊齊才打得通，兩個
+    # 實機教訓都在當時的註解裡）——那個寫法依賴 caddy-proxy 已經吃到
+    # forgejo.caddy，也就是它前面必須先 restart 一次 caddy-proxy。caddy
+    # restart 統一收斂到 activate-services.yml 之後（整條鏈只重啟一次），
+    # 這裡改成跟其他服務一樣打 loopback 直連：下面「建管理員帳號」只需要
+    # Forgejo 這個應用本身活著，跟反代層無關；穿過 caddy 的端到端驗證
+    # （含 SNI/no_proxy 那兩個教訓的完整說明）搬去 activate-services.yml
+    # 的統一健康檢查做，沒有被丟掉。
+    - name: '等 Forgejo 健康（loopback 直連 127.0.0.1:{{ forgejo_internal_http_port }}；delegate_to——EE 容器自己的 loopback 不是 host 的，跟 rustfs-install.yml 的 wait_for 同一個理由）'
       ansible.builtin.uri:
-        url: "https://{{ forgejo_hostname }}:{{ caddy_proxy_internal_port }}/"
-        validate_certs: false
+        url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/"
         status_code: 200
-      environment:
-        no_proxy: "{{ forgejo_hostname }},127.0.0.1,localhost"
+      delegate_to: ansible_runner_host
       register: forgejo_health_check
       until: forgejo_health_check.status == 200
       retries: 60

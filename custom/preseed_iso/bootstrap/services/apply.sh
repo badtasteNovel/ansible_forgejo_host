@@ -225,11 +225,22 @@ run_navigator "$HARBOR_SECRET_ENCODE_PLAYBOOK" --extra-vars "$harbor_secret_enco
 "$SCRIPT_DIR/perses.sh"
 
 # dex.sh 排在最後——Dex 不依賴 Prometheus/Perses/otel-collector 任何東西，
-# 只依賴 caddy-proxy（渲染 dex.caddy、重啟讓它生效）/OpenBao（要
-# email/password/client_secret），兩者都早就存在，純粹是把這個新服務接
-# 在既有流程最後面，不打擾既有那幾步互相依賴的順序，跟 otel-collector.sh
-# 當初接進來的理由一樣。
+# 只依賴 caddy-proxy（渲染 dex.caddy）/OpenBao（要 email/password/
+# client_secret），兩者都早就存在，純粹是把這個新服務接在既有流程最後面，
+# 不打擾既有那幾步互相依賴的順序，跟 otel-collector.sh 當初接進來的理由
+# 一樣。
 "$SCRIPT_DIR/dex.sh"
+
+# 統一啟動層——**無條件**跑，沒有任何 skip-if-done 守衛（playbook 不自
+# 刪、這裡不做檔案存在判斷），這正是「caddy-proxy 的 restart 跟所有服務
+# 的 start 在任何一次成功跑完的 apply.sh 裡都絕對不會漏」的保證機制：
+# ci-daemon/prometheus/perses/otel-collector/dex 這幾支 install playbook
+# 只落檔不啟動（安裝鏈裡沒有下游在安裝期依賴它們），hostname-routed 服務
+# 渲染完 *.caddy 也不再各自重啟 caddy-proxy——start、整條鏈唯一的一次
+# caddy restart、統一健康檢查（loopback + 穿過 caddy 的端到端）全部收斂
+# 在這支 playbook，見它開頭的完整說明。全部服務都已裝好的純重跑裡，這步
+# 的代價只是幾個 no-op start + 一次 caddy restart。
+run_navigator "$ACTIVATE_SERVICES_PLAYBOOK"
 
 echo ""
 echo "全部裝完了："
