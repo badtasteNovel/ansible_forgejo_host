@@ -22,16 +22,17 @@
 #     dex-install.yml 自己用 htpasswd -nbBC 10 計算（跟 lg-laravel 的
 #     openbao.yaml seed task 算 ARGO_WORKFLOW_DEX_HASH 完全同一招，cost
 #     同樣是 10），不是從 OpenBao 的欄位直接讀出來。
-#   - config.staticClients[0].redirectURIs[0] 在 k3s 版是真實存在的
-#     argo-workflow-ui 這個 host——這裡還沒有真的部署 Argo Workflows，
-#     這個值不問表單、不讓使用者現在編一個網址出來，直接用字面值
-#     "PLACEHOLDER" 占著（跟 k3s 版 values.yaml 原本自己的做法一致：那份
-#     檔案的 redirectURIs[0]/issuer 本來就是先填 "PLACEHOLDER"，部署時
-#     才用 --set-string 蓋掉）。之後真的部署 Argo Workflows 時，回來手動
-#     改 {{ dex_home }}/config.yaml 這一個欄位、systemctl --user restart
-#     dex.service 即可生效，不需要重跑 dex-install.yml（它跑完已經自刪）。
-#   - config.staticClients[0].id 維持跟 k3s 版一樣寫死 "argo-workflows"
-#     （不是機密，不需要生成，跟 harbor_local_account 待遇一樣），之後
+#   - config.yaml 完全不寫 staticClients（連 id/redirectURIs 都不占）——
+#     k3s 版 values.yaml 只有 redirectURIs[0] 先填 "PLACEHOLDER"，但這裡
+#     的 Dex 不是只給 Argo Workflows 一個服務用，以後可能有其他服務也要
+#     接上來，現在就寫死唯一一組 client 會卡住之後的擴充。之後真的有
+#     服務要接 Dex 時（第一個預期是 Argo Workflows），回來手動在
+#     {{ dex_home }}/config.yaml 加上完整的 staticClients 條目、
+#     systemctl --user restart dex.service 即可生效，不需要重跑
+#     dex-install.yml（它跑完已經自刪）。
+#   - dex_client_id 這個字面值 "argo-workflows" 先保留在這份常數檔裡
+#     （不是機密，不需要生成，跟 harbor_local_account 待遇一樣），純粹是
+#     預留給上面那個「之後手動加 staticClients」的步驟用——真的接上時，
 #     Argo Workflows server 的 sso.clientID 要設成一樣的值才能對上。
 #
 # **OpenBao KV 路徑**：dex/argo-workflow（email/password/client_secret 三
